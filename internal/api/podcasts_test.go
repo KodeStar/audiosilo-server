@@ -1278,6 +1278,15 @@ func TestBridgeHeartbeatPodcastInternetOutage(t *testing.T) {
 	if err := b.cat.FollowPodcast(ctx, uid, b.lib.ID, "Example Show", f.ShowID); err != nil {
 		t.Fatal(err)
 	}
+	// A feed that ended is never polled, so an outage stops no check of it.
+	if _, err := b.db.ExecContext(ctx, `INSERT INTO podcast_feed_state(library_id,show_path,show_id,error_code) VALUES(?,?,?,'gone')`, b.lib.ID, "Example Show", f.ShowID); err != nil {
+		t.Fatal(err)
+	}
+	beat(offline)
+	events(0)
+	if _, err := b.db.ExecContext(ctx, `DELETE FROM podcast_feed_state WHERE library_id=? AND show_id=?`, b.lib.ID, f.ShowID); err != nil {
+		t.Fatal(err)
+	}
 	beat("") // older Bridge
 	failPoll()
 	counts(1)
@@ -1314,11 +1323,39 @@ func TestBridgeHeartbeatPodcastInternetOutage(t *testing.T) {
 		t.Fatal(err)
 	}
 	counts(2)
+	// The outage's check is recorded as the feed not reached, not as its
+	// last answer (bridgeReachedFeeds reads the code).
+	errorCode := func(want string) {
+		t.Helper()
+		var code string
+		if err := b.db.QueryRowContext(ctx, `SELECT error_code FROM podcast_feed_state WHERE library_id=? AND show_id=?`, b.lib.ID, f.ShowID).Scan(&code); err != nil || code != want {
+			t.Fatalf("error_code = %q, %v, want %q", code, err, want)
+		}
+	}
+	errorCode("dns")
 	failPoll()
 	counts(3)
 	events(1)
 	if got, _, err := b.cat.ListServerEvents(ctx, 0, 10, notify.KindPodcastFeedRecovered); err != nil || len(got) != 0 {
 		t.Fatalf("recovery announced: %+v, %v", got, err)
+	}
+	// A connection that drops again within the quiet window is the same outage.
+	beat(offline)
+	events(1)
+	// A feed that ended stays ended through an outage's failed check.
+	if _, err := b.db.ExecContext(ctx, `UPDATE podcast_feed_state SET error_code='gone' WHERE library_id=? AND show_id=?`, b.lib.ID, f.ShowID); err != nil {
+		t.Fatal(err)
+	}
+	failPoll()
+	errorCode("gone")
+	counts(3)
+	if _, err := b.db.ExecContext(ctx, `UPDATE podcast_feed_state SET error_code='' WHERE library_id=? AND show_id=?`, b.lib.ID, f.ShowID); err != nil {
+		t.Fatal(err)
+	}
+	beat(online)
+	if _, err := b.db.ExecContext(ctx, `UPDATE server_events SET at=? WHERE kind=?`,
+		time.Now().Add(-catalog.BridgeOutageQuiet-time.Hour).UTC().Format("2006-01-02T15:04:05.000Z"), notify.KindPodcastFeedFailing); err != nil {
+		t.Fatal(err)
 	}
 	beat(offline)
 	events(2)

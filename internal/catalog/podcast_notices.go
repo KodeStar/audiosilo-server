@@ -193,16 +193,40 @@ func uncountedCheck(code string, scheduled bool) bool {
 	return bridge.FeedFailure(code) && !scheduled && code != "gone"
 }
 
+// BridgeOutageQuiet is how long after one Bridge outage notice another stays
+// unsent: a connection that keeps dropping and coming back is one outage to
+// the admin, not a notice per drop.
+const BridgeOutageQuiet = 6 * time.Hour
+
 // RecordPodcastOutage records one admin notice if a followed show depends on
-// the Bridge. The heartbeat commits the event, outbox and announcement together.
+// the Bridge. The heartbeat commits the event, outbox and announcement
+// together. It returns the delivery to run after the commit, a no-op when an
+// outage was announced within BridgeOutageQuiet (this one counts as announced
+// too), or nil when there is nothing to announce yet.
 func (c *Catalog) RecordPodcastOutage(ctx context.Context, tx *sql.Tx) (func(), error) {
+	l := c.podcastNotice.Load()
+	if l == nil {
+		return nil, nil
+	}
 	var followed bool
-	// The shows DuePodcastPolls would check.
+	// The shows DuePodcastPolls would check: followed, and not ended (`gone`).
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM podcast_shows s JOIN libraries l ON l.id=s.library_id
-		WHERE l.kind='podcasts' AND EXISTS(`+followMatchSQL+`))`).Scan(&followed); err != nil || !followed {
+		LEFT JOIN podcast_feed_state st ON st.library_id=s.library_id AND st.show_path=s.show_path AND st.show_id=s.show_id
+		WHERE l.kind='podcasts' AND COALESCE(st.error_code,'')<>'gone' AND EXISTS(`+followMatchSQL+`))`).Scan(&followed); err != nil || !followed {
 		return nil, err
 	}
-	ev, err := c.recordPodcastNotice(ctx, tx, &PodcastNotice{Kind: PodcastBridgeOffline})
+	notice := PodcastNotice{Kind: PodcastBridgeOffline}
+	kind, _, _ := l.Event(notice)
+	var recent bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM server_events WHERE kind=? AND at>=?
+		AND CASE WHEN json_valid(data) THEN json_extract(data,'$.code') END = ?)`,
+		kind, formatSessionTime(c.now().Add(-BridgeOutageQuiet)), PodcastBridgeOffline).Scan(&recent); err != nil {
+		return nil, err
+	}
+	if recent {
+		return func() {}, nil
+	}
+	ev, err := c.recordPodcastNotice(ctx, tx, &notice)
 	if err != nil || ev == nil {
 		return nil, err
 	}
