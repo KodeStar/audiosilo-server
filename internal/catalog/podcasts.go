@@ -1103,13 +1103,19 @@ func (c *Catalog) FoldPodcastJob(ctx context.Context, j bridge.Job) error {
 				return err
 			}
 		}
-		// An in-flight or manual check may still finish during an outage. Keep
-		// its check time for the manual rate limit. The feed keeps its prior
-		// error, validators, failure counts and due time for recovery.
+		// An in-flight or manual check may still finish during an outage. Its
+		// time (the manual rate limit) and its error are recorded, so the
+		// follower sees why it failed and bridgeReachedFeeds reads it as a
+		// feed not reached, never an older answer's. The feed keeps its
+		// validators, failure counts, notice run and due time for recovery,
+		// and a feed that ended stays `gone` (DuePodcastPolls).
 		if pollParams.FailedOffline {
-			_, err = tx.ExecContext(ctx, `INSERT INTO podcast_feed_state(library_id,show_path,show_id,last_checked_at)
-				VALUES(?,?,?,?) ON CONFLICT(library_id,show_path,show_id) DO UPDATE SET last_checked_at=excluded.last_checked_at`,
-				*j.LibraryID, show, expected, stamp)
+			_, err = tx.ExecContext(ctx, `INSERT INTO podcast_feed_state(library_id,show_path,show_id,last_checked_at,last_status,error_code,error)
+				VALUES(?,?,?,?,?,?,?) ON CONFLICT(library_id,show_path,show_id) DO UPDATE SET last_checked_at=excluded.last_checked_at,
+				last_status=CASE WHEN podcast_feed_state.error_code='gone' THEN podcast_feed_state.last_status ELSE excluded.last_status END,
+				error=CASE WHEN podcast_feed_state.error_code='gone' THEN podcast_feed_state.error ELSE excluded.error END,
+				error_code=CASE WHEN podcast_feed_state.error_code='gone' THEN 'gone' ELSE excluded.error_code END`,
+				*j.LibraryID, show, expected, stamp, result.Status, result.Code, result.Message)
 			return err
 		}
 		var failures int
