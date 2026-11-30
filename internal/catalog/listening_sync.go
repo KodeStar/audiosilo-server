@@ -1007,7 +1007,9 @@ const (
 // span's end is the newest link of the device's chain, kept on the row at
 // version (span_at, span_version: chainOf) for its next span, in this POST or a
 // later one. The span as the device sent it (its ended_at and to_pos) is the
-// row's last span at version (last_span_*, 0098: Progress.LastSpan). A Stay's
+// row's last span at version (last_span_*, 0098: Progress.LastSpan); a
+// furthest-only batch's place leaves none (no device clock dated it: Audible's
+// time, or the Bridge's, and its place may be clamped to the end). A Stay's
 // hold (stay_version) is kept while the row stays this device's (the Stay's
 // own device writing again) and dropped when another device's place replaces
 // it, unless offer is holdStay.
@@ -1022,6 +1024,10 @@ func (s *syncRun) writeChainedPlace(ctx context.Context, p syncPrepared, version
 	updatedAt, spanAt string) error {
 	key := p.target.Key
 	clear, stay := offer != keepOffer, offer == holdStay
+	var lastEnd, lastPos any // NULL: no last span (a furthest-only place)
+	if !s.b.FurthestOnly {
+		lastEnd, lastPos = formatSessionTime(p.sentEnd), p.ev.ToPos
+	}
 	if _, err := s.tx.ExecContext(ctx,
 		`INSERT INTO progress(user_id, library_id, rel_path, position, duration, finished, playback_speed,
 		     version, device_id, device_name, updated_at, started_at, span_at, span_version,
@@ -1046,7 +1052,7 @@ func (s *syncRun) writeChainedPlace(ctx context.Context, p syncPrepared, version
 		                       WHEN progress.device_id = excluded.device_id THEN progress.stay_version END`,
 		s.b.UserID, key.LibraryID, key.Path, p.to, p.length(), p.speed, version, s.b.DeviceID, s.b.DeviceName,
 		updatedAt, p.started.UTC().Format(time.RFC3339), clear, spanAt, version, s.b.FurthestOnly, stay,
-		formatSessionTime(p.sentEnd), p.ev.ToPos); err != nil {
+		lastEnd, lastPos); err != nil {
 		return err
 	}
 	s.written[key] = version

@@ -5457,7 +5457,8 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   `ListeningLastSpan`): the listen span that last placed the row as its device sent it, `{ended_at, to_pos}`,
   its end on that device's own clock (never the batch's clock-corrected time `updated_at` carries) and its place
   before the file remap, recorded by `writePlace` at the row's version and read only while the row is still at it
-  (a finish or unfinish moves it on); every other writer drops it (`endSpanChain`: a PUT may keep the version).
+  (a finish or unfinish moves it on); every other writer drops it (`endSpanChain`: a PUT may keep the version),
+  and an Audible account's furthest-only place records none (no device clock dated it).
   The watches take their own row only when that span ended after their own place and was not remapped. The chain lasts across POSTs (server#289, `0062`,
   `chainOf`): `writePlace` keeps the span's end on the row as `span_at` at its version (`span_version`; a
   finish or unfinish that leaves the row the device's moves it there, never back, and starts one only when it

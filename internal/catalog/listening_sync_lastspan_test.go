@@ -45,7 +45,8 @@ func TestSyncLastSpanFollowsTheWritesThatPlaceTheRow(t *testing.T) {
 	f := newSyncFixture(t)
 	first := f.listen("resume", 5000, 6000, 10*time.Minute, base(0))
 	wantResult(t, f.syncOne(t, "watch", first), statusApplied, "")
-	kept := f.progress(t).LastSpan
+	watchRow := f.progress(t)
+	kept := watchRow.LastSpan
 	if kept == nil || kept.ToPos != 6000 {
 		t.Fatalf("first span: %+v", kept)
 	}
@@ -61,6 +62,15 @@ func TestSyncLastSpanFollowsTheWritesThatPlaceTheRow(t *testing.T) {
 	wantResult(t, f.syncOne(t, "phone", f.listen("jump", 6000, 7000, 4*time.Minute, base(p.Version))), statusApplied, "")
 	if p := f.progress(t); p.LastSpan == nil || p.LastSpan.ToPos != 7000 || p.DeviceID != "phone" {
 		t.Fatalf("after the phone's span: %+v", p)
+	}
+	// The watch carrying on, further, from the version it saw: diverged from the
+	// phone's row and kept as the event's, so its span is the last.
+	res := f.syncOne(t, "watch", f.listen("jump", 7000, 7500, 3*time.Minute+30*time.Second, base(watchRow.Version)))
+	if res.Status != statusDiverged || res.Kept != "event" {
+		t.Fatalf("the watch's diverged span: %+v", res)
+	}
+	if p := f.progress(t); p.LastSpan == nil || p.LastSpan.ToPos != 7500 || p.DeviceID != "watch" {
+		t.Fatalf("after the watch's diverged span: %+v", p)
 	}
 
 	wantResult(t, f.syncOne(t, "phone", f.finishEvent(EventFinish, 3*time.Minute)), statusApplied, "")

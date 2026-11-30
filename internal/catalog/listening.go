@@ -53,7 +53,9 @@ type Progress struct {
 	// server sets both itself).
 	OtherPlace *ListeningOtherPlace `json:"other_place,omitempty"`
 	// LastSpan is the listen span that last placed the row (ListeningLastSpan);
-	// nil when anything else wrote the row since. Additive: the watches read it
+	// nil once another writer moved the row on (a finish or unfinish, a PUT, an
+	// edit, an import, a move) and for an Audible account's place (an offered
+	// place recorded on the row keeps it). Additive: the watches read it
 	// (fe#421), every other client ignores it. Never stored from a body.
 	LastSpan *ListeningLastSpan `json:"last_span,omitempty"`
 	// CoverVersion is the book's Book.CoverVersion, set on ListProgress' rows
