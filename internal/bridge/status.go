@@ -159,6 +159,18 @@ type Worker struct {
 type Heartbeat struct {
 	Status
 	At time.Time
+	// OutageLifted is the server's own verdict over the Bridge's: a canary
+	// poll (CanaryEvery) reached a feed while the Bridge reported its internet
+	// down, so its outage no longer pauses the feeds. It holds through the
+	// Bridge's later `false` beats, until it reports `true`.
+	OutageLifted bool
+}
+
+// InternetOffline reports an outage that pauses the scheduled feed polls and
+// episode downloads: the Bridge reports its internet down (Status's) and no
+// canary has since reached a feed.
+func (h *Heartbeat) InternetOffline() bool {
+	return h != nil && h.Status.InternetOffline() && !h.OutageLifted
 }
 
 // Online reports whether the heartbeat is recent enough (OnlineWindow) at now.
@@ -429,18 +441,20 @@ var ErrNotPaired = errors.New("no bridge is paired")
 const OutageNoticeAfter = 10 * time.Minute
 
 // outageMarkerSQL reads the server's outage marker from the stored status:
-// since when the Bridge has reported its internet down, and whether that
-// outage was announced.
+// since when the Bridge has reported its internet down, whether that outage
+// was announced, and whether a canary lifted it (liftOutageSQL).
 const outageMarkerSQL = `SELECT CASE WHEN json_valid(status) THEN json_extract(status,'$.outage_since') END,
-	COALESCE(CASE WHEN json_valid(status) THEN json_extract(status,'$.outage_announced') END = 1, 0)
+	COALESCE(CASE WHEN json_valid(status) THEN json_extract(status,'$.outage_announced') END = 1, 0),
+	COALESCE(CASE WHEN json_valid(status) THEN json_extract(status,'$.outage_lifted') END = 1, 0)
 	FROM bridge_status WHERE id = 1`
 
 // saveHeartbeatSQL stores a heartbeat (?1 its time, ?2 its status) on the
-// pairing of token (?5, BridgeTokenLiveSQL's one placeholder), with the
+// pairing of token (?6, BridgeTokenLiveSQL's one placeholder), with the
 // server's outage marker added while an outage is known (?3 its start, ?4
-// announced).
+// announced) or lifted (?5, when ?3 is NULL).
 const saveHeartbeatSQL = `UPDATE bridge_status SET heartbeat_at = ?1,
-	status = CASE WHEN ?3 IS NULL THEN ?2
+	status = CASE WHEN ?5 THEN json_set(?2,'$.outage_lifted',json('true'))
+		WHEN ?3 IS NULL THEN ?2
 		WHEN ?4 THEN json_set(?2,'$.outage_since',?3,'$.outage_announced',1)
 		ELSE json_set(?2,'$.outage_since',?3) END
 	WHERE id = 1 AND paired_at IS NOT NULL AND ` + auth.BridgeTokenLiveSQL
@@ -458,21 +472,26 @@ func (s *Service) SaveHeartbeat(ctx context.Context, token int64, st Status) err
 		return err
 	}
 	var deliver func()
+	var announced, lifted bool
 	err = s.db.WithUserStateTx(ctx, "SaveHeartbeat", func(tx *sql.Tx) error {
 		// The outage and its notice are remembered with the pairing, including
 		// across a restart or a beat without evidence. Only explicit recovery
-		// ends the outage and rearms the notice.
+		// or a canary that reached a feed (liftOutageSQL) ends the outage and
+		// rearms the notice; a lifted outage stays lifted until the Bridge
+		// reports `true`, however often it reports `false` meanwhile.
 		var since sql.NullString
-		var announced bool
 		var err error
+		announced, lifted = false, false
 		offline := st.InternetOffline()
 		if st.InternetReachable == nil || offline {
-			err = tx.QueryRowContext(ctx, outageMarkerSQL).Scan(&since, &announced)
+			err = tx.QueryRowContext(ctx, outageMarkerSQL).Scan(&since, &announced, &lifted)
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return err
 			}
 		}
-		if offline {
+		if lifted {
+			since, announced = sql.NullString{}, false
+		} else if offline {
 			began, perr := time.Parse(time.RFC3339, since.String)
 			if perr != nil || began.After(now) {
 				began = now
@@ -492,7 +511,7 @@ func (s *Service) SaveHeartbeat(ctx context.Context, token int64, st Status) err
 		if since.Valid {
 			outage = since.String
 		}
-		res, err = tx.ExecContext(ctx, saveHeartbeatSQL, at(now), string(body), outage, announced, token)
+		res, err = tx.ExecContext(ctx, saveHeartbeatSQL, at(now), string(body), outage, announced, lifted, token)
 		if err != nil {
 			return err
 		}
@@ -505,7 +524,7 @@ func (s *Service) SaveHeartbeat(ctx context.Context, token int64, st Status) err
 		return err
 	}
 	stored, _ := time.Parse(time.RFC3339, at(now)) // the stored precision
-	s.remember(gen, &Heartbeat{Status: st, At: stored})
+	s.remember(gen, &Heartbeat{Status: st, At: stored, OutageLifted: lifted})
 	if deliver != nil {
 		deliver()
 	}
@@ -551,7 +570,8 @@ func (s *Service) keep(gen uint64, h *Heartbeat) {
 	}
 }
 
-// Forget drops the cached heartbeat (after a pairing or an unpair).
+// Forget drops the cached heartbeat (after a pairing, an unpair, or a canary
+// that lifted an outage).
 func (s *Service) Forget() {
 	s.hbMu.Lock()
 	defer s.hbMu.Unlock()
@@ -650,7 +670,7 @@ func readHeartbeat(ctx context.Context, q interface {
 		// An unreadable stamp or body is no heartbeat.
 		if t, perr := time.Parse(time.RFC3339, stamp.String); perr == nil {
 			h = &Heartbeat{At: t}
-			if readStoredStatus([]byte(body), &h.Status) != nil {
+			if readStoredStatus([]byte(body), h) != nil {
 				h = nil
 			}
 		}
@@ -658,25 +678,27 @@ func readHeartbeat(ctx context.Context, q interface {
 	return h, nil
 }
 
-// readStoredStatus reads a stored heartbeat's status into st leniently: a key
+// readStoredStatus reads a stored heartbeat's status into h leniently, with
+// the server's outage_lifted marker (Heartbeat.OutageLifted): a key
 // it doesn't know is ignored in the lists too, which the wire's decode refuses
 // (readList, strict). The row is ours, already bounded when it was saved, and
 // one a newer server wrote (before a rollback) can hold a key this one doesn't
 // know: read strictly, it would be no heartbeat, and the Bridge would show as
 // offline until its next beat.
-func readStoredStatus(body []byte, st *Status) error {
+func readStoredStatus(body []byte, h *Heartbeat) error {
 	var stored struct {
 		Status
 		// The lists of objects, read as plain slices: they shadow Status's
 		// strict ones (a list of strings has no key to refuse).
 		Libraries []LibraryStatus `json:"libraries"`
 		Workers   []Worker        `json:"workers"`
+		Lifted    bool            `json:"outage_lifted"`
 	}
 	if err := json.Unmarshal(body, &stored); err != nil {
 		return err
 	}
-	*st = stored.Status
-	st.Libraries, st.Workers = stored.Libraries, stored.Workers
+	h.Status, h.OutageLifted = stored.Status, stored.Lifted
+	h.Libraries, h.Workers = stored.Libraries, stored.Workers
 	return nil
 }
 

@@ -951,7 +951,18 @@ type PodcastFeedState struct {
 // validators, and whether the scheduler queued it (a follower's Check now
 // isn't).
 func (s PodcastFeedState) PollParams(scheduled bool) json.RawMessage {
-	raw, _ := json.Marshal(bridge.PollParams{ShowID: s.ShowID, ETag: s.ETag, LastModified: s.LastModified, Scheduled: scheduled}) // strings and a bool: never fails
+	return s.pollParams(bridge.PollParams{Scheduled: scheduled})
+}
+
+// CanaryPollParams are the scheduler's canary poll's params for this state
+// (bridge.CanaryDue).
+func (s PodcastFeedState) CanaryPollParams() json.RawMessage {
+	return s.pollParams(bridge.PollParams{Scheduled: true, Canary: true})
+}
+
+func (s PodcastFeedState) pollParams(p bridge.PollParams) json.RawMessage {
+	p.ShowID, p.ETag, p.LastModified = s.ShowID, s.ETag, s.LastModified
+	raw, _ := json.Marshal(p) // strings and bools: never fails
 	return raw
 }
 
@@ -978,8 +989,22 @@ const pollInHandWindow = 15 * time.Minute
 // it the same show is queued again within the second (server#403).
 func (c *Catalog) DuePodcastPolls(ctx context.Context, limit int) ([]Ref, error) {
 	now := c.now().UTC()
-	return queryRows(ctx, c.db, func(r *sql.Rows, p *Ref) error { return r.Scan(&p.LibraryID, &p.Path) }, `SELECT s.library_id,s.show_path FROM podcast_shows s JOIN libraries l ON l.id=s.library_id LEFT JOIN podcast_feed_state st ON st.library_id=s.library_id AND st.show_path=s.show_path AND st.show_id=s.show_id WHERE l.kind='podcasts' AND EXISTS(`+followMatchSQL+`) AND COALESCE(st.error_code,'')<>'gone' AND (st.next_poll_at IS NULL OR st.next_poll_at<=?) AND NOT EXISTS(SELECT 1 FROM bridge_jobs j WHERE j.library_id=s.library_id AND j.rel_path=s.show_path AND j.kind='podcast.poll' AND (j.state IN `+bridge.OpenStatesSQL+` OR j.state IN `+bridge.EndedStatesSQL+` AND j.finished_at>=? AND `+bridge.UnfoldedSQL+`)) ORDER BY st.next_poll_at,s.library_id,s.show_path LIMIT ?`, now.Format(time.RFC3339), now.Add(-pollInHandWindow).Format(time.RFC3339), limit)
+	return queryRows(ctx, c.db, func(r *sql.Rows, p *Ref) error { return r.Scan(&p.LibraryID, &p.Path) }, pollableShowsSQL+` AND (st.next_poll_at IS NULL OR st.next_poll_at<=?2) ORDER BY st.next_poll_at,s.library_id,s.show_path LIMIT ?3`, now.Add(-pollInHandWindow).Format(time.RFC3339), now.Format(time.RFC3339), limit)
 }
+
+// PodcastCanaries are the shows a canary poll may check (bridge.CanaryDue):
+// as DuePodcastPolls's but due or not, the feed checked longest ago (or
+// never) first. An outage's failed check stamps last_checked_at too, so the
+// next canary tries another feed, where next_poll_at (which such a check
+// leaves alone) would pick the same dead feed each time.
+func (c *Catalog) PodcastCanaries(ctx context.Context, limit int) ([]Ref, error) {
+	return queryRows(ctx, c.db, func(r *sql.Rows, p *Ref) error { return r.Scan(&p.LibraryID, &p.Path) }, pollableShowsSQL+` ORDER BY st.last_checked_at,s.library_id,s.show_path LIMIT ?2`, c.now().UTC().Add(-pollInHandWindow).Format(time.RFC3339), limit)
+}
+
+// pollableShowsSQL selects the followed shows whose feed hasn't ended and that
+// have no poll in hand (DuePodcastPolls), ?1 the start of pollInHandWindow.
+const pollableShowsSQL = `SELECT s.library_id,s.show_path FROM podcast_shows s JOIN libraries l ON l.id=s.library_id LEFT JOIN podcast_feed_state st ON st.library_id=s.library_id AND st.show_path=s.show_path AND st.show_id=s.show_id WHERE l.kind='podcasts' AND EXISTS(` + followMatchSQL + `) AND COALESCE(st.error_code,'')<>'gone' AND NOT EXISTS(SELECT 1 FROM bridge_jobs j WHERE j.library_id=s.library_id AND j.rel_path=s.show_path AND j.kind='podcast.poll' AND (j.state IN ` + bridge.OpenStatesSQL + ` OR j.state IN ` + bridge.EndedStatesSQL + ` AND j.finished_at>=?1 AND ` + bridge.UnfoldedSQL + `))`
+
 func (c *Catalog) PodcastNotWritable(ctx context.Context, ref Ref) error {
 	_, err := c.db.ExecContext(ctx, `INSERT INTO podcast_feed_state(library_id,show_path,show_id,error_code,error,next_poll_at) SELECT library_id,show_path,show_id,'library_not_writable','The Bridge cannot write to this library.',? FROM podcast_shows WHERE library_id=? AND show_path=? ON CONFLICT(library_id,show_path,show_id) DO UPDATE SET error_code=excluded.error_code,error=excluded.error,next_poll_at=excluded.next_poll_at`, c.now().Add(30*time.Minute).UTC().Format(time.RFC3339), ref.LibraryID, ref.Path)
 	return err

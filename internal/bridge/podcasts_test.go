@@ -1067,3 +1067,82 @@ func TestDismissSubscribe(t *testing.T) {
 		t.Fatalf("left %+v %v", reqs, err)
 	}
 }
+
+// A canary poll that reaches its feed lifts the outage the Bridge reports,
+// through its later `false` beats, until it reports `true`; only a canary
+// does, and only by reaching the feed.
+func TestCanaryLiftsTheOutage(t *testing.T) {
+	q := podcastQueue(t)
+	ctx := context.Background()
+	beat := func(internet *bool) {
+		t.Helper()
+		st := Status{InternetReachable: internet, Version: "0.9.0", Kinds: []string{KindPodcastPoll}, Libraries: []LibraryStatus{{LibraryID: q.lib, MountPath: "/podcasts", Mapped: true, Writable: true}}}
+		if err := q.SaveHeartbeat(ctx, q.token, st); err != nil {
+			t.Fatal(err)
+		}
+	}
+	offline := func(want bool) {
+		t.Helper()
+		h, err := q.LastHeartbeat(ctx)
+		if err != nil || h.InternetOffline() != want {
+			t.Fatalf("heartbeat %+v, %v; want offline %t", h, err, want)
+		}
+	}
+	due := func(want bool) {
+		t.Helper()
+		if got, err := q.CanaryDue(ctx); err != nil || got != want {
+			t.Fatalf("canary due = %t, %v; want %t", got, err, want)
+		}
+	}
+	poll := func(show, params, state, result string) {
+		t.Helper()
+		j, _, err := q.Enqueue(ctx, NewJob{Kind: KindPodcastPoll, LibraryID: &q.lib, Path: &show, Params: json.RawMessage(params), Priority: PriorityScheduled})
+		if err != nil {
+			t.Fatal(err)
+		}
+		claimed, err := q.ClaimFor(ctx, q.token, nil, 0)
+		if err != nil || claimed == nil || claimed.ID != j.ID {
+			t.Fatalf("claim %+v, %v; want %d", claimed, err, j.ID)
+		}
+		if _, err := q.UpdateHeld(ctx, j.ID, Update{Attempt: claimed.Attempts, State: &state, Result: json.RawMessage(result)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const canary = `{"scheduled":true,"canary":true}`
+	if _, _, err := q.Enqueue(ctx, NewJob{Kind: KindPodcastPoll, LibraryID: &q.lib, Path: ptr("Show"), Params: json.RawMessage(`{"canary":true}`)}); err == nil {
+		t.Fatal("a canary that isn't the scheduler's was queued")
+	}
+	no := false
+	beat(&no)
+	offline(true)
+	due(false) // the outage just began
+	*q.now = q.now.Add(CanaryEvery)
+	beat(&no)
+	due(true)
+	// Another scheduled poll's success is no canary's.
+	poll("Other", `{"scheduled":true}`, StateDone, `{"status":200}`)
+	offline(true)
+	// A canary the network failed: the pause holds, and the next waits.
+	poll("Show", canary, StateFailed, `{"code":"dns"}`)
+	offline(true)
+	due(false)
+	if _, err := q.db.ExecContext(ctx, `UPDATE bridge_status SET status=json_set(status,'$.outage_announced',1)`); err != nil {
+		t.Fatal(err)
+	}
+	// A feed's own answer proves the internet as a success does.
+	poll("Show", canary, StateFailed, `{"code":"http_status"}`)
+	offline(false)
+	var marker int
+	if err := q.db.QueryRowContext(ctx, `SELECT json_extract(status,'$.outage_since') IS NULL AND json_extract(status,'$.outage_announced') IS NULL FROM bridge_status`).Scan(&marker); err != nil || marker != 1 {
+		t.Fatalf("outage marker kept after the lift: %d, %v", marker, err)
+	}
+	beat(&no) // the Bridge's verdict stays wrong
+	offline(false)
+	*q.now = q.now.Add(CanaryEvery)
+	beat(&no)
+	due(false)
+	yes := true
+	beat(&yes) // its recovery ends the lift: the next outage pauses again
+	beat(&no)
+	offline(true)
+}

@@ -62,16 +62,22 @@ func SchedulerTick(ctx context.Context, d modules.Deps) error {
 		return errors.Join(errs...)
 	}
 	var refs []catalog.Ref
-	if h.Offers(bridge.KindPodcastPoll) && !h.InternetOffline() {
+	switch {
+	case !h.Offers(bridge.KindPodcastPoll):
+	case !h.InternetOffline():
 		if refs, err = d.Catalog.DuePodcastPolls(ctx, 10); err != nil {
 			return errors.Join(append(errs, err)...)
+		}
+	default:
+		if err := queueCanary(ctx, d, h); err != nil {
+			errs = append(errs, fmt.Errorf("canary poll: %w", err))
 		}
 	}
 	for _, r := range refs {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := queuePoll(ctx, d, r); err != nil {
+		if err := queuePoll(ctx, d, r, false); err != nil {
 			errs = append(errs, fmt.Errorf("poll library %d show %q: %w", r.LibraryID, r.Path, err))
 		}
 	}
@@ -81,14 +87,40 @@ func SchedulerTick(ctx context.Context, d modules.Deps) error {
 	return errors.Join(errs...)
 }
 
-// queuePoll queues one due show's scheduled poll; a library the Bridge can't
-// write to is retried later instead (PodcastNotWritable).
-func queuePoll(ctx context.Context, d modules.Deps, r catalog.Ref) error {
+// queueCanary lets one scheduled poll through while the Bridge reports its
+// internet down, at most every bridge.CanaryEvery: the feed checked longest
+// ago in a library the Bridge can write to. One that reaches its feed lifts
+// the outage (the Bridge's verdict can be wrong); one that fails for a
+// network reason is charged nothing, as any check in an outage.
+func queueCanary(ctx context.Context, d modules.Deps, h *bridge.Heartbeat) error {
+	if due, err := d.Bridge.CanaryDue(ctx); err != nil || !due {
+		return err
+	}
+	refs, err := d.Catalog.PodcastCanaries(ctx, 10)
+	if err != nil {
+		return err
+	}
+	for _, r := range refs {
+		if h.Writable(r.LibraryID) {
+			return queuePoll(ctx, d, r, true)
+		}
+	}
+	return nil
+}
+
+// queuePoll queues one show's scheduled poll (canary: the outage's,
+// queueCanary); a library the Bridge can't write to is retried later instead
+// (PodcastNotWritable).
+func queuePoll(ctx context.Context, d modules.Deps, r catalog.Ref, canary bool) error {
 	st, err := d.Catalog.PodcastState(ctx, r.LibraryID, r.Path)
 	if err != nil {
 		return err
 	}
-	_, _, err = d.Bridge.Enqueue(ctx, bridge.NewJob{Kind: bridge.KindPodcastPoll, LibraryID: &r.LibraryID, Path: &r.Path, Params: st.PollParams(true), Priority: bridge.PriorityScheduled})
+	params := st.PollParams(true)
+	if canary {
+		params = st.CanaryPollParams()
+	}
+	_, _, err = d.Bridge.Enqueue(ctx, bridge.NewJob{Kind: bridge.KindPodcastPoll, LibraryID: &r.LibraryID, Path: &r.Path, Params: params, Priority: bridge.PriorityScheduled})
 	if errors.Is(err, bridge.ErrLibraryNotWritable) {
 		err = d.Catalog.PodcastNotWritable(ctx, r)
 	}

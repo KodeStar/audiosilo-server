@@ -171,3 +171,122 @@ func TestSchedulerPassesOverAFailingShow(t *testing.T) {
 		t.Fatalf("polls %+v %v", jobs, err)
 	}
 }
+
+// While the Bridge reports its internet down, one canary poll at most every
+// bridge.CanaryEvery checks the feed checked longest ago: one the network
+// fails is charged nothing, one that reaches its feed lifts the pause. A
+// Bridge that doesn't report its internet never sees one.
+func TestSchedulerCanaryDuringAnInternetOutage(t *testing.T) {
+	ctx := context.Background()
+	db := storetest.Open(t)
+	now := time.Date(2026, 10, 20, 12, 0, 0, 0, time.UTC)
+	cat := catalog.New(db, func() time.Time { return now })
+	queue := bridge.New(db, func() time.Time { return now })
+	if _, err := db.ExecContext(ctx, `INSERT INTO users(id,username,password_hash,role,created_at,updated_at) VALUES(1,'admin','','admin','t','t'); INSERT INTO tokens(id,user_id,token_hash,kind,created_at) VALUES(1,1,'hash','bridge','t'); INSERT INTO bridge_status(id,paired_at,paired_by) VALUES(1,'t',1)`); err != nil {
+		t.Fatal(err)
+	}
+	lib, err := cat.CreateLibrary(ctx, catalog.Library{Name: "Podcasts", Root: t.TempDir(), Kind: catalog.KindPodcasts})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var showID string
+	for _, show := range []string{"A Show", "B Show", "C Show"} {
+		f, err := feed.ReadFile("testdata", "testdata/feed-v1.json", show, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := cat.IndexPodcastShow(ctx, lib.ID, show, "s", "", "", f, nil, false, false); err != nil {
+			t.Fatal(err)
+		}
+		if err := cat.FollowPodcast(ctx, 1, lib.ID, show, f.ShowID); err != nil {
+			t.Fatal(err)
+		}
+		showID = f.ShowID
+	}
+	// None is due; "C Show" was checked longest ago but has ended, so "B
+	// Show" is the oldest a canary may check.
+	if _, err := db.ExecContext(ctx, `INSERT INTO podcast_feed_state(library_id,show_path,show_id,last_checked_at,next_poll_at,error_code) VALUES
+		(?1,'A Show',?2,'2026-10-20T10:00:00Z','2026-10-22T00:00:00Z',''),(?1,'B Show',?2,'2026-10-20T09:00:00Z','2026-10-22T00:00:00Z',''),
+		(?1,'C Show',?2,'2026-10-20T08:00:00Z',NULL,'gone')`, lib.ID, showID); err != nil {
+		t.Fatal(err)
+	}
+	deps := modules.Deps{Log: slog.Default(), Catalog: cat, Bridge: queue}
+	var internet *bool
+	tick := func(after time.Duration) []bridge.Job {
+		t.Helper()
+		now = now.Add(after)
+		if err := queue.SaveHeartbeat(ctx, 1, bridge.Status{InternetReachable: internet, Version: "0.9.0", Kinds: []string{bridge.KindPodcastPoll}, Libraries: []bridge.LibraryStatus{{LibraryID: lib.ID, MountPath: "/podcasts", Mapped: true, Writable: true}}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := SchedulerTick(ctx, deps); err != nil {
+			t.Fatal(err)
+		}
+		jobs, _, err := queue.List(ctx, bridge.Filter{Kind: bridge.KindPodcastPoll})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return jobs
+	}
+	canary := func(j bridge.Job, show string, want bool) {
+		t.Helper()
+		var p bridge.PollParams
+		if err := json.Unmarshal(j.Params, &p); err != nil || j.Path == nil || *j.Path != show || !p.Scheduled || p.Canary != want {
+			t.Fatalf("poll %v %s, %v; want %q canary %t", j.Path, j.Params, err, show, want)
+		}
+	}
+	finish := func(state, result string) {
+		t.Helper()
+		claim, err := queue.ClaimFor(ctx, 1, nil, 0)
+		if err != nil || claim == nil {
+			t.Fatalf("claim %+v %v", claim, err)
+		}
+		if _, err := queue.UpdateHeld(ctx, claim.ID, bridge.Update{Attempt: claim.Attempts, State: &state, Result: json.RawMessage(result)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// An older Bridge: no field, no canary, however long.
+	if jobs := tick(time.Hour); len(jobs) != 0 {
+		t.Fatalf("polls without the field: %+v", jobs)
+	}
+	internet = new(false)
+	if jobs := tick(0); len(jobs) != 0 {
+		t.Fatalf("polls as the outage began: %+v", jobs)
+	}
+	if jobs := tick(bridge.CanaryEvery - time.Minute); len(jobs) != 0 {
+		t.Fatalf("canary before %v: %+v", bridge.CanaryEvery, jobs)
+	}
+	jobs := tick(time.Minute)
+	if len(jobs) != 1 {
+		t.Fatalf("canary after %v: %+v", bridge.CanaryEvery, jobs)
+	}
+	canary(jobs[0], "B Show", true)
+	// One at a time, however long it takes.
+	if jobs := tick(bridge.CanaryEvery); len(jobs) != 1 {
+		t.Fatalf("second canary while one is open: %+v", jobs)
+	}
+	finish(bridge.StateFailed, `{"code":"dns"}`)
+	if jobs := tick(time.Minute); len(jobs) != 1 {
+		t.Fatalf("canary within %v of the last: %+v", bridge.CanaryEvery, jobs)
+	}
+	var failures, feedFailures, network int
+	var code string
+	if err := db.QueryRowContext(ctx, `SELECT failures,feed_failures,feed_network_failures,error_code FROM podcast_feed_state WHERE library_id=? AND show_path='B Show'`, lib.ID).Scan(&failures, &feedFailures, &network, &code); err != nil || failures+feedFailures+network != 0 || code != "dns" {
+		t.Fatalf("canary's network failure charged: %d %d %d %q %v", failures, feedFailures, network, code, err)
+	}
+	// Its check moved "B Show" behind "A Show", which the next canary takes.
+	jobs = tick(bridge.CanaryEvery)
+	if len(jobs) != 2 {
+		t.Fatalf("next canary: %+v", jobs)
+	}
+	canary(jobs[0], "A Show", true)
+	finish(bridge.StateDone, `{"status":200,"etag":"v2","next_poll_seconds":3600}`)
+	// The pause lifts though the Bridge still says `false`: due polls resume.
+	if _, err := db.ExecContext(ctx, `UPDATE podcast_feed_state SET next_poll_at='2026-10-20T00:00:00Z' WHERE library_id=? AND show_path='B Show'`, lib.ID); err != nil {
+		t.Fatal(err)
+	}
+	jobs = tick(time.Minute)
+	if len(jobs) != 3 {
+		t.Fatalf("polls after the canary lifted the outage: %+v", jobs)
+	}
+	canary(jobs[0], "B Show", false)
+}

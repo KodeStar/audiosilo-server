@@ -4946,7 +4946,14 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   says nothing; an outage counts at most one per show, a lone show as before; the six and the gate are the
   two outage rules, each covering what the other can't: the comment at `catalog.NetworkFailingAfter`), and a mixed run is announced
   once the two shares add up to one (`feedRun.due`: two answers and two timeouts, say);
-  a live heartbeat reporting `internet_reachable: false` pauses scheduled polls and episode downloads. Network failures
+  a live heartbeat reporting `internet_reachable: false` pauses scheduled polls and episode downloads, except one canary
+  (`bridge.CanaryDue`, `podcast.queueCanary`): once the outage is `bridge.CanaryEvery` (15 min) old and that long after
+  the last canary ended, with none open, the scheduler polls the followed, non-gone feed checked longest ago
+  (`catalog.PodcastCanaries`; by `last_checked_at`, which an outage's failed check stamps, never `next_poll_at`, which
+  it leaves) with `PollParams.Canary`. A canary that reaches its feed (a success, or a failure the feed answered,
+  `bridge.FeedAnswered`) lifts the outage in its terminal transaction (`bridge.liftOutageSQL`: the marker cleared as a
+  `true` beat clears it, plus `outage_lifted`, `Heartbeat.OutageLifted`), which holds through the Bridge's later `false`
+  beats until it reports `true`: its verdict can be wrong (its probe hosts blocked, the feeds not). Network failures
   of manual or in-flight checks record the check's time and error only (a `gone` feed stays gone), never its counts,
   run or due time. The server stamps the failed job's
   stored poll params (`failed_offline`) in its terminal transaction so a later fold keeps that decision. A paired Bridge with followed shows
@@ -4954,7 +4961,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   once the Bridge has reported its internet down for `bridge.OutageNoticeAfter` (10 min: a router restart is no
   outage) and at most one per `catalog.BridgeOutageQuiet` (6 h: a connection that keeps dropping is one outage).
   The heartbeat's stored JSON remembers the outage's start and the announcement across restarts. A missing field restores
-  normal polling and counting. Explicit recovery rearms the notice without sending a recovery event.
+  normal polling and counting. Explicit recovery or a lifting canary rearms the notice without sending a recovery event.
   `feed_secret_missing` is announced at once without counting (and sets the show's
   `status.secret_missing` until a check succeeds, so a client can say "follow it again by its address";
   server#219); once announced, a later `gone` or lost secret (each stops the feed for good) is announced
