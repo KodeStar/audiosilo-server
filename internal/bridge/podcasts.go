@@ -267,39 +267,49 @@ func (s *Service) CanaryDue(ctx context.Context) (bool, error) {
 
 // liftOutageSQL ends the outage the stored heartbeat reports, as a beat
 // saying `true` would (the notice rearmed), and marks it lifted, so the
-// Bridge's next `false` beats neither pause the feeds nor start another.
+// Bridge's next `false` beats neither pause the feeds nor start another. Only
+// an outage that had begun when the canary was claimed (?1): one claimed
+// before it (in an earlier outage, its feed reached before this one began,
+// the job still writing) proves nothing about it.
 const liftOutageSQL = `UPDATE bridge_status
 	SET status = json_set(json_remove(status,'$.outage_since','$.outage_announced'),'$.outage_lifted',json('true'))
-	WHERE id = 1 AND COALESCE(CASE WHEN json_valid(status) THEN json_extract(status,'$.internet_reachable') = 0 END, 0)`
+	WHERE id = 1 AND COALESCE(CASE WHEN json_valid(status) THEN json_extract(status,'$.internet_reachable') = 0
+		AND json_extract(status,'$.outage_since') <= ?1 END, 0)`
 
 // endPodcastPoll applies the server's rules to job, a podcast.poll ending in
 // state with result, in tx: a network failure during an outage is marked so
-// the fold charges the feed nothing (markOfflinePoll), and a canary that
-// reached its feed (a success, or a failure the feed answered, FeedAnswered,
-// neither of which a dead internet can give) lifts the outage. It reports
-// whether it lifted one.
+// the fold charges the feed nothing (markOfflinePoll), as is any failure of a
+// canary's that didn't come from its feed (an address refused before any
+// connection, as a resolver answering every name with the router's own
+// address while the line is down makes it, or the Bridge's own fault): a
+// canary runs only in an outage, and as a scheduled poll its failure would
+// otherwise count toward the failing-feed notice. A canary that reached its
+// feed (a success, or a failure the feed answered, FeedAnswered, neither of
+// which a dead internet can give) lifts the outage. It reports whether it
+// lifted one.
 func (s *Service) endPodcastPoll(ctx context.Context, tx *sql.Tx, job Job, state string, result json.RawMessage) (bool, error) {
 	if state != StateDone && state != StateFailed {
 		return false, nil
 	}
+	var p PollParams
+	canary := json.Unmarshal(job.Params, &p) == nil && p.Canary
 	if state == StateFailed {
 		if result != nil {
 			job.Result = result
 		}
 		job.State = state
 		o, _ := PodcastOutcomeOf(job)
-		if NetworkFailure(o.Code) {
-			return false, s.markOfflinePoll(ctx, tx, job.ID)
-		}
 		if !FeedAnswered(o.Code) {
+			if canary || NetworkFailure(o.Code) {
+				return false, s.markOfflinePoll(ctx, tx, job.ID)
+			}
 			return false, nil
 		}
 	}
-	var p PollParams
-	if json.Unmarshal(job.Params, &p) != nil || !p.Canary {
+	if !canary {
 		return false, nil
 	}
-	res, err := tx.ExecContext(ctx, liftOutageSQL)
+	res, err := tx.ExecContext(ctx, liftOutageSQL, job.ClaimedAt)
 	if err != nil {
 		return false, err
 	}
@@ -307,9 +317,9 @@ func (s *Service) endPodcastPoll(ctx context.Context, tx *sql.Tx, job Job, state
 	return n > 0, nil
 }
 
-// markOfflinePoll keeps an outage with the network failure it explains (job
-// id, failing): the stored params belong to the server, and the Bridge's
-// original result stays available for diagnosis.
+// markOfflinePoll keeps an outage with the failure it explains (job id,
+// failing; endPodcastPoll): the stored params belong to the server, and the
+// Bridge's original result stays available for diagnosis.
 func (s *Service) markOfflinePoll(ctx context.Context, tx *sql.Tx, id int64) error {
 	// Only the stamp and the one field: a heartbeat can carry thousands of mappings.
 	var stamp sql.NullString

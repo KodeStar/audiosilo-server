@@ -4948,10 +4948,13 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   once the two shares add up to one (`feedRun.due`: two answers and two timeouts, say);
   a live heartbeat reporting `internet_reachable: false` pauses scheduled polls and episode downloads, except one canary
   (`bridge.CanaryDue`, `podcast.queueCanary`): once the outage is `bridge.CanaryEvery` (15 min) old and that long after
-  the last canary ended, with none open, the scheduler polls the followed, non-gone feed checked longest ago
-  (`catalog.PodcastCanaries`; by `last_checked_at`, which an outage's failed check stamps, never `next_poll_at`, which
-  it leaves) with `PollParams.Canary`. A canary that reaches its feed (a success, or a failure the feed answered,
-  `bridge.FeedAnswered`) lifts the outage in its terminal transaction (`bridge.liftOutageSQL`: the marker cleared as a
+  the last canary ended, with none open, the scheduler polls the followed, non-gone feed checked longest ago in a
+  library the Bridge can write to (`catalog.PodcastCanaries`, the libraries chosen in its query; by `last_checked_at`,
+  which an outage's failed check stamps, never `next_poll_at`, which it leaves) with `PollParams.Canary`. A canary's
+  failure that didn't come from its feed (network-class, an address refused before any connection, the Bridge's own)
+  is marked `failed_offline` like a network failure (`bridge.endPodcastPoll`), so it never counts toward the failing
+  notice. A canary that reaches its feed (a success, or a failure the feed answered,
+  `bridge.FeedAnswered`) lifts the outage it was claimed in (never a later one) in its terminal transaction (`bridge.liftOutageSQL`: the marker cleared as a
   `true` beat clears it, plus `outage_lifted`, `Heartbeat.OutageLifted`), which holds through the Bridge's later `false`
   beats until it reports `true`: its verdict can be wrong (its probe hosts blocked, the feeds not). Network failures
   of manual or in-flight checks record the check's time and error only (a `gone` feed stays gone), never its counts,
