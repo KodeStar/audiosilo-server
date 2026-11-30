@@ -1427,3 +1427,43 @@ func TestStaleHeartbeatKeepsTheLift(t *testing.T) {
 		t.Fatalf("lifted = %t, %v; want the lift kept", lifted, err)
 	}
 }
+
+// A scheduled poll claimed before the canary lifted the outage, failing for a
+// network reason after it, ran in the outage: it is kept with it (marked),
+// and the lift holds through the Bridge's `false` beats. One claimed since the
+// lift still ends it.
+func TestPollClaimedBeforeTheLiftKeepsIt(t *testing.T) {
+	q := newOutageQueue(t)
+	ctx := context.Background()
+	q.beat(t, new(false))
+	q.advance(FirstCanaryAfter)
+	q.beat(t, new(false))
+	show := "Other"
+	j, _, err := q.Enqueue(ctx, NewJob{Kind: KindPodcastPoll, LibraryID: &q.lib, Path: &show, Params: json.RawMessage(`{"scheduled":true}`), Priority: PriorityScheduled})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := q.ClaimFor(ctx, q.token, nil, 0)
+	if err != nil || claimed == nil || claimed.ID != j.ID {
+		t.Fatalf("claim %+v, %v; want %d", claimed, err, j.ID)
+	}
+	q.advance(time.Minute)
+	q.beat(t, new(false))
+	q.endPoll(t, "Show", canaryParams, StateDone, `{"status":200}`)
+	q.advance(time.Minute)
+	q.beat(t, new(false)) // the lift's time is carried through a beat
+	q.paused(t, false)
+	failed := StateFailed
+	ended, err := q.UpdateHeld(ctx, j.ID, Update{Attempt: claimed.Attempts, State: &failed, Result: json.RawMessage(`{"code":"timeout"}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !failedOffline(t, ended) {
+		t.Fatal("a poll claimed in the lifted outage was charged to its feed")
+	}
+	q.paused(t, false)
+	if failedOffline(t, q.endPoll(t, "Third", `{"scheduled":true}`, StateFailed, `{"code":"timeout"}`)) {
+		t.Fatal("the failure that ended the lift was marked offline")
+	}
+	q.paused(t, true)
+}

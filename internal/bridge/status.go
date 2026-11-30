@@ -163,7 +163,7 @@ type Heartbeat struct {
 	// poll (CanaryEvery) reached a feed while the Bridge reported its internet
 	// down, so its outage no longer pauses the feeds. It holds through the
 	// Bridge's later `false` beats, until it reports `true` or a scheduled
-	// poll fails for a network reason (endLiftSQL).
+	// poll claimed since the lift fails for a network reason (endLiftSQL).
 	OutageLifted bool
 }
 
@@ -444,21 +444,22 @@ const OutageNoticeAfter = 10 * time.Minute
 
 // outageMarkerSQL reads the server's outage marker from the stored status:
 // since when the Bridge has reported its internet down, whether that outage
-// was announced, whether a canary lifted it (liftOutageSQL), and when this
-// outage's last canary ended (canaryEndedSQL).
+// was announced, whether a canary lifted it (liftOutageSQL) and when, and
+// when this outage's last canary ended (canaryEndedSQL).
 var outageMarkerSQL = `SELECT ` + ParamSQL("status", "$.outage_since") + `,
 	COALESCE(` + ParamSQL("status", "$.outage_announced") + ` = 1, 0),
 	COALESCE(` + ParamSQL("status", "$.outage_lifted") + ` = 1, 0),
-	` + ParamSQL("status", "$.canary_at") + `
+	` + ParamSQL("status", "$.canary_at") + `,
+	` + ParamSQL("status", "$.outage_lifted_at") + `
 	FROM bridge_status WHERE id = 1`
 
 // saveHeartbeatSQL stores a heartbeat (?1 its time, ?2 its status) on the
-// pairing of token (?7, BridgeTokenLiveSQL's one placeholder), with the
+// pairing of token (?8, BridgeTokenLiveSQL's one placeholder), with the
 // server's outage marker added while an outage is known (?3 its start, ?4
 // announced, ?6 its last canary's end or NULL; json_patch leaves out a NULL)
-// or lifted (?5, when ?3 is NULL).
+// or lifted (?5, when ?3 is NULL, at ?7 or NULL).
 const saveHeartbeatSQL = `UPDATE bridge_status SET heartbeat_at = ?1,
-	status = CASE WHEN ?5 THEN json_set(?2,'$.outage_lifted',json('true'))
+	status = CASE WHEN ?5 THEN json_patch(?2,json_object('outage_lifted',json('true'),'outage_lifted_at',?7))
 		WHEN ?3 IS NULL THEN ?2
 		ELSE json_patch(?2,json_object('outage_since',?3,'outage_announced',CASE WHEN ?4 THEN 1 END,'canary_at',?6)) END
 	WHERE id = 1 AND paired_at IS NOT NULL AND ` + auth.BridgeTokenLiveSQL
@@ -483,14 +484,15 @@ func (s *Service) SaveHeartbeat(ctx context.Context, token int64, st Status) err
 		// or a canary that reached a feed (liftOutageSQL) ends the outage and
 		// rearms the notice; a lifted outage stays lifted until the Bridge
 		// reports `true`, however often it reports `false` meanwhile, or a
-		// scheduled poll fails for a network reason (endLiftSQL). The last
+		// scheduled poll claimed since the lift (its time kept with it) fails
+		// for a network reason (endLiftSQL). The last
 		// canary's end belongs to its outage: a new one starts without it.
-		var since, canaryAt sql.NullString
+		var since, canaryAt, liftedAt sql.NullString
 		var err error
 		announced, lifted = false, false
 		offline := st.InternetOffline()
 		if st.InternetReachable == nil || offline {
-			err = tx.QueryRowContext(ctx, outageMarkerSQL).Scan(&since, &announced, &lifted, &canaryAt)
+			err = tx.QueryRowContext(ctx, outageMarkerSQL).Scan(&since, &announced, &lifted, &canaryAt, &liftedAt)
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return err
 			}
@@ -514,7 +516,7 @@ func (s *Service) SaveHeartbeat(ctx context.Context, token int64, st Status) err
 		}
 		// The marker belongs only to the stored row. A pair or unpair clears it.
 		var res sql.Result
-		res, err = tx.ExecContext(ctx, saveHeartbeatSQL, at(now), string(body), since, announced, lifted, canaryAt, token)
+		res, err = tx.ExecContext(ctx, saveHeartbeatSQL, at(now), string(body), since, announced, lifted, canaryAt, liftedAt, token)
 		if err != nil {
 			return err
 		}
