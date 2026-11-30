@@ -39,7 +39,7 @@ func TestSyncLastSpanIsTheSpanAsSent(t *testing.T) {
 // Only a listen that moves the row is its last span: another device's span
 // the row kept leaves the last one, a diverged span that was kept replaces it,
 // and every other writer drops it (a finish, a PUT that keeps the version, an
-// edit), so the field is omitted.
+// edit, a move), so the field is omitted.
 func TestSyncLastSpanFollowsTheWritesThatPlaceTheRow(t *testing.T) {
 	t.Parallel()
 	f := newSyncFixture(t)
@@ -106,5 +106,19 @@ func TestSyncLastSpanFollowsTheWritesThatPlaceTheRow(t *testing.T) {
 	}
 	if p := f.progress(t); p.Position != 500 || p.LastSpan != nil {
 		t.Fatalf("after an edit: position %v, last span %+v", p.Position, p.LastSpan)
+	}
+	// So does a move of the book (the carry), which keeps the place.
+	f.clock = f.clock.Add(time.Minute)
+	p = f.progress(t)
+	wantResult(t, f.syncOne(t, "phone", f.listen("jump", 500, 600, 0, base(p.Version))), statusApplied, "")
+	if f.progress(t).LastSpan == nil {
+		t.Fatal("no last span after a jump")
+	}
+	moved := Ref{LibraryID: f.book.LibraryID, Path: f.book.Path + " (moved)"}
+	if err := f.c.MoveDurableState(f.ctx, moved.LibraryID, f.book.Path, moved.Path); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := f.c.GetProgress(f.ctx, f.user, moved); err != nil || p == nil || p.Position != 600 || p.LastSpan != nil {
+		t.Fatalf("after a move: %+v, %v", p, err)
 	}
 }
