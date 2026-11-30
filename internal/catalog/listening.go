@@ -52,12 +52,9 @@ type Progress struct {
 	// player ignores them, and a PUT that echoes them back is not refused (the
 	// server sets both itself).
 	OtherPlace *ListeningOtherPlace `json:"other_place,omitempty"`
-	// LastSpan is the listen span (Sync v2) that last placed the row, as its
-	// device sent it; nil when anything else wrote the row since (a finish or
-	// unfinish, a PUT, an edit, an import, a move) or before 0098. Additive: a
-	// watch compares its own row with a later move of its own by it (fe#421),
-	// every other client ignores it. Never stored from a body (scanProgress
-	// sets it).
+	// LastSpan is the listen span that last placed the row (ListeningLastSpan);
+	// nil when anything else wrote the row since. Additive: the watches read it
+	// (fe#421), every other client ignores it. Never stored from a body.
 	LastSpan *ListeningLastSpan `json:"last_span,omitempty"`
 	// CoverVersion is the book's Book.CoverVersion, set on ListProgress' rows
 	// (GET /me/progress) only, so a Continue listening cover is cache-busted as

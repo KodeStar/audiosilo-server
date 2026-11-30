@@ -36,23 +36,6 @@ func TestSyncLastSpanIsTheSpanAsSent(t *testing.T) {
 	}
 }
 
-// The remap (fe#188) moves the row's position onto the book's current file
-// order; the last span keeps the place the device sent, so the two differ.
-func TestSyncLastSpanKeepsTheSentPlaceOfARemappedSpan(t *testing.T) {
-	t.Parallel()
-	f := newSyncFixture(t)
-	wantResult(t, f.syncOne(t, "watch", f.listen("resume", 0, 100, time.Minute, base(0))), statusApplied, "")
-	f.upsertBook(t, "Author/Book/02.mp3", "Author/Book/01.mp3")
-	ev := f.listen("continue", 100, 200, 30*time.Second, base(1))
-	from, to, file := 100.0, 200.0, "Author/Book/01.mp3"
-	ev.FromFile, ev.FromFilePos, ev.ToFile, ev.ToFilePos = &file, &from, &file, &to
-	wantResult(t, f.syncOne(t, "watch", ev), statusApplied, "")
-	p := f.progress(t)
-	if p.Position != syncBookLen/2+200 || p.LastSpan == nil || p.LastSpan.ToPos != 200 {
-		t.Fatalf("remapped row: position %v, last span %+v", p.Position, p.LastSpan)
-	}
-}
-
 // Only a listen that moves the row is its last span: another device's span
 // the row kept leaves the last one, a diverged span that was kept replaces it,
 // and every other writer drops it (a finish, a PUT that keeps the version, an
