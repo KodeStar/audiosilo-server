@@ -304,6 +304,15 @@ describe('Bridge job events', () => {
     expect(d.link).toEqual({ destination: 'library', section: 'libraries' });
   });
 
+  it('links a Bridge internet outage to the Bridge settings', () => {
+    expect(describeEvent(ev('podcast_feed_failing', { code: 'bridge_internet_offline' }))).toEqual({
+      title: { key: 'events.podcast_feed_failing.bridgeOffline' },
+      body: { key: 'events.podcast_feed_failing.feedsPaused' },
+      tone: 'warn',
+      link: { destination: 'server', topic: 'bridge' },
+    });
+  });
+
   it("words a failing feed's code, never more", () => {
     const failing = (code: string) =>
       describeEvent(ev('podcast_feed_failing', { show: 'Example Show', code, failures: 3 }));

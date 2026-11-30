@@ -45,6 +45,8 @@ type Status struct {
 	// it sent none (an older Bridge, or one this server's heartbeat reply hasn't
 	// told it may: HeartbeatAccepts).
 	Setup *Setup `json:"setup,omitempty"`
+	// InternetReachable is the Bridge's own outbound connectivity, when known.
+	InternetReachable *bool `json:"internet_reachable,omitempty"`
 }
 
 // Estimates are the Bridge's costing figures, one block per job family. A key the
@@ -157,6 +159,18 @@ type Worker struct {
 type Heartbeat struct {
 	Status
 	At time.Time
+	// OutageLifted is the server's own verdict over the Bridge's: a canary
+	// poll (CanaryEvery) reached a feed while the Bridge reported its internet
+	// down, so its outage no longer pauses the feeds. It holds through the
+	// Bridge's later `false` beats, until it reports `true`.
+	OutageLifted bool
+}
+
+// PausesFeeds reports an outage that pauses the scheduled feed polls and
+// episode downloads: the Bridge reports its internet down
+// (Status.InternetOffline) and no canary has since reached a feed.
+func (h *Heartbeat) PausesFeeds() bool {
+	return h != nil && h.InternetOffline() && !h.OutageLifted
 }
 
 // Online reports whether the heartbeat is recent enough (OnlineWindow) at now.
@@ -168,6 +182,12 @@ func (h *Heartbeat) Online(now time.Time) bool {
 // the community metadata database now (it holds a GitHub sign-in:
 // CanContribute). The contributions module needs it.
 const FeatureContribute = "contribute"
+
+// InternetOffline reports a confirmed outage. An older Bridge or a Bridge
+// with no outbound work yet leaves connectivity unknown.
+func (st Status) InternetOffline() bool {
+	return st.InternetReachable != nil && !*st.InternetReachable
+}
 
 // Features are what the Bridge offers that the server knows: the job families
 // (the part of each known kind before its dot, "bridge.verify" is "bridge"),
@@ -414,34 +434,101 @@ func isControl(r rune) bool { return r < 0x20 || r == 0x7f }
 // authenticated (a 401).
 var ErrNotPaired = errors.New("no bridge is paired")
 
+// OutageNoticeAfter is how long the Bridge reports its internet down before
+// the admin is told: a router restarting mid-poll pauses the polls for a beat
+// or two, and is no outage worth a notice (nor one that would hold back the
+// next, real outage's for catalog.BridgeOutageQuiet). The first canary
+// (FirstCanaryAfter) runs before it, so a wrong verdict it lifts sends none.
+const OutageNoticeAfter = 10 * time.Minute
+
+// outageMarkerSQL reads the server's outage marker from the stored status:
+// since when the Bridge has reported its internet down, whether that outage
+// was announced, and whether a canary lifted it (liftOutageSQL).
+var outageMarkerSQL = `SELECT ` + ParamSQL("status", "$.outage_since") + `,
+	COALESCE(` + ParamSQL("status", "$.outage_announced") + ` = 1, 0),
+	COALESCE(` + ParamSQL("status", "$.outage_lifted") + ` = 1, 0)
+	FROM bridge_status WHERE id = 1`
+
+// saveHeartbeatSQL stores a heartbeat (?1 its time, ?2 its status) on the
+// pairing of token (?6, BridgeTokenLiveSQL's one placeholder), with the
+// server's outage marker added while an outage is known (?3 its start, ?4
+// announced) or lifted (?5, when ?3 is NULL).
+const saveHeartbeatSQL = `UPDATE bridge_status SET heartbeat_at = ?1,
+	status = CASE WHEN ?5 THEN json_set(?2,'$.outage_lifted',json('true'))
+		WHEN ?3 IS NULL THEN ?2
+		WHEN ?4 THEN json_set(?2,'$.outage_since',?3,'$.outage_announced',1)
+		ELSE json_set(?2,'$.outage_since',?3) END
+	WHERE id = 1 AND paired_at IS NOT NULL AND ` + auth.BridgeTokenLiveSQL
+
 // SaveHeartbeat records st (already validated) as the Bridge's status now. token
 // is the request's bridge token, which must still be the paired Bridge's: a
 // heartbeat that was authenticated before a pairing or an unpair never lands on
 // the pairing that replaced it.
 func (s *Service) SaveHeartbeat(ctx context.Context, token int64, st Status) error {
-	// Unescaped: a status full of "<" would be stored at six times its size.
+	now := s.now()
+	gen := s.heartbeatGen() // a concurrent Forget wins when remember refreshes the cache
+	// Encode before taking the writer. A heartbeat can carry thousands of mappings.
 	body, err := marshalUnescaped(st)
 	if err != nil {
 		return err
 	}
-	now := s.now()
-	gen := s.heartbeatGen() // before the write: a Forget after it wins (remember)
-	// A heartbeat is user state (server#258): a paired Bridge beats twice a
-	// minute, and while an ASR worker is attached every beat's status differs
-	// (workers[].last_seen). No content cache reads it (store's rule for
-	// bridge_status); GET /server and the console read it through
-	// LastHeartbeat's own cache, which this save refreshes (remember).
-	res, err := s.db.ExecUserState(ctx,
-		`UPDATE bridge_status SET heartbeat_at = ?, status = ?
-		  WHERE id = 1 AND paired_at IS NOT NULL AND `+auth.BridgeTokenLiveSQL, at(now), string(body), token)
+	var deliver func()
+	var announced, lifted bool
+	err = s.db.WithUserStateTx(ctx, "SaveHeartbeat", func(tx *sql.Tx) error {
+		// The outage and its notice are remembered with the pairing, including
+		// across a restart or a beat without evidence. Only explicit recovery
+		// or a canary that reached a feed (liftOutageSQL) ends the outage and
+		// rearms the notice; a lifted outage stays lifted until the Bridge
+		// reports `true`, however often it reports `false` meanwhile.
+		var since sql.NullString
+		var err error
+		announced, lifted = false, false
+		offline := st.InternetOffline()
+		if st.InternetReachable == nil || offline {
+			err = tx.QueryRowContext(ctx, outageMarkerSQL).Scan(&since, &announced, &lifted)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+		}
+		if lifted {
+			since, announced = sql.NullString{}, false
+		} else if offline {
+			began, perr := time.Parse(time.RFC3339, since.String)
+			if perr != nil || began.After(now) {
+				began = now
+				since = sql.NullString{String: at(now), Valid: true}
+			}
+			if !announced && now.Sub(began) >= OutageNoticeAfter && s.RecordPodcastOutage != nil &&
+				st.Offers(KindPodcastPoll) && !s.moduleOff(ModulePodcasts) {
+				if deliver, err = s.RecordPodcastOutage(ctx, tx); err != nil {
+					return err
+				}
+				announced = deliver != nil
+			}
+		}
+		// The marker belongs only to the stored row. A pair or unpair clears it.
+		var res sql.Result
+		var outage any
+		if since.Valid {
+			outage = since.String
+		}
+		res, err = tx.ExecContext(ctx, saveHeartbeatSQL, at(now), string(body), outage, announced, lifted, token)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrNotPaired
+		}
+		return nil
+	})
 	if err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotPaired
-	}
 	stored, _ := time.Parse(time.RFC3339, at(now)) // the stored precision
-	s.remember(gen, &Heartbeat{Status: st, At: stored})
+	s.remember(gen, &Heartbeat{Status: st, At: stored, OutageLifted: lifted})
+	if deliver != nil {
+		deliver()
+	}
 	return nil
 }
 
@@ -484,7 +571,8 @@ func (s *Service) keep(gen uint64, h *Heartbeat) {
 	}
 }
 
-// Forget drops the cached heartbeat (after a pairing or an unpair).
+// Forget drops the cached heartbeat (after a pairing, an unpair, or a canary
+// that lifted an outage).
 func (s *Service) Forget() {
 	s.hbMu.Lock()
 	defer s.hbMu.Unlock()
@@ -583,7 +671,7 @@ func readHeartbeat(ctx context.Context, q interface {
 		// An unreadable stamp or body is no heartbeat.
 		if t, perr := time.Parse(time.RFC3339, stamp.String); perr == nil {
 			h = &Heartbeat{At: t}
-			if readStoredStatus([]byte(body), &h.Status) != nil {
+			if readStoredStatus([]byte(body), h) != nil {
 				h = nil
 			}
 		}
@@ -591,25 +679,27 @@ func readHeartbeat(ctx context.Context, q interface {
 	return h, nil
 }
 
-// readStoredStatus reads a stored heartbeat's status into st leniently: a key
+// readStoredStatus reads a stored heartbeat's status into h leniently, with
+// the server's outage_lifted marker (Heartbeat.OutageLifted): a key
 // it doesn't know is ignored in the lists too, which the wire's decode refuses
 // (readList, strict). The row is ours, already bounded when it was saved, and
 // one a newer server wrote (before a rollback) can hold a key this one doesn't
 // know: read strictly, it would be no heartbeat, and the Bridge would show as
 // offline until its next beat.
-func readStoredStatus(body []byte, st *Status) error {
+func readStoredStatus(body []byte, h *Heartbeat) error {
 	var stored struct {
 		Status
 		// The lists of objects, read as plain slices: they shadow Status's
 		// strict ones (a list of strings has no key to refuse).
 		Libraries []LibraryStatus `json:"libraries"`
 		Workers   []Worker        `json:"workers"`
+		Lifted    bool            `json:"outage_lifted"`
 	}
 	if err := json.Unmarshal(body, &stored); err != nil {
 		return err
 	}
-	*st = stored.Status
-	st.Libraries, st.Workers = stored.Libraries, stored.Workers
+	h.Status, h.OutageLifted = stored.Status, stored.Lifted
+	h.Libraries, h.Workers = stored.Libraries, stored.Workers
 	return nil
 }
 

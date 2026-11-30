@@ -21,6 +21,7 @@ import (
 	"github.com/kodestar/audiosilo-server/internal/auth"
 	"github.com/kodestar/audiosilo-server/internal/bridge"
 	"github.com/kodestar/audiosilo-server/internal/catalog"
+	"github.com/kodestar/audiosilo-server/internal/notify"
 	"github.com/kodestar/audiosilo-server/internal/podcast/feed"
 )
 
@@ -1213,4 +1214,169 @@ func TestPodcastShowAtThePathGivenIsNotTheOneBesideIt(t *testing.T) {
 	if resp.StatusCode != 200 || !strings.Contains(out, `"path":"`+nfc+`"`) || !strings.Contains(out, `"entries":[]`) {
 		t.Fatalf("fs of the show at the path given %d %s", resp.StatusCode, out)
 	}
+}
+
+// An outage is one bell event across repeated beats and folds. The ordinary
+// failing-feed subscription gets it even for a private show, without its name.
+func TestBridgeHeartbeatPodcastInternetOutage(t *testing.T) {
+	b, uid, f := podcastEnv(t, true)
+	ctx := context.Background()
+	b.cat.SetPodcastNotice(b.notify.PodcastListener())
+	target, err := b.cat.CreateNotifyTarget(ctx, catalog.NotifyTarget{Kind: notify.TargetWebhook, Name: "podcasts", Enabled: true,
+		URL: "https://example.invalid/podcasts", Events: []string{notify.KindPodcastFeedFailing}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	beat := func(extra string) {
+		t.Helper()
+		b.beatKinds(t, extra, bridge.KindPodcastPoll)
+	}
+	events := func(want int) {
+		t.Helper()
+		got, _, err := b.cat.ListServerEvents(ctx, 0, 10, notify.KindPodcastFeedFailing)
+		if err != nil || len(got) != want {
+			t.Fatalf("events = %+v, %v, want %d", got, err, want)
+		}
+		var deliveries int
+		if err := b.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM notify_outbox WHERE target_id=?`, target.ID).Scan(&deliveries); err != nil || deliveries != want {
+			t.Fatalf("outbox = %d, %v, want %d", deliveries, err, want)
+		}
+		for _, e := range got {
+			if len(e.Data) != 1 || e.Data["code"] != "bridge_internet_offline" {
+				t.Fatalf("outage data = %v", e.Data)
+			}
+		}
+	}
+	failPoll := func() int64 {
+		t.Helper()
+		show := "Example Show"
+		j, _, err := b.api.bridge.Enqueue(ctx, bridge.NewJob{Kind: bridge.KindPodcastPoll, LibraryID: &b.lib.ID, Path: &show,
+			Params: json.RawMessage(fmt.Sprintf(`{"show_id":%q,"scheduled":true}`, f.ShowID))})
+		if err != nil {
+			t.Fatal(err)
+		}
+		claim := b.claim(t, bridge.KindPodcastPoll)
+		if claim.ID != j.ID {
+			t.Fatalf("claimed %d, want %d", claim.ID, j.ID)
+		}
+		b.finish(t, claim, bridge.StateFailed, `{"code":"dns"}`, "DNS lookup failed.")
+		return j.ID
+	}
+	counts := func(want int) {
+		t.Helper()
+		var failures, feed, network int
+		err := b.db.QueryRowContext(ctx, `SELECT failures,feed_failures,feed_network_failures FROM podcast_feed_state
+			WHERE library_id=? AND show_id=?`, b.lib.ID, f.ShowID).Scan(&failures, &feed, &network)
+		if err != nil || failures != want || feed != want || network != want {
+			t.Fatalf("counts = %d, %d, %d, %v, want %d", failures, feed, network, err, want)
+		}
+	}
+	const offline = `,"internet_reachable":false`
+	const online = `,"internet_reachable":true`
+	// aged moves the reported outage's start back past OutageNoticeAfter.
+	aged := func() {
+		t.Helper()
+		if _, err := b.db.ExecContext(ctx, `UPDATE bridge_status SET status=json_set(status,'$.outage_since',?) WHERE id=1`,
+			time.Now().Add(-bridge.OutageNoticeAfter-time.Minute).UTC().Format(time.RFC3339)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	beat(offline)
+	aged()
+	beat(offline)
+	events(0) // no followed show
+	if err := b.cat.FollowPodcast(ctx, uid, b.lib.ID, "Example Show", f.ShowID); err != nil {
+		t.Fatal(err)
+	}
+	// A feed that ended is never polled, so an outage stops no check of it.
+	if _, err := b.db.ExecContext(ctx, `INSERT INTO podcast_feed_state(library_id,show_path,show_id,error_code) VALUES(?,?,?,'gone')`, b.lib.ID, "Example Show", f.ShowID); err != nil {
+		t.Fatal(err)
+	}
+	beat(offline)
+	events(0)
+	if _, err := b.db.ExecContext(ctx, `DELETE FROM podcast_feed_state WHERE library_id=? AND show_id=?`, b.lib.ID, f.ShowID); err != nil {
+		t.Fatal(err)
+	}
+	beat("") // older Bridge
+	failPoll()
+	counts(1)
+	events(0)
+	if r, _ := b.do(t, "PUT", "/api/v1/bridge/status", b.bridgeTok, `{"outage_announced":true,"internet_reachable":false}`); r.StatusCode != 400 {
+		t.Fatalf("Bridge set the server's announcement marker: HTTP %d", r.StatusCode)
+	}
+	podcastsModule(t, b, false)
+	beat(offline)
+	events(0)
+	podcastsModule(t, b, true)
+	beat(online) // recovery ends the outage
+	beat(offline)
+	failPoll()
+	events(0) // too short to announce yet
+	aged()
+	beat(offline)
+	failPoll()
+	beat(offline)
+	failPoll()
+	counts(1)
+	events(1)
+	b.api.SetBridge(bridge.New(b.db, time.Now)) // restart, then renegotiate
+	beat("")
+	failPoll()
+	counts(2) // a missing field always retains the old behaviour
+	beat(offline)
+	events(1)
+	// The server restarts after the failure commits and before its fold.
+	b.api.bridge.OnEnded = nil
+	delayedID := failPoll()
+	b.api.SetBridge(bridge.New(b.db, time.Now))
+	beat(online)
+	delayed, err := b.api.bridge.Job(ctx, delayedID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.cat.FoldPodcastJob(ctx, *delayed); err != nil {
+		t.Fatal(err)
+	}
+	counts(2)
+	// The outage's check is recorded as the feed not reached, not as its
+	// last answer (bridgeReachedFeeds reads the code).
+	errorCode := func(want string) {
+		t.Helper()
+		var code string
+		if err := b.db.QueryRowContext(ctx, `SELECT error_code FROM podcast_feed_state WHERE library_id=? AND show_id=?`, b.lib.ID, f.ShowID).Scan(&code); err != nil || code != want {
+			t.Fatalf("error_code = %q, %v, want %q", code, err, want)
+		}
+	}
+	errorCode("dns")
+	failPoll()
+	counts(3)
+	events(1)
+	if got, _, err := b.cat.ListServerEvents(ctx, 0, 10, notify.KindPodcastFeedRecovered); err != nil || len(got) != 0 {
+		t.Fatalf("recovery announced: %+v, %v", got, err)
+	}
+	// A connection that drops again within the quiet window is the same outage.
+	beat(offline)
+	aged()
+	beat(offline)
+	events(1)
+	// A feed that ended stays ended through an outage's failed check.
+	if _, err := b.db.ExecContext(ctx, `UPDATE podcast_feed_state SET error_code='gone' WHERE library_id=? AND show_id=?`, b.lib.ID, f.ShowID); err != nil {
+		t.Fatal(err)
+	}
+	failPoll()
+	errorCode("gone")
+	counts(3)
+	if _, err := b.db.ExecContext(ctx, `UPDATE podcast_feed_state SET error_code='' WHERE library_id=? AND show_id=?`, b.lib.ID, f.ShowID); err != nil {
+		t.Fatal(err)
+	}
+	beat(online)
+	if _, err := b.db.ExecContext(ctx, `UPDATE server_events SET at=? WHERE kind=?`,
+		time.Now().Add(-catalog.BridgeOutageQuiet-time.Hour).UTC().Format("2006-01-02T15:04:05.000Z"), notify.KindPodcastFeedFailing); err != nil {
+		t.Fatal(err)
+	}
+	beat(offline)
+	events(1)
+	aged()
+	beat(offline)
+	events(2)
 }

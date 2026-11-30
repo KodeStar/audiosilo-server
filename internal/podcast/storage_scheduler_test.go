@@ -62,10 +62,25 @@ func TestPodcastSchedulerBoundsFairnessAndPolicies(t *testing.T) {
 		}
 	}
 	deps := modules.Deps{Log: slog.Default(), Catalog: cat, Bridge: queue}
+	var total, maxPerShow int
+	// A Bridge that reports its internet down is sent no downloads.
+	beat := func(internet *bool) {
+		t.Helper()
+		if err := queue.SaveHeartbeat(ctx, 1, bridge.Status{InternetReachable: internet, Version: "0.9.0", Kinds: []string{bridge.KindPodcastFetch, bridge.KindPodcastRetain}, Libraries: []bridge.LibraryStatus{{LibraryID: lib.ID, MountPath: "/podcasts", Mapped: true, Writable: true}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	beat(new(false))
 	if err = SchedulerTick(ctx, deps); err != nil {
 		t.Fatal(err)
 	}
-	var total, maxPerShow int
+	if err = db.QueryRowContext(ctx, `SELECT count(*) FROM bridge_jobs WHERE kind='podcast.fetch'`).Scan(&total); err != nil || total != 0 {
+		t.Fatalf("fetches queued during an internet outage: %d %v", total, err)
+	}
+	beat(nil)
+	if err = SchedulerTick(ctx, deps); err != nil {
+		t.Fatal(err)
+	}
 	if err = db.QueryRowContext(ctx, `SELECT count(*) FROM bridge_jobs WHERE kind='podcast.fetch'`).Scan(&total); err != nil || total != 10 {
 		t.Fatalf("pass cap: %d %v", total, err)
 	}
