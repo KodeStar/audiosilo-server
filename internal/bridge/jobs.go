@@ -1861,7 +1861,8 @@ func (s *Service) UpdateHeld(ctx context.Context, id int64, u Update) (*Job, err
 		// stopped: the state the report named (failed or needs_attention) when it
 		// was stored as a cancel, else "".
 		stopped string
-		// lifted: a canary poll reached its feed and lifted the outage.
+		// lifted: a canary poll reached its feed and lifted the outage, or a
+		// scheduled poll's network failure ended a lift (endPodcastPoll).
 		lifted bool
 	)
 	// A user-state transaction (server#258): a report that renews the lease or
@@ -1989,7 +1990,7 @@ func (s *Service) UpdateHeld(ctx context.Context, id int64, u Update) (*Job, err
 		return nil, err
 	}
 	if lifted {
-		s.Forget() // the next read sees the lifted outage, and the scheduler polls again
+		s.Forget() // the next read sees the outage lifted (the scheduler polls again) or paused again
 	}
 	if stopped != "" {
 		var said string
