@@ -306,4 +306,32 @@ func TestSchedulerCanaryDuringAnInternetOutage(t *testing.T) {
 		t.Fatalf("polls after the canary lifted the outage: %+v", jobs)
 	}
 	canary(jobs[0], "B Show", false)
+	// Its network failure, the Bridge still saying `false`, ends the lift: a
+	// due feed waits for the new outage's canary. The failure is the fold's
+	// to judge (the canary reached "A Show" since "B Show"'s last check), so
+	// a dead feed is charged one step and backed off, never left due to end
+	// every later lift (server#640).
+	finish(bridge.StateFailed, `{"code":"dns"}`)
+	if _, err := db.ExecContext(ctx, `UPDATE podcast_feed_state SET next_poll_at='2026-10-20T00:00:00Z' WHERE library_id=? AND show_path='A Show'`, lib.ID); err != nil {
+		t.Fatal(err)
+	}
+	if jobs := tick(time.Minute); len(jobs) != 3 {
+		t.Fatalf("polls after a network failure ended the lift: %+v", jobs)
+	}
+	var due string
+	if err := db.QueryRowContext(ctx, `SELECT failures,feed_failures,feed_network_failures,next_poll_at FROM podcast_feed_state WHERE library_id=? AND show_path='B Show'`, lib.ID).Scan(&failures, &feedFailures, &network, &due); err != nil ||
+		failures != 1 || feedFailures != 1 || network != 1 || due <= now.Format(time.RFC3339) {
+		t.Fatalf("the failure that ended the lift: %d %d %d due %s, %v; want charged one step and backed off", failures, feedFailures, network, due, err)
+	}
+	// A feed whose last check the network failed waits behind one that
+	// answered, though checked longest ago (a dead feed backed off a day):
+	// a canary on it would keep the outage and let its notice out.
+	if _, err := db.ExecContext(ctx, `UPDATE podcast_feed_state SET last_checked_at='2026-10-19T00:00:00Z' WHERE library_id=? AND show_path='B Show'`, lib.ID); err != nil {
+		t.Fatal(err)
+	}
+	jobs = tick(bridge.FirstCanaryAfter)
+	if len(jobs) != 4 {
+		t.Fatalf("the new outage's canary: %+v", jobs)
+	}
+	canary(jobs[0], "A Show", true)
 }

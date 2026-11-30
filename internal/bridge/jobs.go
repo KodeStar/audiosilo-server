@@ -1861,8 +1861,10 @@ func (s *Service) UpdateHeld(ctx context.Context, id int64, u Update) (*Job, err
 		// stopped: the state the report named (failed or needs_attention) when it
 		// was stored as a cancel, else "".
 		stopped string
-		// lifted: a canary poll reached its feed and lifted the outage.
-		lifted bool
+		// outageChanged: a canary poll reached its feed and lifted the
+		// outage, or a scheduled poll's network failure ended a lift
+		// (endPodcastPoll).
+		outageChanged bool
 	)
 	// A user-state transaction (server#258): a report that renews the lease or
 	// reports progress (a running job's keepalive, its step and message)
@@ -1916,7 +1918,7 @@ func (s *Service) UpdateHeld(ctx context.Context, id int64, u Update) (*Job, err
 			stopped, state = state, StateCancelled
 		}
 		if cur.Kind == KindPodcastPoll {
-			if lifted, err = s.endPodcastPoll(ctx, tx, *cur, state, u.Result); err != nil {
+			if outageChanged, err = s.endPodcastPoll(ctx, tx, *cur, state, u.Result); err != nil {
 				return err
 			}
 		}
@@ -1988,8 +1990,8 @@ func (s *Service) UpdateHeld(ctx context.Context, id int64, u Update) (*Job, err
 	if err != nil {
 		return nil, err
 	}
-	if lifted {
-		s.Forget() // the next read sees the lifted outage, and the scheduler polls again
+	if outageChanged {
+		s.Forget() // the next read sees the outage lifted (the scheduler polls again) or paused again
 	}
 	if stopped != "" {
 		var said string

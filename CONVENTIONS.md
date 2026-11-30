@@ -4948,16 +4948,26 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   once the two shares add up to one (`feedRun.due`: two answers and two timeouts, say);
   a live heartbeat reporting `internet_reachable: false` pauses scheduled polls and episode downloads, except one canary
   (`bridge.CanaryDue`, `podcast.queueCanary`): once the outage is `bridge.FirstCanaryAfter` (5 min, before the notice, so
-  a wrong verdict is lifted before the admin hears of it) old and `bridge.CanaryEvery` (15 min) after the last canary
-  ended, with none open, the scheduler polls the followed, non-gone feed checked longest ago in a
+  a wrong verdict is lifted before the admin hears of it) old and `bridge.CanaryEvery` (15 min) after this outage's last canary
+  ended (`canary_at` in the marker, `bridge.canaryEndedSQL`: never an earlier outage's, and never a job row a later
+  poll of the show prunes; the rows of this outage's canaries cover the endings that never reach `bridge.endPodcastPoll`,
+  an admin's cancel, a lapsed lease, an unsent claim, a move), with none open, the scheduler polls the followed, non-gone feed checked longest ago in a
   library the Bridge can write to (`catalog.PodcastCanaries`, the libraries chosen in its query; by `last_checked_at`,
-  which an outage's failed check stamps, never `next_poll_at`, which it leaves) with `PollParams.Canary`. A canary's
+  which an outage's failed check stamps, never `next_poll_at`, which it leaves; a feed whose last check the network
+  failed, `bridge.NetworkFailuresSQL`, after the others, as a dead feed backed off a day is checked longest ago) with
+  `PollParams.Canary`. A canary's
   failure that didn't come from its feed (network-class, an address refused before any connection, the Bridge's own)
   is marked `failed_offline` like a network failure (`bridge.endPodcastPoll`), so it never counts toward the failing
   notice. A canary that reaches its feed (a success, or a failure the feed answered,
   `bridge.FeedAnswered`) lifts the outage it was claimed in (never a later one) in its terminal transaction (`bridge.liftOutageSQL`: the marker cleared as a
-  `true` beat clears it, plus `outage_lifted`, `Heartbeat.OutageLifted`), which holds through the Bridge's later `false`
-  beats until it reports `true`: its verdict can be wrong (its probe hosts blocked, the feeds not). Network failures
+  `true` beat clears it, plus `outage_lifted` and its time `outage_lifted_at`, `Heartbeat.OutageLifted`), which holds through the Bridge's later `false`
+  beats until it reports `true`: its verdict can be wrong (its probe hosts blocked, the feeds not). A scheduled poll's
+  network failure while the Bridge still reports `false` (a heartbeat inside `bridge.OnlineWindow`) ends the lift
+  if the poll was claimed since the lift (one claimed before it ran in the lifted outage and is marked `failed_offline`)
+  (`bridge.endLiftSQL`: a new outage from then; that failure is left to the fold's reach gate,
+  `catalog.bridgeReachedFeeds`, since a dead feed marked `failed_offline` would stay due and end every later lift
+  uncharged), so a Bridge whose feed dials don't prove reachability (a proxy) can't keep a lift through a real
+  outage. Network failures
   of manual or in-flight checks record the check's time and error only (a `gone` feed stays gone), never its counts,
   run or due time. The server stamps the failed job's
   stored poll params (`failed_offline`) in its terminal transaction so a later fold keeps that decision. A paired Bridge with followed shows
