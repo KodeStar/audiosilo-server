@@ -62,7 +62,7 @@ func SchedulerTick(ctx context.Context, d modules.Deps) error {
 		return errors.Join(errs...)
 	}
 	var refs []catalog.Ref
-	if h.Offers(bridge.KindPodcastPoll) {
+	if h.Offers(bridge.KindPodcastPoll) && !h.InternetOffline() {
 		if refs, err = d.Catalog.DuePodcastPolls(ctx, 10); err != nil {
 			return errors.Join(append(errs, err)...)
 		}

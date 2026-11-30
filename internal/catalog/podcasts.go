@@ -1040,11 +1040,10 @@ func (c *Catalog) FoldPodcastJob(ctx context.Context, j bridge.Job) error {
 			return nil
 		}
 		var expected string
-		var scheduled bool
+		var pollParams bridge.PollParams
 		if j.Kind == bridge.KindPodcastPoll {
-			var p bridge.PollParams
-			_ = json.Unmarshal(j.Params, &p)
-			expected, scheduled = p.ShowID, p.Scheduled
+			_ = json.Unmarshal(j.Params, &pollParams)
+			expected = pollParams.ShowID
 		} else {
 			var p bridge.SubscribeParams
 			_ = json.Unmarshal(j.Params, &p)
@@ -1104,6 +1103,15 @@ func (c *Catalog) FoldPodcastJob(ctx context.Context, j bridge.Job) error {
 				return err
 			}
 		}
+		// An in-flight or manual check may still finish during an outage. Keep
+		// its check time for the manual rate limit. The feed keeps its prior
+		// error, validators, failure counts and due time for recovery.
+		if pollParams.FailedOffline {
+			_, err = tx.ExecContext(ctx, `INSERT INTO podcast_feed_state(library_id,show_path,show_id,last_checked_at)
+				VALUES(?,?,?,?) ON CONFLICT(library_id,show_path,show_id) DO UPDATE SET last_checked_at=excluded.last_checked_at`,
+				*j.LibraryID, show, expected, stamp)
+			return err
+		}
 		var failures int
 		var run feedRun
 		var due, checked sql.NullString // the next scheduled poll and the last check, as stored
@@ -1116,8 +1124,8 @@ func (c *Catalog) FoldPodcastJob(ctx context.Context, j bridge.Job) error {
 		// feed already followed. The scheduler marks its polls (Scheduled); a
 		// follower's Check now is unmarked.
 		if j.Kind == bridge.KindPodcastPoll {
-			p := poll{scheduled: scheduled}
-			if j.State == bridge.StateFailed && scheduled && bridge.NetworkFailure(result.Code) {
+			p := poll{scheduled: pollParams.Scheduled}
+			if j.State == bridge.StateFailed && p.scheduled && bridge.NetworkFailure(result.Code) {
 				if p.reachable, err = bridgeReachedFeeds(ctx, tx, *j.LibraryID, show, checked.String); err != nil {
 					return err
 				}
@@ -1167,7 +1175,7 @@ func (c *Catalog) FoldPodcastJob(ctx context.Context, j bridge.Job) error {
 			// they were too: backing them off would space the polls that do
 			// count a day apart, and the failing notice with them. A
 			// Retry-After still holds them off.
-			if j.Kind == bridge.KindPodcastPoll && uncountedCheck(result.Code, scheduled) && due.Valid {
+			if j.Kind == bridge.KindPodcastPoll && uncountedCheck(result.Code, pollParams.Scheduled) && due.Valid {
 				backoff = failures
 				if result.RetryAfterSeconds == nil || due.String > at {
 					at = due.String

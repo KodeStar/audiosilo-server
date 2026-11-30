@@ -43,9 +43,10 @@ func TestSchedulerDueAndWritableBackoff(t *testing.T) {
 	if err := SchedulerTick(ctx, deps); err != nil {
 		t.Fatal(err)
 	}
+	var internet *bool
 	beat := func(writable bool) {
 		t.Helper()
-		if err := queue.SaveHeartbeat(ctx, 1, bridge.Status{Version: "0.9.0", Kinds: []string{bridge.KindPodcastPoll}, Libraries: []bridge.LibraryStatus{{LibraryID: lib.ID, MountPath: "/podcasts", Mapped: true, Writable: writable}}}); err != nil {
+		if err := queue.SaveHeartbeat(ctx, 1, bridge.Status{InternetReachable: internet, Version: "0.9.0", Kinds: []string{bridge.KindPodcastPoll}, Libraries: []bridge.LibraryStatus{{LibraryID: lib.ID, MountPath: "/podcasts", Mapped: true, Writable: writable}}}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -66,6 +67,15 @@ func TestSchedulerDueAndWritableBackoff(t *testing.T) {
 		t.Fatalf("not yet due %+v %v", jobs, err)
 	}
 	now = now.Add(30 * time.Minute)
+	internet = new(false)
+	beat(true)
+	if err := SchedulerTick(ctx, deps); err != nil {
+		t.Fatal(err)
+	}
+	if jobs, _, err := queue.List(ctx, bridge.Filter{Kind: bridge.KindPodcastPoll}); err != nil || len(jobs) != 0 {
+		t.Fatalf("feed scheduled during internet outage: %+v, %v", jobs, err)
+	}
+	internet = new(true)
 	beat(true)
 	if err := SchedulerTick(ctx, deps); err != nil {
 		t.Fatal(err)

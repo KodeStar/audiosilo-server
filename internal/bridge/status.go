@@ -45,6 +45,8 @@ type Status struct {
 	// it sent none (an older Bridge, or one this server's heartbeat reply hasn't
 	// told it may: HeartbeatAccepts).
 	Setup *Setup `json:"setup,omitempty"`
+	// InternetReachable is the Bridge's own outbound connectivity, when known.
+	InternetReachable *bool `json:"internet_reachable,omitempty"`
 }
 
 // Estimates are the Bridge's costing figures, one block per job family. A key the
@@ -168,6 +170,12 @@ func (h *Heartbeat) Online(now time.Time) bool {
 // the community metadata database now (it holds a GitHub sign-in:
 // CanContribute). The contributions module needs it.
 const FeatureContribute = "contribute"
+
+// InternetOffline reports a confirmed outage. An older Bridge or a Bridge
+// with no outbound work yet leaves connectivity unknown.
+func (st Status) InternetOffline() bool {
+	return st.InternetReachable != nil && !*st.InternetReachable
+}
 
 // Features are what the Bridge offers that the server knows: the job families
 // (the part of each known kind before its dot, "bridge.verify" is "bridge"),
@@ -419,29 +427,53 @@ var ErrNotPaired = errors.New("no bridge is paired")
 // heartbeat that was authenticated before a pairing or an unpair never lands on
 // the pairing that replaced it.
 func (s *Service) SaveHeartbeat(ctx context.Context, token int64, st Status) error {
-	// Unescaped: a status full of "<" would be stored at six times its size.
+	now := s.now()
+	gen := s.heartbeatGen() // a concurrent Forget wins when remember refreshes the cache
+	// Encode before taking the writer. A heartbeat can carry thousands of mappings.
 	body, err := marshalUnescaped(st)
 	if err != nil {
 		return err
 	}
-	now := s.now()
-	gen := s.heartbeatGen() // before the write: a Forget after it wins (remember)
-	// A heartbeat is user state (server#258): a paired Bridge beats twice a
-	// minute, and while an ASR worker is attached every beat's status differs
-	// (workers[].last_seen). No content cache reads it (store's rule for
-	// bridge_status); GET /server and the console read it through
-	// LastHeartbeat's own cache, which this save refreshes (remember).
-	res, err := s.db.ExecUserState(ctx,
-		`UPDATE bridge_status SET heartbeat_at = ?, status = ?
-		  WHERE id = 1 AND paired_at IS NOT NULL AND `+auth.BridgeTokenLiveSQL, at(now), string(body), token)
+	var deliver func()
+	err = s.db.WithUserStateTx(ctx, "SaveHeartbeat", func(tx *sql.Tx) error {
+		// The notice is remembered with the pairing, including across a restart
+		// or a beat without evidence. Only explicit recovery rearms it.
+		var announced bool
+		offline := st.InternetOffline()
+		if st.InternetReachable == nil || offline {
+			err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM bridge_status WHERE id=1
+				AND CASE WHEN json_valid(status) THEN json_extract(status,'$.outage_announced') END = 1)`).Scan(&announced)
+			if err != nil {
+				return err
+			}
+		}
+		if offline && !announced && s.RecordPodcastOutage != nil && st.Offers(KindPodcastPoll) && !s.moduleOff(ModulePodcasts) {
+			var err error
+			if deliver, err = s.RecordPodcastOutage(ctx, tx); err != nil {
+				return err
+			}
+			announced = deliver != nil
+		}
+		// The marker belongs only to the stored row. A pair or unpair clears it.
+		res, err := tx.ExecContext(ctx, `UPDATE bridge_status SET heartbeat_at = ?1,
+			status = CASE WHEN ?3 THEN json_set(?2,'$.outage_announced',1) ELSE ?2 END
+			WHERE id = 1 AND paired_at IS NOT NULL AND `+auth.BridgeTokenLiveSQL, at(now), string(body), announced, token)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrNotPaired
+		}
+		return nil
+	})
 	if err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotPaired
-	}
 	stored, _ := time.Parse(time.RFC3339, at(now)) // the stored precision
 	s.remember(gen, &Heartbeat{Status: st, At: stored})
+	if deliver != nil {
+		deliver()
+	}
 	return nil
 }
 

@@ -1913,6 +1913,11 @@ func (s *Service) UpdateHeld(ctx context.Context, id int64, u Update) (*Job, err
 		if cur.CancelRequested && (state == StateFailed || state == StateNeedsAttention) {
 			stopped, state = state, StateCancelled
 		}
+		if cur.Kind == KindPodcastPoll && state == StateFailed {
+			if err := s.markOfflinePoll(ctx, tx, *cur, u.Result); err != nil {
+				return err
+			}
+		}
 		var lease, finished any
 		switch state {
 		case StateClaimed, StateRunning:

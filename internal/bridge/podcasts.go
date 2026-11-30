@@ -121,6 +121,9 @@ type PollParams struct {
 	// count toward the admin's failing-feed notice, never a follower's Check
 	// now. Additive: a Bridge reads the params leniently and ignores it.
 	Scheduled bool `json:"scheduled,omitempty"`
+	// FailedOffline is set by the server only when the job ends. A later fold
+	// uses the connectivity at failure, even if a new heartbeat has arrived.
+	FailedOffline bool `json:"failed_offline,omitempty"`
 }
 
 // PodcastOutcome is a podcast job's result (plan 2.9), as the fold and a
@@ -216,10 +219,28 @@ func pollParams(raw json.RawMessage) (json.RawMessage, error) {
 	if len(raw) == 0 {
 		raw = json.RawMessage(`{}`)
 	}
-	if decodeStrict(raw, &p) != nil || p.ShowID != "" && !feed.ValidHex(p.ShowID, 16) || len(p.ETag) > MaxPollValidator || len(p.LastModified) > MaxPollValidator {
+	if decodeStrict(raw, &p) != nil || p.FailedOffline || p.ShowID != "" && !feed.ValidHex(p.ShowID, 16) || len(p.ETag) > MaxPollValidator || len(p.LastModified) > MaxPollValidator {
 		return nil, invalid("invalid poll params")
 	}
 	return json.Marshal(p)
+}
+
+// markOfflinePoll keeps an outage with the network failure it explains. Params
+// belong to the server. The Bridge's original result stays available for diagnosis.
+func (s *Service) markOfflinePoll(ctx context.Context, tx *sql.Tx, job Job, result json.RawMessage) error {
+	if result != nil {
+		job.Result = result
+	}
+	if !NetworkFailure(failureCode(job, nil)) {
+		return nil
+	}
+	h, err := readHeartbeat(ctx, tx)
+	if err != nil || !h.Online(s.now()) || !h.InternetOffline() {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE bridge_jobs SET params=json_set(params,'$.failed_offline',json('true'))
+		WHERE id=? AND json_valid(params)`, job.ID)
+	return err
 }
 
 // subscribePrivate is a subscribe's params' privacy flag.

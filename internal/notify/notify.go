@@ -845,9 +845,15 @@ func compose(ev catalog.ServerEvent, srv Server) message {
 		}
 		m.Text, m.Link, m.Tags = titleLines(ev, n), link("/library/libraries"), []string{"studio_microphone"}
 	case KindPodcastFeedFailing:
-		m.Title = feedTitle("failing")
-		m.Text = feedFailingText(str("code"), num("failures"))
 		m.Link, m.Tags, m.Priority, m.Color = link("/library/libraries"), []string{"warning"}, 4, colorWarn
+		if str("code") == catalog.PodcastBridgeOffline {
+			m.Link = link("/server?topic=bridge")
+			m.Title = "The Bridge cannot reach the internet"
+			m.Text = "Podcast feeds are not being checked."
+		} else {
+			m.Title = feedTitle("failing")
+			m.Text = feedFailingText(str("code"), num("failures"))
+		}
 	case KindPodcastFeedRecovered:
 		m.Title = feedTitle("back")
 		m.Text = "The feed answered again, so new episodes arrive as before."
@@ -1177,6 +1183,9 @@ func SetDigest(ids []string) string {
 // A private show is hidden from admins who don't follow it, so its notice
 // says `private` instead of its title, folder and episode titles.
 func PodcastEvent(n catalog.PodcastNotice) (kind string, data map[string]any, dedup string) {
+	if n.Kind == catalog.PodcastBridgeOffline {
+		return KindPodcastFeedFailing, map[string]any{"code": catalog.PodcastBridgeOffline}, ""
+	}
 	data = map[string]any{"library": n.Library, "library_id": n.LibraryID, "show_id": n.ShowID}
 	if n.Private {
 		data["private"] = true

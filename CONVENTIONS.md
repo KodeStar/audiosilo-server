@@ -3816,9 +3816,9 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   `textclean.Clean` (the server's one cleaner for free text it keeps or shows: Bridge reports, Audible titles, podcast directory and OPML titles), never refused, as is a job report's `error` (line breaks kept): it is partly the outside
   world's, and a refused report is retried for ever while its job is re-run; one row, never a history)
   answers `{server_time,
-  libraries[{id, name, root}], accepts}` (`accepts: ["setup"]`, `bridge.HeartbeatAccepts`: the optional
-  top-level blocks this server reads, since the strict decode refuses an unknown field; the Bridge sends
-  one only after a reply listed it, and drops them all and resends once on a 400). **Setup** (Phase 2b,
+  libraries[{id, name, root}], accepts}` (`bridge.HeartbeatAccepts` lists `setup`, `claim_min_priority` and
+  `internet_reachable`. The Bridge sends an optional heartbeat field only after a reply lists it,
+  then drops the optional fields and retries once if the server answers 400). **Setup** (Phase 2b,
   `bridge/setup.go`): `setup {items[{id, done, required, detail?, library_ids?, needs_worker?}],
   can_contribute, github_login?, github_state?, agent_credential?}` (`needs_worker`: the step waits for an ASR
   worker, so the console links the Bridge's Workers tab; from an older Bridge the ASR step's detail text says
@@ -4946,6 +4946,12 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   says nothing; an outage counts at most one per show, a lone show as before; the six and the gate are the
   two outage rules, each covering what the other can't: the comment at `catalog.NetworkFailingAfter`), and a mixed run is announced
   once the two shares add up to one (`feedRun.due`: two answers and two timeouts, say);
+  a live heartbeat reporting `internet_reachable: false` pauses scheduled polls. Network failures
+  of manual or in-flight checks advance only the check time. The server stamps the failed job's
+  stored poll params (`failed_offline`) in its terminal transaction so a later fold keeps that decision. A paired Bridge with followed shows
+  and podcasts enabled raises one `podcast_feed_failing` event with only `code: "bridge_internet_offline"`.
+  The heartbeat's stored JSON remembers the announcement across restarts. A missing field restores
+  normal polling and counting. Explicit recovery rearms the notice without sending a recovery event.
   `feed_secret_missing` is announced at once without counting (and sets the show's
   `status.secret_missing` until a check succeeds, so a client can say "follow it again by its address";
   server#219); once announced, a later `gone` or lost secret (each stops the feed for good) is announced

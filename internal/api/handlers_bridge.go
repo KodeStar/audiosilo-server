@@ -39,6 +39,7 @@ import (
 func (a *API) SetBridge(b *bridge.Service) {
 	a.bridge = b
 	a.cat.SetPodcastChanged(b.NotifyPodcast)
+	b.RecordPodcastOutage = a.cat.RecordPodcastOutage
 	a.prefetch = &podcast.Prefetcher{Catalog: a.cat, Bridge: b, Context: a.baseCtx}
 	a.podcastDemand = &podcast.Demand{Catalog: a.cat, Bridge: b}
 	if err := b.ExpirePrivateRequests(context.Background()); err != nil {

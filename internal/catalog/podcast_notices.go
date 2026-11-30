@@ -2,6 +2,8 @@ package catalog
 
 import (
 	"cmp"
+	"context"
+	"database/sql"
 	"slices"
 	"time"
 
@@ -14,6 +16,7 @@ const (
 	PodcastEpisodesNew   = "episodes_new"
 	PodcastFeedFailing   = "feed_failing"
 	PodcastFeedRecovered = "feed_recovered"
+	PodcastBridgeOffline = "bridge_internet_offline"
 )
 
 // FeedFailingAfter is how many polls in a row the feed itself fails before
@@ -21,8 +24,8 @@ const (
 // announced at once). NetworkFailingAfter is the same for network-class
 // failures (bridge.NetworkFailure).
 //
-// A Bridge that loses its own internet fails every show with a network-class
-// code at once, and two rules keep that outage out of the notices. Each covers
+// Without a confirmed internet outage in the heartbeat, feed checks supply
+// their own evidence. Two rules limit notices for network failures. Each covers
 // what the other can't, so both stay:
 //
 //   - The reach gate (bridgeReachedFeeds) judges by the other feeds: a
@@ -37,8 +40,8 @@ const (
 //     success). There the failure counts, at half an answer's share, so an
 //     outage shorter than six backed-off polls announces nothing.
 //
-// Neither is the polls' backoff, which follows podcast_feed_state.failures
-// (FoldPodcastJob) whatever the notices count.
+// FoldPodcastJob handles a confirmed internet outage before either rule and
+// preserves the poll's backoff as well as the notice counts.
 const (
 	FeedFailingAfter    = 3
 	NetworkFailingAfter = 6
@@ -188,4 +191,19 @@ func (r feedRun) announce(code string, due bool) (feedRun, string) {
 // always counts: polling stops on it.
 func uncountedCheck(code string, scheduled bool) bool {
 	return bridge.FeedFailure(code) && !scheduled && code != "gone"
+}
+
+// RecordPodcastOutage records one admin notice if a followed show depends on
+// the Bridge. The heartbeat commits the event, outbox and announcement together.
+func (c *Catalog) RecordPodcastOutage(ctx context.Context, tx *sql.Tx) (func(), error) {
+	var followed bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM podcast_follows f JOIN podcast_shows s
+		ON s.library_id=f.library_id AND s.show_path=f.show_path AND s.show_id=f.show_id)`).Scan(&followed); err != nil || !followed {
+		return nil, err
+	}
+	ev, err := c.recordPodcastNotice(ctx, tx, &PodcastNotice{Kind: PodcastBridgeOffline})
+	if err != nil || ev == nil {
+		return nil, err
+	}
+	return func() { c.deliverPodcastNotice(ctx, ev) }, nil
 }

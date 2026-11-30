@@ -881,6 +881,9 @@ func TestPodcastNoticeWording(t *testing.T) {
 		}
 		return compose(events[0], srv)
 	}
+	if m := emit(catalog.PodcastNotice{Kind: catalog.PodcastBridgeOffline}); m.Title != "The Bridge cannot reach the internet" || m.Text != "Podcast feeds are not being checked." || !strings.Contains(m.Link, "topic=bridge") {
+		t.Fatalf("Bridge outage: %+v", m)
+	}
 	news := n
 	news.Kind, news.Titles, news.EpisodeIDs = catalog.PodcastEpisodesNew, []string{"Five", "Four"}, []string{"g", "f", "e", "d", "c", "b", "a"}
 	m := emit(news)
