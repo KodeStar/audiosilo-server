@@ -52,6 +52,13 @@ type Progress struct {
 	// player ignores them, and a PUT that echoes them back is not refused (the
 	// server sets both itself).
 	OtherPlace *ListeningOtherPlace `json:"other_place,omitempty"`
+	// LastSpan is the listen span (Sync v2) that last placed the row, as its
+	// device sent it; nil when anything else wrote the row since (a finish or
+	// unfinish, a PUT, an edit, an import, a move) or before 0098. Additive: a
+	// watch compares its own row with a later move of its own by it (fe#421),
+	// every other client ignores it. Never stored from a body (scanProgress
+	// sets it).
+	LastSpan *ListeningLastSpan `json:"last_span,omitempty"`
 	// CoverVersion is the book's Book.CoverVersion, set on ListProgress' rows
 	// (GET /me/progress) only, so a Continue listening cover is cache-busted as
 	// a Book's is; "" (omitted) on a row whose path is no indexed book and on
@@ -69,6 +76,17 @@ type ListeningOtherPlace struct {
 	UpdatedAt  string  `json:"updated_at"`
 }
 
+// ListeningLastSpan is the listen span that last placed a progress row, as its
+// device sent it (progress.last_span_*, 0098): EndedAt is the span's ended_at
+// on that device's own clock (fixed-width UTC milliseconds, never corrected by
+// the batch's clock shift), ToPos its to_pos in whole-book seconds on that
+// device's timeline (before the file remap, so a row whose position differs
+// was moved onto the book's current file order).
+type ListeningLastSpan struct {
+	EndedAt string  `json:"ended_at"`
+	ToPos   float64 `json:"to_pos"`
+}
+
 // clearOtherPlace is the SET list that drops a row's offered place
 // (other_place, Sync v2).
 const clearOtherPlace = `other_position=NULL, other_device_id=NULL, other_device_name=NULL, other_at=NULL,
@@ -77,22 +95,26 @@ const clearOtherPlace = `other_position=NULL, other_device_id=NULL, other_device
 // progressColumns are the columns of a Progress, in scanProgress's order.
 const progressColumns = `library_id, rel_path, position, duration, finished, playback_speed, version, device_id,
 	updated_at, COALESCE(started_at, ''), COALESCE(finished_at, ''), device_name,
-	other_position, other_device_id, other_device_name, other_at`
+	other_position, other_device_id, other_device_name, other_at,
+	CASE WHEN last_span_version = version THEN last_span_end END, last_span_pos`
 
 func scanProgress(row interface{ Scan(...any) error }, p *Progress) error {
 	var (
-		otherPos                     sql.NullFloat64
-		otherDev, otherName, otherAt sql.NullString
+		otherPos, spanPos                     sql.NullFloat64
+		otherDev, otherName, otherAt, spanEnd sql.NullString
 	)
 	if err := row.Scan(&p.LibraryID, &p.Path, &p.Position, &p.Duration, &p.Finished, &p.PlaybackSpeed,
 		&p.Version, &p.DeviceID, &p.UpdatedAt, &p.StartedAt, &p.FinishedAt, &p.DeviceName,
-		&otherPos, &otherDev, &otherName, &otherAt); err != nil {
+		&otherPos, &otherDev, &otherName, &otherAt, &spanEnd, &spanPos); err != nil {
 		return err
 	}
-	p.OtherPlace, p.CoverVersion = nil, ""
+	p.OtherPlace, p.LastSpan, p.CoverVersion = nil, nil, ""
 	if otherPos.Valid {
 		p.OtherPlace = &ListeningOtherPlace{Position: otherPos.Float64, DeviceID: otherDev.String,
 			DeviceName: otherName.String, UpdatedAt: otherAt.String}
+	}
+	if spanEnd.Valid && spanPos.Valid {
+		p.LastSpan = &ListeningLastSpan{EndedAt: spanEnd.String, ToPos: spanPos.Float64}
 	}
 	return nil
 }
@@ -278,9 +300,13 @@ const (
 // not a sync span's (a PUT, an edit, an import, a move): the row no longer
 // holds a device's last applied span, so its device's next sync span compares
 // with updated_at again (span_at, 0062; see chainOf). A PUT may keep the
-// version, so the version check alone wouldn't end it. It also ends a Stay's
-// hold (endStayHold).
-const endSpanChain = `span_at=NULL, span_version=NULL, ` + endStayHold
+// version, so the version check alone wouldn't end it. It also drops the row's
+// last listen span (last_span_*, 0098: Progress.LastSpan, its place is no
+// span's any more) and ends a Stay's hold (endStayHold).
+const endSpanChain = `span_at=NULL, span_version=NULL, ` + clearLastSpan + `, ` + endStayHold
+
+// clearLastSpan drops the row's last listen span (Progress.LastSpan).
+const clearLastSpan = `last_span_end=NULL, last_span_pos=NULL, last_span_version=NULL`
 
 // endStayHold ends a Stay's hold on the row (stay_version, 0080): another
 // writer replaced its place.

@@ -328,6 +328,9 @@ type syncPrepared struct {
 	ev             SyncEvent
 	target         SyncTarget
 	started, ended time.Time // corrected (finish/unfinish: both At)
+	// sentEnd is a listen's ended_at as the device sent it, on its own clock
+	// (Progress.LastSpan).
+	sentEnd time.Time
 	// shift is the clock shift the event's times were corrected by: the
 	// batch's, or none for a furthest-only event not in SenderDated.
 	shift    time.Duration
@@ -541,7 +544,7 @@ func prepareSyncEvent(ev SyncEvent) (syncPrepared, bool) {
 	if ev.PlaybackSpeed > 0 {
 		p.speed = ev.PlaybackSpeed
 	}
-	p.started, p.ended = started, ended
+	p.started, p.ended, p.sentEnd = started, ended, ended
 	return p, true
 }
 
@@ -1003,9 +1006,11 @@ const (
 // state; offer says what happens to the offered place and a Stay's hold. The
 // span's end is the newest link of the device's chain, kept on the row at
 // version (span_at, span_version: chainOf) for its next span, in this POST or a
-// later one. A Stay's hold (stay_version) is kept while the row stays this
-// device's (the Stay's own device writing again) and dropped when another
-// device's place replaces it, unless offer is holdStay.
+// later one. The span as the device sent it (its ended_at and to_pos) is the
+// row's last span at version (last_span_*, 0098: Progress.LastSpan). A Stay's
+// hold (stay_version) is kept while the row stays this device's (the Stay's
+// own device writing again) and dropped when another device's place replaces
+// it, unless offer is holdStay.
 func (s *syncRun) writePlace(ctx context.Context, p syncPrepared, version int64, offer placeOffer, updatedAt string) error {
 	return s.writeChainedPlace(ctx, p, version, offer, updatedAt, formatSessionTime(p.ended))
 }
@@ -1019,8 +1024,9 @@ func (s *syncRun) writeChainedPlace(ctx context.Context, p syncPrepared, version
 	clear, stay := offer != keepOffer, offer == holdStay
 	if _, err := s.tx.ExecContext(ctx,
 		`INSERT INTO progress(user_id, library_id, rel_path, position, duration, finished, playback_speed,
-		     version, device_id, device_name, updated_at, started_at, span_at, span_version)
-		 VALUES(?1,?2,?3,?4,?5,0,?6,?7,?8,?9,?10,?11,?13,?14)
+		     version, device_id, device_name, updated_at, started_at, span_at, span_version,
+		     last_span_end, last_span_pos, last_span_version)
+		 VALUES(?1,?2,?3,?4,?5,0,?6,?7,?8,?9,?10,?11,?13,?14,?17,?18,?7)
 		 ON CONFLICT(user_id, library_id, rel_path) DO UPDATE SET
 		     position=excluded.position,
 		     duration=CASE WHEN excluded.duration > 0 THEN excluded.duration ELSE progress.duration END,
@@ -1034,10 +1040,13 @@ func (s *syncRun) writeChainedPlace(ctx context.Context, p syncPrepared, version
 		     other_at=CASE WHEN ?12 THEN NULL ELSE progress.other_at END,
 		     other_version=CASE WHEN ?12 THEN NULL ELSE progress.other_version END,
 		     span_at=excluded.span_at, span_version=excluded.span_version,
+		     last_span_end=excluded.last_span_end, last_span_pos=excluded.last_span_pos,
+		     last_span_version=excluded.last_span_version,
 		     stay_version=CASE WHEN ?16 THEN excluded.version
 		                       WHEN progress.device_id = excluded.device_id THEN progress.stay_version END`,
 		s.b.UserID, key.LibraryID, key.Path, p.to, p.length(), p.speed, version, s.b.DeviceID, s.b.DeviceName,
-		updatedAt, p.started.UTC().Format(time.RFC3339), clear, spanAt, version, s.b.FurthestOnly, stay); err != nil {
+		updatedAt, p.started.UTC().Format(time.RFC3339), clear, spanAt, version, s.b.FurthestOnly, stay,
+		formatSessionTime(p.sentEnd), p.ev.ToPos); err != nil {
 		return err
 	}
 	s.written[key] = version

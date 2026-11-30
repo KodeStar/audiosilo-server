@@ -9,6 +9,10 @@
         "duration": "number",
         "finished": "boolean",
         "finished_at": "string",
+        "last_span": {
+          "ended_at": "string",
+          "to_pos": "number"
+        },
         "library_id": "number",
         "other_place": {
           "device_id": "string",
