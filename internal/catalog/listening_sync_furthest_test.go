@@ -50,6 +50,10 @@ func TestSyncFurthestOnly(t *testing.T) {
 		p.Version != before.Version+1 || p.UpdatedAt != before.UpdatedAt || p.OtherPlace != nil {
 		t.Fatalf("row after a place ahead: %+v (before %+v)", p, before)
 	}
+	// No device clock dated Audible's place: the row carries no last span (fe#421).
+	if before.LastSpan == nil || p.LastSpan != nil {
+		t.Fatalf("last span: the phone's %+v, after Audible's place %+v", before.LastSpan, p.LastSpan)
+	}
 	wantResult(t, f.sync(t, f.audibleBatch(t, ahead)).Results[0], statusDuplicate, "")
 
 	// The phone, which saw version 1, carries on from 2000 to 2100: diverged

@@ -7,6 +7,10 @@
         "device_name": "string",
         "duration": "number",
         "finished": "boolean",
+        "last_span": {
+          "ended_at": "string",
+          "to_pos": "number"
+        },
         "library_id": "number",
         "path": "string",
         "playback_speed": "number",

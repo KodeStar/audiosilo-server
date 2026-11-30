@@ -5483,7 +5483,13 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   ?6 and the time as ?13) at the row's `updated_at` capped at now (`finishChangeStamp`, the PUT's rule; an undo of a
   row the import had moved on at now, a re-import's too), a move or
   join keeping the newer of the two. Progress reads
-  carry `device_name` and `other_place` (omitempty). The chain lasts across POSTs (server#289, `0062`,
+  carry `device_name` and `other_place` (omitempty), and `last_span` (omitempty, fe#421, `0098`,
+  `ListeningLastSpan`): the listen span that last placed the row as its device sent it, `{ended_at, to_pos}`,
+  its end on that device's own clock (never the batch's clock-corrected time `updated_at` carries) and its place
+  before the file remap, recorded by `writePlace` at the row's version and read only while the row is still at it
+  (a finish or unfinish moves it on); every other writer drops it (`endSpanChain`: a PUT may keep the version),
+  and an Audible account's furthest-only place records none (no device clock dated it).
+  The watches take their own row only when that span ended after their own place and was not remapped. The chain lasts across POSTs (server#289, `0062`,
   `chainOf`): `writePlace` keeps the span's end on the row as `span_at` at its version (`span_version`; a
   finish or unfinish that leaves the row the device's moves it there, never back, and starts one only when it
   is not older than the row's `updated_at` (a save elsewhere since stays newer), a finish with no row starts it,

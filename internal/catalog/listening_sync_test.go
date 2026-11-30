@@ -506,8 +506,9 @@ func TestSyncFingerprintAndFilePlaces(t *testing.T) {
 	from, to, file := 100.0, 200.0, "Author/Book/01.mp3"
 	ev.FromFile, ev.FromFilePos, ev.ToFile, ev.ToFilePos = &file, &from, &file, &to
 	wantResult(t, f.syncOne(t, "phone", ev), statusApplied, "")
-	if p := f.progress(t); p.Position != syncBookLen/2+200 {
-		t.Fatalf("file place: %v, want %v", p.Position, syncBookLen/2+200)
+	// The row's last span keeps the place the device sent (fe#421), so the two differ.
+	if p := f.progress(t); p.Position != syncBookLen/2+200 || p.LastSpan == nil || p.LastSpan.ToPos != 200 {
+		t.Fatalf("file place: %v (last span %+v), want %v", p.Position, p.LastSpan, syncBookLen/2+200)
 	}
 	var stored float64
 	if err := f.c.db.QueryRowContext(f.ctx, `SELECT to_pos FROM listening_events WHERE event_id = ?`, ev.ID).Scan(&stored); err != nil ||
