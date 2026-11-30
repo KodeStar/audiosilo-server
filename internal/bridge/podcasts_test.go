@@ -1074,17 +1074,14 @@ func TestDismissSubscribe(t *testing.T) {
 func TestCanaryLiftsTheOutage(t *testing.T) {
 	q := podcastQueue(t)
 	ctx := context.Background()
-	beat := func(internet *bool) {
+	beat := func(internet bool) {
 		t.Helper()
-		st := Status{InternetReachable: internet, Version: "0.9.0", Kinds: []string{KindPodcastPoll}, Libraries: []LibraryStatus{{LibraryID: q.lib, MountPath: "/podcasts", Mapped: true, Writable: true}}}
-		if err := q.SaveHeartbeat(ctx, q.token, st); err != nil {
-			t.Fatal(err)
-		}
+		q.beatStatus(t, Status{InternetReachable: &internet, Version: "0.9.0", Kinds: []string{KindPodcastPoll}, Libraries: []LibraryStatus{{LibraryID: q.lib, MountPath: "/podcasts", Mapped: true, Writable: true}}})
 	}
 	offline := func(want bool) {
 		t.Helper()
 		h, err := q.LastHeartbeat(ctx)
-		if err != nil || h.InternetOffline() != want {
+		if err != nil || h.PausesFeeds() != want {
 			t.Fatalf("heartbeat %+v, %v; want offline %t", h, err, want)
 		}
 	}
@@ -1112,12 +1109,11 @@ func TestCanaryLiftsTheOutage(t *testing.T) {
 	if _, _, err := q.Enqueue(ctx, NewJob{Kind: KindPodcastPoll, LibraryID: &q.lib, Path: ptr("Show"), Params: json.RawMessage(`{"canary":true}`)}); err == nil {
 		t.Fatal("a canary that isn't the scheduler's was queued")
 	}
-	no := false
-	beat(&no)
+	beat(false)
 	offline(true)
 	due(false) // the outage just began
-	*q.now = q.now.Add(CanaryEvery)
-	beat(&no)
+	q.advance(CanaryEvery)
+	beat(false)
 	due(true)
 	// Another scheduled poll's success is no canary's.
 	poll("Other", `{"scheduled":true}`, StateDone, `{"status":200}`)
@@ -1136,13 +1132,12 @@ func TestCanaryLiftsTheOutage(t *testing.T) {
 	if err := q.db.QueryRowContext(ctx, `SELECT json_extract(status,'$.outage_since') IS NULL AND json_extract(status,'$.outage_announced') IS NULL FROM bridge_status`).Scan(&marker); err != nil || marker != 1 {
 		t.Fatalf("outage marker kept after the lift: %d, %v", marker, err)
 	}
-	beat(&no) // the Bridge's verdict stays wrong
+	beat(false) // the Bridge's verdict stays wrong
 	offline(false)
-	*q.now = q.now.Add(CanaryEvery)
-	beat(&no)
+	q.advance(CanaryEvery)
+	beat(false)
 	due(false)
-	yes := true
-	beat(&yes) // its recovery ends the lift: the next outage pauses again
-	beat(&no)
+	beat(true) // its recovery ends the lift: the next outage pauses again
+	beat(false)
 	offline(true)
 }

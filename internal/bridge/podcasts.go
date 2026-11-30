@@ -231,12 +231,13 @@ func pollParams(raw json.RawMessage) (json.RawMessage, error) {
 	return json.Marshal(p)
 }
 
-// internetOfflineSQL reads the paired Bridge's heartbeat stamp and whether it
-// reports an outage no canary lifted (Heartbeat.InternetOffline), without its
-// mappings.
-const internetOfflineSQL = `SELECT heartbeat_at,
-	COALESCE(CASE WHEN json_valid(status) THEN json_extract(status,'$.internet_reachable') = 0
-		AND json_extract(status,'$.outage_lifted') IS NOT 1 END, 0)
+// outagePausesSQL holds while the stored heartbeat reports the Bridge's
+// internet down and no canary lifted that outage (Heartbeat.PausesFeeds).
+var outagePausesSQL = `COALESCE(` + ParamSQL("status", "$.internet_reachable") + ` = 0 AND ` + ParamSQL("status", "$.outage_lifted") + ` IS NOT 1, 0)`
+
+// internetOfflineSQL reads the paired Bridge's heartbeat stamp and whether
+// its outage pauses the feeds (outagePausesSQL), without its mappings.
+var internetOfflineSQL = `SELECT heartbeat_at, ` + outagePausesSQL + `
 	FROM bridge_status WHERE id = 1 AND paired_at IS NOT NULL AND ` + auth.BridgeLiveSQL
 
 // CanaryEvery is how often, at most, the scheduler lets one scheduled poll
@@ -247,25 +248,21 @@ const internetOfflineSQL = `SELECT heartbeat_at,
 // would otherwise lift it.
 const CanaryEvery = 15 * time.Minute
 
-// canaryDueSQL holds a row while the stored heartbeat reports an outage no
-// canary lifted that began at least CanaryEvery ago (?1 that moment), and no
-// canary poll is open or ended since ?1.
-var canaryDueSQL = `SELECT 1 FROM bridge_status WHERE id = 1 AND COALESCE(CASE WHEN json_valid(status) THEN
-		json_extract(status,'$.internet_reachable') = 0 AND json_extract(status,'$.outage_lifted') IS NOT 1
-		AND json_extract(status,'$.outage_since') <= ?1 END, 0)
+// canaryDueSQL holds while the stored heartbeat reports an outage no canary
+// lifted that began at least CanaryEvery ago (?1 that moment), and no canary
+// poll is open or ended since ?1.
+var canaryDueSQL = `SELECT EXISTS(SELECT 1 FROM bridge_status WHERE id = 1 AND ` + outagePausesSQL + `
+	AND ` + ParamSQL("status", "$.outage_since") + ` <= ?1
 	AND NOT EXISTS(SELECT 1 FROM bridge_jobs WHERE kind = '` + KindPodcastPoll + `' AND ` + ParamSQL("params", "$.canary") + ` = 1
-		AND (state IN ` + OpenStatesSQL + ` OR COALESCE(finished_at, created_at) > ?1))`
+		AND (state IN ` + OpenStatesSQL + ` OR COALESCE(finished_at, created_at) > ?1)))`
 
 // CanaryDue reports whether the scheduler may queue a canary poll now: the
 // Bridge has reported its internet down for CanaryEvery, no canary is open,
 // and none ended within CanaryEvery.
 func (s *Service) CanaryDue(ctx context.Context) (bool, error) {
-	var one int
-	err := s.db.QueryRowContext(ctx, canaryDueSQL, at(s.now().Add(-CanaryEvery))).Scan(&one)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	return err == nil, err
+	var due bool
+	err := s.db.QueryRowContext(ctx, canaryDueSQL, at(s.now().Add(-CanaryEvery))).Scan(&due)
+	return due, err
 }
 
 // liftOutageSQL ends the outage the stored heartbeat reports, as a beat
@@ -275,33 +272,31 @@ const liftOutageSQL = `UPDATE bridge_status
 	SET status = json_set(json_remove(status,'$.outage_since','$.outage_announced'),'$.outage_lifted',json('true'))
 	WHERE id = 1 AND COALESCE(CASE WHEN json_valid(status) THEN json_extract(status,'$.internet_reachable') = 0 END, 0)`
 
-// canaryReached reports whether job, a podcast.poll ending in state with
-// result, is a canary that reached its feed: it succeeded, or the feed
-// answered with a failure (FeedAnswered), either of which a dead internet
-// can't give.
-func canaryReached(job Job, state string, result json.RawMessage) bool {
+// endPodcastPoll applies the server's rules to job, a podcast.poll ending in
+// state with result, in tx: a network failure during an outage is marked so
+// the fold charges the feed nothing (markOfflinePoll), and a canary that
+// reached its feed (a success, or a failure the feed answered, FeedAnswered,
+// neither of which a dead internet can give) lifts the outage. It reports
+// whether it lifted one.
+func (s *Service) endPodcastPoll(ctx context.Context, tx *sql.Tx, job Job, state string, result json.RawMessage) (bool, error) {
+	if state != StateDone && state != StateFailed {
+		return false, nil
+	}
+	if state == StateFailed {
+		if result != nil {
+			job.Result = result
+		}
+		job.State = state
+		o, _ := PodcastOutcomeOf(job)
+		if NetworkFailure(o.Code) {
+			return false, s.markOfflinePoll(ctx, tx, job.ID)
+		}
+		if !FeedAnswered(o.Code) {
+			return false, nil
+		}
+	}
 	var p PollParams
 	if json.Unmarshal(job.Params, &p) != nil || !p.Canary {
-		return false
-	}
-	if state == StateDone {
-		return true
-	}
-	if state != StateFailed {
-		return false
-	}
-	if result != nil {
-		job.Result = result
-	}
-	job.State = state
-	o, _ := PodcastOutcomeOf(job)
-	return FeedAnswered(o.Code)
-}
-
-// liftOutage lifts the outage in tx when job, ending in state with result,
-// is a canary that reached its feed, and reports whether it did.
-func liftOutage(ctx context.Context, tx *sql.Tx, job Job, state string, result json.RawMessage) (bool, error) {
-	if !canaryReached(job, state, result) {
 		return false, nil
 	}
 	res, err := tx.ExecContext(ctx, liftOutageSQL)
@@ -312,17 +307,10 @@ func liftOutage(ctx context.Context, tx *sql.Tx, job Job, state string, result j
 	return n > 0, nil
 }
 
-// markOfflinePoll keeps an outage with the network failure it explains, read
-// as the fold reads it (PodcastOutcomeOf). Params belong to the server. The
-// Bridge's original result stays available for diagnosis.
-func (s *Service) markOfflinePoll(ctx context.Context, tx *sql.Tx, job Job, result json.RawMessage) error {
-	if result != nil {
-		job.Result = result
-	}
-	job.State = StateFailed
-	if o, _ := PodcastOutcomeOf(job); !NetworkFailure(o.Code) {
-		return nil
-	}
+// markOfflinePoll keeps an outage with the network failure it explains (job
+// id, failing): the stored params belong to the server, and the Bridge's
+// original result stays available for diagnosis.
+func (s *Service) markOfflinePoll(ctx context.Context, tx *sql.Tx, id int64) error {
 	// Only the stamp and the one field: a heartbeat can carry thousands of mappings.
 	var stamp sql.NullString
 	var offline bool
@@ -338,7 +326,7 @@ func (s *Service) markOfflinePoll(ctx context.Context, tx *sql.Tx, job Job, resu
 		return nil
 	}
 	_, err = tx.ExecContext(ctx, `UPDATE bridge_jobs SET params=json_set(params,'$.failed_offline',json('true'))
-		WHERE id=? AND json_valid(params)`, job.ID)
+		WHERE id=? AND json_valid(params)`, id)
 	return err
 }
 

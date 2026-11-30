@@ -1915,13 +1915,8 @@ func (s *Service) UpdateHeld(ctx context.Context, id int64, u Update) (*Job, err
 		if cur.CancelRequested && (state == StateFailed || state == StateNeedsAttention) {
 			stopped, state = state, StateCancelled
 		}
-		if cur.Kind == KindPodcastPoll && state == StateFailed {
-			if err := s.markOfflinePoll(ctx, tx, *cur, u.Result); err != nil {
-				return err
-			}
-		}
 		if cur.Kind == KindPodcastPoll {
-			if lifted, err = liftOutage(ctx, tx, *cur, state, u.Result); err != nil {
+			if lifted, err = s.endPodcastPoll(ctx, tx, *cur, state, u.Result); err != nil {
 				return err
 			}
 		}

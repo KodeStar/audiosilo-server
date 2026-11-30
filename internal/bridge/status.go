@@ -166,11 +166,11 @@ type Heartbeat struct {
 	OutageLifted bool
 }
 
-// InternetOffline reports an outage that pauses the scheduled feed polls and
-// episode downloads: the Bridge reports its internet down (Status's) and no
-// canary has since reached a feed.
-func (h *Heartbeat) InternetOffline() bool {
-	return h != nil && h.Status.InternetOffline() && !h.OutageLifted
+// PausesFeeds reports an outage that pauses the scheduled feed polls and
+// episode downloads: the Bridge reports its internet down
+// (Status.InternetOffline) and no canary has since reached a feed.
+func (h *Heartbeat) PausesFeeds() bool {
+	return h != nil && h.InternetOffline() && !h.OutageLifted
 }
 
 // Online reports whether the heartbeat is recent enough (OnlineWindow) at now.
@@ -443,9 +443,9 @@ const OutageNoticeAfter = 10 * time.Minute
 // outageMarkerSQL reads the server's outage marker from the stored status:
 // since when the Bridge has reported its internet down, whether that outage
 // was announced, and whether a canary lifted it (liftOutageSQL).
-const outageMarkerSQL = `SELECT CASE WHEN json_valid(status) THEN json_extract(status,'$.outage_since') END,
-	COALESCE(CASE WHEN json_valid(status) THEN json_extract(status,'$.outage_announced') END = 1, 0),
-	COALESCE(CASE WHEN json_valid(status) THEN json_extract(status,'$.outage_lifted') END = 1, 0)
+var outageMarkerSQL = `SELECT ` + ParamSQL("status", "$.outage_since") + `,
+	COALESCE(` + ParamSQL("status", "$.outage_announced") + ` = 1, 0),
+	COALESCE(` + ParamSQL("status", "$.outage_lifted") + ` = 1, 0)
 	FROM bridge_status WHERE id = 1`
 
 // saveHeartbeatSQL stores a heartbeat (?1 its time, ?2 its status) on the

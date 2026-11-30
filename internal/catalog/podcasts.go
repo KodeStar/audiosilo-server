@@ -947,20 +947,11 @@ type PodcastFeedState struct {
 	SecretMissing bool
 }
 
-// PollParams are a podcast.poll's params for this state: its conditional-GET
-// validators, and whether the scheduler queued it (a follower's Check now
-// isn't).
-func (s PodcastFeedState) PollParams(scheduled bool) json.RawMessage {
-	return s.pollParams(bridge.PollParams{Scheduled: scheduled})
-}
-
-// CanaryPollParams are the scheduler's canary poll's params for this state
-// (bridge.CanaryDue).
-func (s PodcastFeedState) CanaryPollParams() json.RawMessage {
-	return s.pollParams(bridge.PollParams{Scheduled: true, Canary: true})
-}
-
-func (s PodcastFeedState) pollParams(p bridge.PollParams) json.RawMessage {
+// PollParams are a podcast.poll's params for this state: p (whether the
+// scheduler queued it, a follower's Check now isn't, and whether as the
+// outage's canary, bridge.CanaryDue) with the feed's conditional-GET
+// validators.
+func (s PodcastFeedState) PollParams(p bridge.PollParams) json.RawMessage {
 	p.ShowID, p.ETag, p.LastModified = s.ShowID, s.ETag, s.LastModified
 	raw, _ := json.Marshal(p) // strings and bools: never fails
 	return raw
