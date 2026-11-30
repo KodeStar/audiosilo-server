@@ -1316,8 +1316,9 @@ func TestCanarySpacingSurvivesPruning(t *testing.T) {
 }
 
 // A lift ends when a scheduled poll fails for a network reason while the
-// Bridge still reports `false`: that failure is charged nothing, and a new
-// outage begins, with its canary and notice on their usual times. A manual
+// Bridge still reports `false`: that failure is left to the fold's reach gate
+// (unmarked), the next one is marked, and a new outage begins, with its
+// canary and notice on their usual times. A manual
 // check's failure, a failure the feed answered, or one the feed didn't
 // cause, keeps the lift; with the Bridge reporting `true`, nothing pauses.
 func TestNetworkFailureEndsTheLift(t *testing.T) {
