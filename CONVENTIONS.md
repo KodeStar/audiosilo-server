@@ -4951,8 +4951,9 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   run or due time. The server stamps the failed job's
   stored poll params (`failed_offline`) in its terminal transaction so a later fold keeps that decision. A paired Bridge with followed shows
   the scheduler polls and podcasts enabled raises one `podcast_feed_failing` event with only `code: "bridge_internet_offline"`,
-  at most one per `catalog.BridgeOutageQuiet` (6 h: a connection that keeps dropping is one outage).
-  The heartbeat's stored JSON remembers the announcement across restarts. A missing field restores
+  once the Bridge has reported its internet down for `bridge.OutageNoticeAfter` (10 min: a router restart is no
+  outage) and at most one per `catalog.BridgeOutageQuiet` (6 h: a connection that keeps dropping is one outage).
+  The heartbeat's stored JSON remembers the outage's start and the announcement across restarts. A missing field restores
   normal polling and counting. Explicit recovery rearms the notice without sending a recovery event.
   `feed_secret_missing` is announced at once without counting (and sets the show's
   `status.secret_missing` until a check succeeds, so a client can say "follow it again by its address";

@@ -1273,6 +1273,16 @@ func TestBridgeHeartbeatPodcastInternetOutage(t *testing.T) {
 	}
 	const offline = `,"internet_reachable":false`
 	const online = `,"internet_reachable":true`
+	// aged moves the reported outage's start back past OutageNoticeAfter.
+	aged := func() {
+		t.Helper()
+		if _, err := b.db.ExecContext(ctx, `UPDATE bridge_status SET status=json_set(status,'$.outage_since',?) WHERE id=1`,
+			time.Now().Add(-bridge.OutageNoticeAfter-time.Minute).UTC().Format(time.RFC3339)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	beat(offline)
+	aged()
 	beat(offline)
 	events(0) // no followed show
 	if err := b.cat.FollowPodcast(ctx, uid, b.lib.ID, "Example Show", f.ShowID); err != nil {
@@ -1298,6 +1308,11 @@ func TestBridgeHeartbeatPodcastInternetOutage(t *testing.T) {
 	beat(offline)
 	events(0)
 	podcastsModule(t, b, true)
+	beat(online) // recovery ends the outage
+	beat(offline)
+	failPoll()
+	events(0) // too short to announce yet
+	aged()
 	beat(offline)
 	failPoll()
 	beat(offline)
@@ -1341,6 +1356,8 @@ func TestBridgeHeartbeatPodcastInternetOutage(t *testing.T) {
 	}
 	// A connection that drops again within the quiet window is the same outage.
 	beat(offline)
+	aged()
+	beat(offline)
 	events(1)
 	// A feed that ended stays ended through an outage's failed check.
 	if _, err := b.db.ExecContext(ctx, `UPDATE podcast_feed_state SET error_code='gone' WHERE library_id=? AND show_id=?`, b.lib.ID, f.ShowID); err != nil {
@@ -1357,6 +1374,9 @@ func TestBridgeHeartbeatPodcastInternetOutage(t *testing.T) {
 		time.Now().Add(-catalog.BridgeOutageQuiet-time.Hour).UTC().Format("2006-01-02T15:04:05.000Z"), notify.KindPodcastFeedFailing); err != nil {
 		t.Fatal(err)
 	}
+	beat(offline)
+	events(1)
+	aged()
 	beat(offline)
 	events(2)
 }

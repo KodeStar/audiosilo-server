@@ -422,11 +422,27 @@ func isControl(r rune) bool { return r < 0x20 || r == 0x7f }
 // authenticated (a 401).
 var ErrNotPaired = errors.New("no bridge is paired")
 
+// OutageNoticeAfter is how long the Bridge reports its internet down before
+// the admin is told: a router restarting mid-poll pauses the polls for a beat
+// or two, and is no outage worth a notice (nor one that would hold back the
+// next, real outage's for catalog.BridgeOutageQuiet).
+const OutageNoticeAfter = 10 * time.Minute
+
+// outageMarkerSQL reads the server's outage marker from the stored status:
+// since when the Bridge has reported its internet down, and whether that
+// outage was announced.
+const outageMarkerSQL = `SELECT CASE WHEN json_valid(status) THEN json_extract(status,'$.outage_since') END,
+	COALESCE(CASE WHEN json_valid(status) THEN json_extract(status,'$.outage_announced') END = 1, 0)
+	FROM bridge_status WHERE id = 1`
+
 // saveHeartbeatSQL stores a heartbeat (?1 its time, ?2 its status) on the
-// pairing of token (?4, BridgeTokenLiveSQL's one placeholder), with the
-// server's outage marker added while ?3 holds.
+// pairing of token (?5, BridgeTokenLiveSQL's one placeholder), with the
+// server's outage marker added while an outage is known (?3 its start, ?4
+// announced).
 const saveHeartbeatSQL = `UPDATE bridge_status SET heartbeat_at = ?1,
-	status = CASE WHEN ?3 THEN json_set(?2,'$.outage_announced',1) ELSE ?2 END
+	status = CASE WHEN ?3 IS NULL THEN ?2
+		WHEN ?4 THEN json_set(?2,'$.outage_since',?3,'$.outage_announced',1)
+		ELSE json_set(?2,'$.outage_since',?3) END
 	WHERE id = 1 AND paired_at IS NOT NULL AND ` + auth.BridgeTokenLiveSQL
 
 // SaveHeartbeat records st (already validated) as the Bridge's status now. token
@@ -443,27 +459,40 @@ func (s *Service) SaveHeartbeat(ctx context.Context, token int64, st Status) err
 	}
 	var deliver func()
 	err = s.db.WithUserStateTx(ctx, "SaveHeartbeat", func(tx *sql.Tx) error {
-		// The notice is remembered with the pairing, including across a restart
-		// or a beat without evidence. Only explicit recovery rearms it.
+		// The outage and its notice are remembered with the pairing, including
+		// across a restart or a beat without evidence. Only explicit recovery
+		// ends the outage and rearms the notice.
+		var since sql.NullString
 		var announced bool
 		var err error
 		offline := st.InternetOffline()
 		if st.InternetReachable == nil || offline {
-			err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM bridge_status WHERE id=1
-				AND CASE WHEN json_valid(status) THEN json_extract(status,'$.outage_announced') END = 1)`).Scan(&announced)
-			if err != nil {
+			err = tx.QueryRowContext(ctx, outageMarkerSQL).Scan(&since, &announced)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return err
 			}
 		}
-		if offline && !announced && s.RecordPodcastOutage != nil && st.Offers(KindPodcastPoll) && !s.moduleOff(ModulePodcasts) {
-			if deliver, err = s.RecordPodcastOutage(ctx, tx); err != nil {
-				return err
+		if offline {
+			began, perr := time.Parse(time.RFC3339, since.String)
+			if perr != nil || began.After(now) {
+				began = now
+				since = sql.NullString{String: at(now), Valid: true}
 			}
-			announced = deliver != nil
+			if !announced && now.Sub(began) >= OutageNoticeAfter && s.RecordPodcastOutage != nil &&
+				st.Offers(KindPodcastPoll) && !s.moduleOff(ModulePodcasts) {
+				if deliver, err = s.RecordPodcastOutage(ctx, tx); err != nil {
+					return err
+				}
+				announced = deliver != nil
+			}
 		}
 		// The marker belongs only to the stored row. A pair or unpair clears it.
 		var res sql.Result
-		res, err = tx.ExecContext(ctx, saveHeartbeatSQL, at(now), string(body), announced, token)
+		var outage any
+		if since.Valid {
+			outage = since.String
+		}
+		res, err = tx.ExecContext(ctx, saveHeartbeatSQL, at(now), string(body), outage, announced, token)
 		if err != nil {
 			return err
 		}
