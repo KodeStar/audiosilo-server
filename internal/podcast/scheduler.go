@@ -86,10 +86,11 @@ func SchedulerTick(ctx context.Context, d modules.Deps) error {
 }
 
 // queueCanary lets one scheduled poll through while the Bridge reports its
-// internet down, at most every bridge.CanaryEvery: the feed checked longest
-// ago in a library the Bridge can write to. One that reaches its feed lifts
-// the outage (the Bridge's verdict can be wrong); one that fails for a
-// network reason is charged nothing, as any check in an outage.
+// internet down, the first bridge.FirstCanaryAfter into the outage and then
+// at most every bridge.CanaryEvery: the feed checked longest ago in a library
+// the Bridge can write to. One that reaches its feed lifts the outage (the
+// Bridge's verdict can be wrong); one that fails for a network reason is
+// charged nothing, as any check in an outage.
 func queueCanary(ctx context.Context, d modules.Deps, h *bridge.Heartbeat) error {
 	if due, err := d.Bridge.CanaryDue(ctx); err != nil || !due {
 		return err

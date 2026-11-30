@@ -4947,8 +4947,9 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   two outage rules, each covering what the other can't: the comment at `catalog.NetworkFailingAfter`), and a mixed run is announced
   once the two shares add up to one (`feedRun.due`: two answers and two timeouts, say);
   a live heartbeat reporting `internet_reachable: false` pauses scheduled polls and episode downloads, except one canary
-  (`bridge.CanaryDue`, `podcast.queueCanary`): once the outage is `bridge.CanaryEvery` (15 min) old and that long after
-  the last canary ended, with none open, the scheduler polls the followed, non-gone feed checked longest ago in a
+  (`bridge.CanaryDue`, `podcast.queueCanary`): once the outage is `bridge.FirstCanaryAfter` (5 min, before the notice, so
+  a wrong verdict is lifted before the admin hears of it) old and `bridge.CanaryEvery` (15 min) after the last canary
+  ended, with none open, the scheduler polls the followed, non-gone feed checked longest ago in a
   library the Bridge can write to (`catalog.PodcastCanaries`, the libraries chosen in its query; by `last_checked_at`,
   which an outage's failed check stamps, never `next_poll_at`, which it leaves) with `PollParams.Canary`. A canary's
   failure that didn't come from its feed (network-class, an address refused before any connection, the Bridge's own)

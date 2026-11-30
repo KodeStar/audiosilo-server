@@ -437,7 +437,8 @@ var ErrNotPaired = errors.New("no bridge is paired")
 // OutageNoticeAfter is how long the Bridge reports its internet down before
 // the admin is told: a router restarting mid-poll pauses the polls for a beat
 // or two, and is no outage worth a notice (nor one that would hold back the
-// next, real outage's for catalog.BridgeOutageQuiet).
+// next, real outage's for catalog.BridgeOutageQuiet). The first canary
+// (FirstCanaryAfter) runs before it, so a wrong verdict it lifts sends none.
 const OutageNoticeAfter = 10 * time.Minute
 
 // outageMarkerSQL reads the server's outage marker from the stored status:

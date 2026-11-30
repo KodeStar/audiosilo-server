@@ -240,28 +240,35 @@ var outagePausesSQL = `COALESCE(` + ParamSQL("status", "$.internet_reachable") +
 var internetOfflineSQL = `SELECT heartbeat_at, ` + outagePausesSQL + `
 	FROM bridge_status WHERE id = 1 AND paired_at IS NOT NULL AND ` + auth.BridgeLiveSQL
 
+// FirstCanaryAfter is how long the Bridge reports its internet down before
+// the scheduler lets the first canary poll through (CanaryDue). It is shorter
+// than OutageNoticeAfter, so a canary that reaches its feed lifts a wrong
+// verdict (the Bridge's probe hosts blocked, the feeds not) before the admin
+// is told the Bridge cannot reach the internet.
+const FirstCanaryAfter = 5 * time.Minute
+
 // CanaryEvery is how often, at most, the scheduler lets one scheduled poll
-// through while the Bridge reports its internet down (CanaryDue): the outage
-// lasts this long before the first, and each waits this long after the last
-// one ended. The Bridge's verdict can be wrong
+// through while the Bridge reports its internet down (CanaryDue): each waits
+// this long after the last one ended. The Bridge's verdict can be wrong
 // (its probe hosts blocked, the feeds not), and only a beat saying `true`
 // would otherwise lift it.
 const CanaryEvery = 15 * time.Minute
 
 // canaryDueSQL holds while the stored heartbeat reports an outage no canary
-// lifted that began at least CanaryEvery ago (?1 that moment), and no canary
-// poll is open or ended since ?1.
+// lifted that began by ?1 (FirstCanaryAfter ago), and no canary poll is open
+// or ended since ?2 (CanaryEvery ago).
 var canaryDueSQL = `SELECT EXISTS(SELECT 1 FROM bridge_status WHERE id = 1 AND ` + outagePausesSQL + `
 	AND ` + ParamSQL("status", "$.outage_since") + ` <= ?1
 	AND NOT EXISTS(SELECT 1 FROM bridge_jobs WHERE kind = '` + KindPodcastPoll + `' AND ` + ParamSQL("params", "$.canary") + ` = 1
-		AND (state IN ` + OpenStatesSQL + ` OR COALESCE(finished_at, created_at) > ?1)))`
+		AND (state IN ` + OpenStatesSQL + ` OR COALESCE(finished_at, created_at) > ?2)))`
 
 // CanaryDue reports whether the scheduler may queue a canary poll now: the
-// Bridge has reported its internet down for CanaryEvery, no canary is open,
-// and none ended within CanaryEvery.
+// Bridge has reported its internet down for FirstCanaryAfter, no canary is
+// open, and none ended within CanaryEvery.
 func (s *Service) CanaryDue(ctx context.Context) (bool, error) {
 	var due bool
-	err := s.db.QueryRowContext(ctx, canaryDueSQL, at(s.now().Add(-CanaryEvery))).Scan(&due)
+	now := s.now()
+	err := s.db.QueryRowContext(ctx, canaryDueSQL, at(now.Add(-FirstCanaryAfter)), at(now.Add(-CanaryEvery))).Scan(&due)
 	return due, err
 }
 

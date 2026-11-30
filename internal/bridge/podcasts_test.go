@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1175,4 +1176,80 @@ func TestCanaryLiftsTheOutage(t *testing.T) {
 		t.Fatal(err)
 	}
 	offline(true)
+}
+
+// The first canary runs FirstCanaryAfter into an outage, before the notice
+// (OutageNoticeAfter): one that reaches its feed lifts a wrong verdict, so no
+// notice goes out; one the network fails leaves it due on time. Each later
+// canary waits CanaryEvery after the last one ended.
+func TestFirstCanaryBeforeTheOutageNotice(t *testing.T) {
+	if FirstCanaryAfter >= OutageNoticeAfter {
+		t.Fatalf("first canary %v not before the notice %v", FirstCanaryAfter, OutageNoticeAfter)
+	}
+	for _, tc := range []struct {
+		name, state, result string
+		notices             int
+	}{
+		{"feed reached", StateDone, `{"status":200}`, 0},
+		{"network failure", StateFailed, `{"code":"dns"}`, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := podcastQueue(t)
+			ctx := context.Background()
+			notices := 0
+			q.RecordPodcastOutage = func(context.Context, *sql.Tx) (func(), error) {
+				notices++
+				return func() {}, nil
+			}
+			beat := func() {
+				t.Helper()
+				q.beatStatus(t, Status{InternetReachable: new(false), Version: "0.9.0", Kinds: []string{KindPodcastPoll}, Libraries: []LibraryStatus{{LibraryID: q.lib, MountPath: "/podcasts", Mapped: true, Writable: true}}})
+			}
+			due := func(want bool) {
+				t.Helper()
+				if got, err := q.CanaryDue(ctx); err != nil || got != want {
+					t.Fatalf("canary due = %t, %v; want %t", got, err, want)
+				}
+			}
+			canary := func(state, result string) {
+				t.Helper()
+				show := "Show"
+				j, _, err := q.Enqueue(ctx, NewJob{Kind: KindPodcastPoll, LibraryID: &q.lib, Path: &show, Params: json.RawMessage(`{"scheduled":true,"canary":true}`), Priority: PriorityScheduled})
+				if err != nil {
+					t.Fatal(err)
+				}
+				claimed, err := q.ClaimFor(ctx, q.token, nil, 0)
+				if err != nil || claimed == nil || claimed.ID != j.ID {
+					t.Fatalf("claim %+v, %v; want %d", claimed, err, j.ID)
+				}
+				if _, err := q.UpdateHeld(ctx, j.ID, Update{Attempt: claimed.Attempts, State: &state, Result: json.RawMessage(result)}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			beat()
+			q.advance(FirstCanaryAfter - time.Minute)
+			beat()
+			due(false)
+			q.advance(time.Minute)
+			beat()
+			due(true)
+			canary(tc.state, tc.result)
+			q.advance(OutageNoticeAfter - FirstCanaryAfter)
+			beat()
+			if notices != tc.notices {
+				t.Fatalf("notices at %v = %d; want %d", OutageNoticeAfter, notices, tc.notices)
+			}
+			if tc.notices == 0 {
+				due(false) // lifted: no outage, no canary
+				return
+			}
+			// The next canary waits CanaryEvery after this one ended.
+			q.advance(CanaryEvery - (OutageNoticeAfter - FirstCanaryAfter) - time.Minute)
+			beat()
+			due(false)
+			q.advance(time.Minute)
+			beat()
+			due(true)
+		})
+	}
 }

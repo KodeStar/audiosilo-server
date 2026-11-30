@@ -172,8 +172,9 @@ func TestSchedulerPassesOverAFailingShow(t *testing.T) {
 	}
 }
 
-// While the Bridge reports its internet down, one canary poll at most every
-// bridge.CanaryEvery checks the feed checked longest ago: one the network
+// While the Bridge reports its internet down, one canary poll, the first
+// bridge.FirstCanaryAfter into the outage and then at most every
+// bridge.CanaryEvery, checks the feed checked longest ago: one the network
 // fails is charged nothing, one that reaches its feed lifts the pause. A
 // Bridge that doesn't report its internet never sees one.
 func TestSchedulerCanaryDuringAnInternetOutage(t *testing.T) {
@@ -268,12 +269,12 @@ func TestSchedulerCanaryDuringAnInternetOutage(t *testing.T) {
 	if jobs := tick(0); len(jobs) != 0 {
 		t.Fatalf("polls as the outage began: %+v", jobs)
 	}
-	if jobs := tick(bridge.CanaryEvery - time.Minute); len(jobs) != 0 {
-		t.Fatalf("canary before %v: %+v", bridge.CanaryEvery, jobs)
+	if jobs := tick(bridge.FirstCanaryAfter - time.Minute); len(jobs) != 0 {
+		t.Fatalf("canary before %v: %+v", bridge.FirstCanaryAfter, jobs)
 	}
 	jobs := tick(time.Minute)
 	if len(jobs) != 1 {
-		t.Fatalf("canary after %v: %+v", bridge.CanaryEvery, jobs)
+		t.Fatalf("canary after %v: %+v", bridge.FirstCanaryAfter, jobs)
 	}
 	canary(jobs[0], "B Show", true)
 	// One at a time, however long it takes.
