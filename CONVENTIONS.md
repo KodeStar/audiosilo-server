@@ -4946,10 +4946,12 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   says nothing; an outage counts at most one per show, a lone show as before; the six and the gate are the
   two outage rules, each covering what the other can't: the comment at `catalog.NetworkFailingAfter`), and a mixed run is announced
   once the two shares add up to one (`feedRun.due`: two answers and two timeouts, say);
-  a live heartbeat reporting `internet_reachable: false` pauses scheduled polls. Network failures
-  of manual or in-flight checks advance only the check time. The server stamps the failed job's
+  a live heartbeat reporting `internet_reachable: false` pauses scheduled polls and episode downloads. Network failures
+  of manual or in-flight checks record the check's time and error only (a `gone` feed stays gone), never its counts,
+  run or due time. The server stamps the failed job's
   stored poll params (`failed_offline`) in its terminal transaction so a later fold keeps that decision. A paired Bridge with followed shows
-  and podcasts enabled raises one `podcast_feed_failing` event with only `code: "bridge_internet_offline"`.
+  the scheduler polls and podcasts enabled raises one `podcast_feed_failing` event with only `code: "bridge_internet_offline"`,
+  at most one per `catalog.BridgeOutageQuiet` (6 h: a connection that keeps dropping is one outage).
   The heartbeat's stored JSON remembers the announcement across restarts. A missing field restores
   normal polling and counting. Explicit recovery rearms the notice without sending a recovery event.
   `feed_secret_missing` is announced at once without counting (and sets the show's
