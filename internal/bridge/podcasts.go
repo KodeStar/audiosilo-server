@@ -276,12 +276,15 @@ func (s *Service) CanaryDue(ctx context.Context) (bool, error) {
 	return due, err
 }
 
-// canaryEndedSQL records when a canary ended (?1) on the outage it was
-// claimed in (?2 its claim, as liftOutageSQL's), for canaryDueSQL's
-// spacing. A canary claimed before this outage began leaves the marker be.
-const canaryEndedSQL = `UPDATE bridge_status SET status = json_set(status,'$.canary_at',?1)
-	WHERE id = 1 AND COALESCE(CASE WHEN json_valid(status) THEN json_extract(status,'$.internet_reachable') = 0
-		AND json_extract(status,'$.outage_since') <= ?2 END, 0)`
+// outageBegunBySQL holds while the stored heartbeat reports an outage that
+// had begun by ?1 (a canary's claim).
+const outageBegunBySQL = `WHERE id = 1 AND COALESCE(CASE WHEN json_valid(status) THEN json_extract(status,'$.internet_reachable') = 0
+		AND json_extract(status,'$.outage_since') <= ?1 END, 0)`
+
+// canaryEndedSQL records when a canary that didn't reach its feed ended (?2)
+// on the outage it was claimed in (?1), for canaryDueSQL's spacing. A canary
+// claimed before this outage began leaves the marker be.
+const canaryEndedSQL = `UPDATE bridge_status SET status = json_set(status,'$.canary_at',?2) ` + outageBegunBySQL
 
 // liftOutageSQL ends the outage the stored heartbeat reports, as a beat
 // saying `true` would (the notice rearmed), and marks it lifted, so the
@@ -290,9 +293,7 @@ const canaryEndedSQL = `UPDATE bridge_status SET status = json_set(status,'$.can
 // before it (in an earlier outage, its feed reached before this one began,
 // the job still writing) proves nothing about it.
 const liftOutageSQL = `UPDATE bridge_status
-	SET status = json_set(json_remove(status,'$.outage_since','$.outage_announced','$.canary_at'),'$.outage_lifted',json('true'))
-	WHERE id = 1 AND COALESCE(CASE WHEN json_valid(status) THEN json_extract(status,'$.internet_reachable') = 0
-		AND json_extract(status,'$.outage_since') <= ?1 END, 0)`
+	SET status = json_set(json_remove(status,'$.outage_since','$.outage_announced','$.canary_at'),'$.outage_lifted',json('true')) ` + outageBegunBySQL
 
 // endLiftSQL ends a lift (liftOutageSQL) while the Bridge still reports its
 // internet down: a new outage begins now (?1), its first canary
@@ -325,40 +326,40 @@ func (s *Service) endPodcastPoll(ctx context.Context, tx *sql.Tx, job Job, state
 	}
 	var p PollParams
 	canary := json.Unmarshal(job.Params, &p) == nil && p.Canary
-	if canary {
-		if _, err := tx.ExecContext(ctx, canaryEndedSQL, at(s.now()), job.ClaimedAt); err != nil {
-			return false, err
-		}
-	}
-	if state == StateCancelled {
-		return false, nil
-	}
+	reached := state == StateDone
 	if state == StateFailed {
 		if result != nil {
 			job.Result = result
 		}
 		job.State = state
 		o, _ := PodcastOutcomeOf(job)
-		if !FeedAnswered(o.Code) {
-			if !canary && !NetworkFailure(o.Code) {
-				return false, nil
-			}
+		reached = FeedAnswered(o.Code)
+		if !reached && !canary && NetworkFailure(o.Code) {
 			ended := false
-			if !canary && p.Scheduled {
-				res, err := tx.ExecContext(ctx, endLiftSQL, at(s.now()))
-				if err != nil {
+			if p.Scheduled {
+				var err error
+				if ended, err = execChanged(ctx, tx, endLiftSQL, at(s.now())); err != nil {
 					return false, err
 				}
-				n, _ := res.RowsAffected()
-				ended = n > 0
 			}
 			return ended, s.markOfflinePoll(ctx, tx, job.ID)
 		}
 	}
-	if !canary {
+	switch {
+	case !canary:
 		return false, nil
+	case reached:
+		return execChanged(ctx, tx, liftOutageSQL, job.ClaimedAt)
 	}
-	res, err := tx.ExecContext(ctx, liftOutageSQL, job.ClaimedAt)
+	if _, err := tx.ExecContext(ctx, canaryEndedSQL, job.ClaimedAt, at(s.now())); err != nil || state != StateFailed {
+		return false, err
+	}
+	return false, s.markOfflinePoll(ctx, tx, job.ID)
+}
+
+// execChanged runs q in tx and reports whether it changed a row.
+func execChanged(ctx context.Context, tx *sql.Tx, q string, args ...any) (bool, error) {
+	res, err := tx.ExecContext(ctx, q, args...)
 	if err != nil {
 		return false, err
 	}

@@ -496,7 +496,7 @@ func (s *Service) SaveHeartbeat(ctx context.Context, token int64, st Status) err
 			}
 		}
 		if lifted {
-			since, announced, canaryAt = sql.NullString{}, false, sql.NullString{}
+			since, announced = sql.NullString{}, false
 		} else if offline {
 			began, perr := time.Parse(time.RFC3339, since.String)
 			if perr != nil || began.After(now) {
@@ -514,11 +514,7 @@ func (s *Service) SaveHeartbeat(ctx context.Context, token int64, st Status) err
 		}
 		// The marker belongs only to the stored row. A pair or unpair clears it.
 		var res sql.Result
-		var outage any
-		if since.Valid {
-			outage = since.String
-		}
-		res, err = tx.ExecContext(ctx, saveHeartbeatSQL, at(now), string(body), outage, announced, lifted, canaryAt, token)
+		res, err = tx.ExecContext(ctx, saveHeartbeatSQL, at(now), string(body), since, announced, lifted, canaryAt, token)
 		if err != nil {
 			return err
 		}

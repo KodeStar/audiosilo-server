@@ -1073,109 +1073,74 @@ func TestDismissSubscribe(t *testing.T) {
 // through its later `false` beats, until it reports `true`; only a canary
 // does, and only by reaching the feed.
 func TestCanaryLiftsTheOutage(t *testing.T) {
-	q := podcastQueue(t)
+	q := newOutageQueue(t)
 	ctx := context.Background()
-	beat := func(internet bool) {
-		t.Helper()
-		q.beatStatus(t, Status{InternetReachable: &internet, Version: "0.9.0", Kinds: []string{KindPodcastPoll}, Libraries: []LibraryStatus{{LibraryID: q.lib, MountPath: "/podcasts", Mapped: true, Writable: true}}})
-	}
-	offline := func(want bool) {
-		t.Helper()
-		h, err := q.LastHeartbeat(ctx)
-		if err != nil || h.PausesFeeds() != want {
-			t.Fatalf("heartbeat %+v, %v; want offline %t", h, err, want)
-		}
-	}
-	due := func(want bool) {
-		t.Helper()
-		if got, err := q.CanaryDue(ctx); err != nil || got != want {
-			t.Fatalf("canary due = %t, %v; want %t", got, err, want)
-		}
-	}
-	poll := func(show, params, state, result string) *Job {
-		t.Helper()
-		j, _, err := q.Enqueue(ctx, NewJob{Kind: KindPodcastPoll, LibraryID: &q.lib, Path: &show, Params: json.RawMessage(params), Priority: PriorityScheduled})
-		if err != nil {
-			t.Fatal(err)
-		}
-		claimed, err := q.ClaimFor(ctx, q.token, nil, 0)
-		if err != nil || claimed == nil || claimed.ID != j.ID {
-			t.Fatalf("claim %+v, %v; want %d", claimed, err, j.ID)
-		}
-		ended, err := q.UpdateHeld(ctx, j.ID, Update{Attempt: claimed.Attempts, State: &state, Result: json.RawMessage(result)})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return ended
-	}
 	offlineMarked := func(j *Job, want bool) {
 		t.Helper()
-		var p PollParams
-		if err := json.Unmarshal(j.Params, &p); err != nil || p.FailedOffline != want {
-			t.Fatalf("poll %d params %s, %v; want failed_offline %t", j.ID, j.Params, err, want)
+		if got := failedOffline(t, j); got != want {
+			t.Fatalf("poll %d params %s; want failed_offline %t", j.ID, j.Params, want)
 		}
 	}
-	const canary = `{"scheduled":true,"canary":true}`
 	if _, _, err := q.Enqueue(ctx, NewJob{Kind: KindPodcastPoll, LibraryID: &q.lib, Path: ptr("Show"), Params: json.RawMessage(`{"canary":true}`)}); err == nil {
 		t.Fatal("a canary that isn't the scheduler's was queued")
 	}
-	beat(false)
-	offline(true)
-	due(false) // the outage just began
+	q.beat(t, new(false))
+	q.paused(t, true)
+	q.due(t, false) // the outage just began
 	q.advance(CanaryEvery)
-	beat(false)
-	due(true)
+	q.beat(t, new(false))
+	q.due(t, true)
 	// Another scheduled poll's success is no canary's.
-	poll("Other", `{"scheduled":true}`, StateDone, `{"status":200}`)
-	offline(true)
+	q.endPoll(t, "Other", `{"scheduled":true}`, StateDone, `{"status":200}`)
+	q.paused(t, true)
 	// A canary the network failed: the pause holds, and the next waits.
-	offlineMarked(poll("Show", canary, StateFailed, `{"code":"dns"}`), true)
-	offline(true)
-	due(false)
+	offlineMarked(q.endPoll(t, "Show", canaryParams, StateFailed, `{"code":"dns"}`), true)
+	q.paused(t, true)
+	q.due(t, false)
 	// Nor is a failure that didn't come from the feed charged to it (a
 	// resolver that answers every name with the router's address while the
 	// line is down): a scheduled poll's would be, toward the failing notice.
 	q.advance(CanaryEvery)
-	beat(false)
-	offlineMarked(poll("Show", canary, StateFailed, `{"code":"blocked_address"}`), true)
-	offlineMarked(poll("Other", `{"scheduled":true}`, StateFailed, `{"code":"blocked_address"}`), false)
-	offline(true)
+	q.beat(t, new(false))
+	offlineMarked(q.endPoll(t, "Show", canaryParams, StateFailed, `{"code":"blocked_address"}`), true)
+	offlineMarked(q.endPoll(t, "Other", `{"scheduled":true}`, StateFailed, `{"code":"blocked_address"}`), false)
+	q.paused(t, true)
 	if _, err := q.db.ExecContext(ctx, `UPDATE bridge_status SET status=json_set(status,'$.outage_announced',1)`); err != nil {
 		t.Fatal(err)
 	}
 	// A feed's own answer proves the internet as a success does.
-	poll("Show", canary, StateFailed, `{"code":"http_status"}`)
-	offline(false)
+	q.endPoll(t, "Show", canaryParams, StateFailed, `{"code":"http_status"}`)
+	q.paused(t, false)
 	var marker int
 	if err := q.db.QueryRowContext(ctx, `SELECT json_extract(status,'$.outage_since') IS NULL AND json_extract(status,'$.outage_announced') IS NULL FROM bridge_status`).Scan(&marker); err != nil || marker != 1 {
 		t.Fatalf("outage marker kept after the lift: %d, %v", marker, err)
 	}
-	beat(false) // the Bridge's verdict stays wrong
-	offline(false)
+	q.beat(t, new(false)) // the Bridge's verdict stays wrong
+	q.paused(t, false)
 	q.advance(CanaryEvery)
-	beat(false)
-	due(false)
-	beat(true) // its recovery ends the lift: the next outage pauses again
-	beat(false)
-	offline(true)
+	q.beat(t, new(false))
+	q.due(t, false)
+	q.beat(t, new(true)) // its recovery ends the lift: the next outage pauses again
+	q.beat(t, new(false))
+	q.paused(t, true)
 	// A canary claimed before this outage began proves nothing about it.
 	show := "Show"
-	j, _, err := q.Enqueue(ctx, NewJob{Kind: KindPodcastPoll, LibraryID: &q.lib, Path: &show, Params: json.RawMessage(canary), Priority: PriorityScheduled})
+	j, _, err := q.Enqueue(ctx, NewJob{Kind: KindPodcastPoll, LibraryID: &q.lib, Path: &show, Params: json.RawMessage(canaryParams), Priority: PriorityScheduled})
 	if err != nil {
 		t.Fatal(err)
 	}
-	beat(true)
+	q.beat(t, new(true))
 	claimed, err := q.ClaimFor(ctx, q.token, nil, 0)
 	if err != nil || claimed == nil || claimed.ID != j.ID {
 		t.Fatalf("claim %+v, %v; want %d", claimed, err, j.ID)
 	}
 	q.advance(time.Minute)
-	beat(false)
+	q.beat(t, new(false))
 	done := StateDone
 	if _, err := q.UpdateHeld(ctx, j.ID, Update{Attempt: claimed.Attempts, State: &done, Result: json.RawMessage(`{"status":200}`)}); err != nil {
 		t.Fatal(err)
 	}
-	offline(true)
+	q.paused(t, true)
 }
 
 // The first canary runs FirstCanaryAfter into an outage, before the notice
@@ -1194,38 +1159,9 @@ func TestFirstCanaryBeforeTheOutageNotice(t *testing.T) {
 		{"network failure", StateFailed, `{"code":"dns"}`, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			q := podcastQueue(t)
-			ctx := context.Background()
-			notices := 0
-			q.RecordPodcastOutage = func(context.Context, *sql.Tx) (func(), error) {
-				notices++
-				return func() {}, nil
-			}
-			beat := func() {
-				t.Helper()
-				q.beatStatus(t, Status{InternetReachable: new(false), Version: "0.9.0", Kinds: []string{KindPodcastPoll}, Libraries: []LibraryStatus{{LibraryID: q.lib, MountPath: "/podcasts", Mapped: true, Writable: true}}})
-			}
-			due := func(want bool) {
-				t.Helper()
-				if got, err := q.CanaryDue(ctx); err != nil || got != want {
-					t.Fatalf("canary due = %t, %v; want %t", got, err, want)
-				}
-			}
-			canary := func(state, result string) {
-				t.Helper()
-				show := "Show"
-				j, _, err := q.Enqueue(ctx, NewJob{Kind: KindPodcastPoll, LibraryID: &q.lib, Path: &show, Params: json.RawMessage(`{"scheduled":true,"canary":true}`), Priority: PriorityScheduled})
-				if err != nil {
-					t.Fatal(err)
-				}
-				claimed, err := q.ClaimFor(ctx, q.token, nil, 0)
-				if err != nil || claimed == nil || claimed.ID != j.ID {
-					t.Fatalf("claim %+v, %v; want %d", claimed, err, j.ID)
-				}
-				if _, err := q.UpdateHeld(ctx, j.ID, Update{Attempt: claimed.Attempts, State: &state, Result: json.RawMessage(result)}); err != nil {
-					t.Fatal(err)
-				}
-			}
+			q := newOutageQueue(t)
+			beat := func() { q.beat(t, new(false)) }
+			due := func(want bool) { q.due(t, want) }
 			beat()
 			q.advance(FirstCanaryAfter - time.Minute)
 			beat()
@@ -1233,11 +1169,11 @@ func TestFirstCanaryBeforeTheOutageNotice(t *testing.T) {
 			q.advance(time.Minute)
 			beat()
 			due(true)
-			canary(tc.state, tc.result)
+			q.endPoll(t, "Show", canaryParams, tc.state, tc.result)
 			q.advance(OutageNoticeAfter - FirstCanaryAfter)
 			beat()
-			if notices != tc.notices {
-				t.Fatalf("notices at %v = %d; want %d", OutageNoticeAfter, notices, tc.notices)
+			if q.notices != tc.notices {
+				t.Fatalf("notices at %v = %d; want %d", OutageNoticeAfter, q.notices, tc.notices)
 			}
 			if tc.notices == 0 {
 				due(false) // lifted: no outage, no canary
@@ -1408,7 +1344,7 @@ func TestNetworkFailureEndsTheLift(t *testing.T) {
 	}
 
 	q.advance(time.Minute)
-	ended := q.now.Add(0)
+	ended := *q.now
 	if !failedOffline(t, q.endPoll(t, "Other", `{"scheduled":true}`, StateFailed, `{"code":"timeout"}`)) {
 		t.Fatal("the failure that ended the lift was charged to its feed")
 	}
