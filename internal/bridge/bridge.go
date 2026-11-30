@@ -8,6 +8,7 @@ package bridge
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"log/slog"
 	"sync"
@@ -32,6 +33,10 @@ type Service struct {
 	// beforeSecretHeld, tests only, runs in Subscribe between the job's
 	// commit and storing its private URL.
 	beforeSecretHeld func(*Job)
+	// RecordPodcastOutage records a notice in the heartbeat transaction and
+	// returns its post-commit delivery, or nil when no feeds need a notice.
+	RecordPodcastOutage func(context.Context, *sql.Tx) (func(), error)
+
 	// OnEnded hears every committed terminal transition, on a context with a
 	// budget of its own (foldContext). It must return at once; wake background
 	// work rather than re-entering the queue here.

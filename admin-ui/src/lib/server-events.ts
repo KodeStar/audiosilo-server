@@ -164,6 +164,14 @@ export function describeEvent(ev: ServerEvent): EventText {
         link: { destination: 'library', section: 'libraries' },
       };
     case 'podcast_feed_failing':
+      if (d.code === 'bridge_internet_offline') {
+        return {
+          title: { key: 'events.podcast_feed_failing.bridgeOffline' },
+          body: { key: 'events.podcast_feed_failing.feedsPaused' },
+          tone: 'warn',
+          link: { destination: 'server', topic: 'bridge' },
+        };
+      }
       return {
         title: podcastTitle(d, 'events.podcast_feed_failing'),
         body: feedFailureBody(str(d.code)),

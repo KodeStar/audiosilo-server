@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kodestar/audiosilo-server/internal/auth"
 	"github.com/kodestar/audiosilo-server/internal/podcast/feed"
 	"github.com/kodestar/audiosilo-server/internal/textclean"
 )
@@ -121,6 +122,14 @@ type PollParams struct {
 	// count toward the admin's failing-feed notice, never a follower's Check
 	// now. Additive: a Bridge reads the params leniently and ignores it.
 	Scheduled bool `json:"scheduled,omitempty"`
+	// Canary marks the one scheduled poll the scheduler lets through while
+	// the Bridge reports its internet down (CanaryDue): one that reaches its
+	// feed lifts the outage (liftOutageSQL). Only with Scheduled. Additive, as
+	// Scheduled is.
+	Canary bool `json:"canary,omitempty"`
+	// FailedOffline is set by the server only when the job ends. A later fold
+	// uses the connectivity at failure, even if a new heartbeat has arrived.
+	FailedOffline bool `json:"failed_offline,omitempty"`
 }
 
 // PodcastOutcome is a podcast job's result (plan 2.9), as the fold and a
@@ -216,10 +225,126 @@ func pollParams(raw json.RawMessage) (json.RawMessage, error) {
 	if len(raw) == 0 {
 		raw = json.RawMessage(`{}`)
 	}
-	if decodeStrict(raw, &p) != nil || p.ShowID != "" && !feed.ValidHex(p.ShowID, 16) || len(p.ETag) > MaxPollValidator || len(p.LastModified) > MaxPollValidator {
+	if decodeStrict(raw, &p) != nil || p.FailedOffline || p.Canary && !p.Scheduled || p.ShowID != "" && !feed.ValidHex(p.ShowID, 16) || len(p.ETag) > MaxPollValidator || len(p.LastModified) > MaxPollValidator {
 		return nil, invalid("invalid poll params")
 	}
 	return json.Marshal(p)
+}
+
+// outagePausesSQL holds while the stored heartbeat reports the Bridge's
+// internet down and no canary lifted that outage (Heartbeat.PausesFeeds).
+var outagePausesSQL = `COALESCE(` + ParamSQL("status", "$.internet_reachable") + ` = 0 AND ` + ParamSQL("status", "$.outage_lifted") + ` IS NOT 1, 0)`
+
+// internetOfflineSQL reads the paired Bridge's heartbeat stamp and whether
+// its outage pauses the feeds (outagePausesSQL), without its mappings.
+var internetOfflineSQL = `SELECT heartbeat_at, ` + outagePausesSQL + `
+	FROM bridge_status WHERE id = 1 AND paired_at IS NOT NULL AND ` + auth.BridgeLiveSQL
+
+// FirstCanaryAfter is how long the Bridge reports its internet down before
+// the scheduler lets the first canary poll through (CanaryDue). It is shorter
+// than OutageNoticeAfter, so a canary that reaches its feed lifts a wrong
+// verdict (the Bridge's probe hosts blocked, the feeds not) before the admin
+// is told the Bridge cannot reach the internet.
+const FirstCanaryAfter = 5 * time.Minute
+
+// CanaryEvery is how often, at most, the scheduler lets one scheduled poll
+// through while the Bridge reports its internet down (CanaryDue): each waits
+// this long after the last one ended. The Bridge's verdict can be wrong
+// (its probe hosts blocked, the feeds not), and only a beat saying `true`
+// would otherwise lift it.
+const CanaryEvery = 15 * time.Minute
+
+// canaryDueSQL holds while the stored heartbeat reports an outage no canary
+// lifted that began by ?1 (FirstCanaryAfter ago), and no canary poll is open
+// or ended since ?2 (CanaryEvery ago).
+var canaryDueSQL = `SELECT EXISTS(SELECT 1 FROM bridge_status WHERE id = 1 AND ` + outagePausesSQL + `
+	AND ` + ParamSQL("status", "$.outage_since") + ` <= ?1
+	AND NOT EXISTS(SELECT 1 FROM bridge_jobs WHERE kind = '` + KindPodcastPoll + `' AND ` + ParamSQL("params", "$.canary") + ` = 1
+		AND (state IN ` + OpenStatesSQL + ` OR COALESCE(finished_at, created_at) > ?2)))`
+
+// CanaryDue reports whether the scheduler may queue a canary poll now: the
+// Bridge has reported its internet down for FirstCanaryAfter, no canary is
+// open, and none ended within CanaryEvery.
+func (s *Service) CanaryDue(ctx context.Context) (bool, error) {
+	var due bool
+	now := s.now()
+	err := s.db.QueryRowContext(ctx, canaryDueSQL, at(now.Add(-FirstCanaryAfter)), at(now.Add(-CanaryEvery))).Scan(&due)
+	return due, err
+}
+
+// liftOutageSQL ends the outage the stored heartbeat reports, as a beat
+// saying `true` would (the notice rearmed), and marks it lifted, so the
+// Bridge's next `false` beats neither pause the feeds nor start another. Only
+// an outage that had begun when the canary was claimed (?1): one claimed
+// before it (in an earlier outage, its feed reached before this one began,
+// the job still writing) proves nothing about it.
+const liftOutageSQL = `UPDATE bridge_status
+	SET status = json_set(json_remove(status,'$.outage_since','$.outage_announced'),'$.outage_lifted',json('true'))
+	WHERE id = 1 AND COALESCE(CASE WHEN json_valid(status) THEN json_extract(status,'$.internet_reachable') = 0
+		AND json_extract(status,'$.outage_since') <= ?1 END, 0)`
+
+// endPodcastPoll applies the server's rules to job, a podcast.poll ending in
+// state with result, in tx: a network failure during an outage is marked so
+// the fold charges the feed nothing (markOfflinePoll), as is any failure of a
+// canary's that didn't come from its feed (an address refused before any
+// connection, as a resolver answering every name with the router's own
+// address while the line is down makes it, or the Bridge's own fault): a
+// canary runs only in an outage, and as a scheduled poll its failure would
+// otherwise count toward the failing-feed notice. A canary that reached its
+// feed (a success, or a failure the feed answered, FeedAnswered, neither of
+// which a dead internet can give) lifts the outage. It reports whether it
+// lifted one.
+func (s *Service) endPodcastPoll(ctx context.Context, tx *sql.Tx, job Job, state string, result json.RawMessage) (bool, error) {
+	if state != StateDone && state != StateFailed {
+		return false, nil
+	}
+	var p PollParams
+	canary := json.Unmarshal(job.Params, &p) == nil && p.Canary
+	if state == StateFailed {
+		if result != nil {
+			job.Result = result
+		}
+		job.State = state
+		o, _ := PodcastOutcomeOf(job)
+		if !FeedAnswered(o.Code) {
+			if canary || NetworkFailure(o.Code) {
+				return false, s.markOfflinePoll(ctx, tx, job.ID)
+			}
+			return false, nil
+		}
+	}
+	if !canary {
+		return false, nil
+	}
+	res, err := tx.ExecContext(ctx, liftOutageSQL, job.ClaimedAt)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+// markOfflinePoll keeps an outage with the failure it explains (job id,
+// failing; endPodcastPoll): the stored params belong to the server, and the
+// Bridge's original result stays available for diagnosis.
+func (s *Service) markOfflinePoll(ctx context.Context, tx *sql.Tx, id int64) error {
+	// Only the stamp and the one field: a heartbeat can carry thousands of mappings.
+	var stamp sql.NullString
+	var offline bool
+	err := tx.QueryRowContext(ctx, internetOfflineSQL).Scan(&stamp, &offline)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && !offline {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	at, perr := time.Parse(time.RFC3339, stamp.String)
+	if perr != nil || !(&Heartbeat{At: at}).Online(s.now()) {
+		return nil
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE bridge_jobs SET params=json_set(params,'$.failed_offline',json('true'))
+		WHERE id=? AND json_valid(params)`, id)
+	return err
 }
 
 // subscribePrivate is a subscribe's params' privacy flag.
