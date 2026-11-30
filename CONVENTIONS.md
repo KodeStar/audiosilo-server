@@ -4960,8 +4960,8 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   `bridge.FeedAnswered`) lifts the outage it was claimed in (never a later one) in its terminal transaction (`bridge.liftOutageSQL`: the marker cleared as a
   `true` beat clears it, plus `outage_lifted`, `Heartbeat.OutageLifted`), which holds through the Bridge's later `false`
   beats until it reports `true`: its verdict can be wrong (its probe hosts blocked, the feeds not). A scheduled poll's
-  network failure while the Bridge still reports `false` ends the lift (`bridge.endLiftSQL`: a new outage from then,
-  that failure `failed_offline`), so a Bridge whose feed dials don't prove reachability (a proxy) can't keep a lift
+  network failure while the Bridge still reports `false` (a heartbeat inside `bridge.OnlineWindow`) ends the lift
+  (`bridge.endLiftSQL`: a new outage from then, that failure `failed_offline`), so a Bridge whose feed dials don't prove reachability (a proxy) can't keep a lift
   through a real outage. Network failures
   of manual or in-flight checks record the check's time and error only (a `gone` feed stays gone), never its counts,
   run or due time. The server stamps the failed job's

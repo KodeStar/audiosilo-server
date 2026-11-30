@@ -1403,3 +1403,20 @@ func TestCanarySpacingAfterACancel(t *testing.T) {
 	q.beat(t, new(false))
 	q.due(t, true)
 }
+
+// A scheduled poll's network failure leaves the lift be while the stored
+// heartbeat is too old to say the Bridge's internet is down now.
+func TestStaleHeartbeatKeepsTheLift(t *testing.T) {
+	q := newOutageQueue(t)
+	ctx := context.Background()
+	q.beat(t, new(false))
+	q.advance(FirstCanaryAfter)
+	q.beat(t, new(false))
+	q.endPoll(t, "Show", canaryParams, StateDone, `{"status":200}`)
+	q.advance(OnlineWindow)
+	q.endPoll(t, "Other", `{"scheduled":true}`, StateFailed, `{"code":"timeout"}`)
+	var lifted bool
+	if err := q.db.QueryRowContext(ctx, `SELECT COALESCE(json_extract(status,'$.outage_lifted') = 1, 0) FROM bridge_status`).Scan(&lifted); err != nil || !lifted {
+		t.Fatalf("lifted = %t, %v; want the lift kept", lifted, err)
+	}
+}

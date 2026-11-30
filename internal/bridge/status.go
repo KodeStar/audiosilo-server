@@ -573,8 +573,9 @@ func (s *Service) keep(gen uint64, h *Heartbeat) {
 	}
 }
 
-// Forget drops the cached heartbeat (after a pairing, an unpair, or a canary
-// that lifted an outage).
+// Forget drops the cached heartbeat (after a pairing, an unpair, a canary
+// that lifted an outage, or a scheduled poll's network failure that ended a
+// lift).
 func (s *Service) Forget() {
 	s.hbMu.Lock()
 	defer s.hbMu.Unlock()

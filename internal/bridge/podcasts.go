@@ -279,10 +279,15 @@ func (s *Service) CanaryDue(ctx context.Context) (bool, error) {
 	return due, err
 }
 
+// offlineRowSQL opens the WHERE of an update of the stored heartbeat while it
+// reports the Bridge's internet down; the caller's condition on the status
+// follows, then `END, 0)`.
+const offlineRowSQL = `WHERE id = 1 AND COALESCE(CASE WHEN json_valid(status) THEN json_extract(status,'$.internet_reachable') = 0
+		AND `
+
 // outageBegunBySQL holds while the stored heartbeat reports an outage that
 // had begun by ?1 (a canary's claim).
-const outageBegunBySQL = `WHERE id = 1 AND COALESCE(CASE WHEN json_valid(status) THEN json_extract(status,'$.internet_reachable') = 0
-		AND json_extract(status,'$.outage_since') <= ?1 END, 0)`
+const outageBegunBySQL = offlineRowSQL + `json_extract(status,'$.outage_since') <= ?1 END, 0)`
 
 // canaryEndedSQL records when a canary that didn't reach its feed ended (?2)
 // on the outage it was claimed in (?1), for canaryDueSQL's spacing. A canary
@@ -303,11 +308,12 @@ const liftOutageSQL = `UPDATE bridge_status
 // FirstCanaryAfter on and its notice OutageNoticeAfter on, as after a
 // `false` beat. A Bridge whose feed dials don't count as reachability (a
 // proxy) would otherwise keep a lift through a real later outage, and every
-// failure in it would be charged to its feed.
+// failure in it would be charged to its feed. Only on a heartbeat still
+// recent (after ?2, OnlineWindow ago): an older one's `false` is no outage
+// markOfflinePoll keeps the failure with, and the lift stays.
 const endLiftSQL = `UPDATE bridge_status
 	SET status = json_set(json_remove(status,'$.outage_lifted'),'$.outage_since',?1)
-	WHERE id = 1 AND COALESCE(CASE WHEN json_valid(status) THEN json_extract(status,'$.internet_reachable') = 0
-		AND json_extract(status,'$.outage_lifted') = 1 END, 0)`
+	` + offlineRowSQL + `json_extract(status,'$.outage_lifted') = 1 END, 0) AND heartbeat_at > ?2`
 
 // endPodcastPoll applies the server's rules to job, a podcast.poll ending in
 // state with result, in tx: a network failure during an outage is marked so
@@ -341,7 +347,8 @@ func (s *Service) endPodcastPoll(ctx context.Context, tx *sql.Tx, job Job, state
 			ended := false
 			if p.Scheduled {
 				var err error
-				if ended, err = execChanged(ctx, tx, endLiftSQL, at(s.now())); err != nil {
+				now := s.now()
+				if ended, err = execChanged(ctx, tx, endLiftSQL, at(now), at(now.Add(-OnlineWindow))); err != nil {
 					return false, err
 				}
 			}
