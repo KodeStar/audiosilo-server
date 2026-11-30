@@ -197,8 +197,9 @@ func uncountedCheck(code string, scheduled bool) bool {
 // the Bridge. The heartbeat commits the event, outbox and announcement together.
 func (c *Catalog) RecordPodcastOutage(ctx context.Context, tx *sql.Tx) (func(), error) {
 	var followed bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM podcast_follows f JOIN podcast_shows s
-		ON s.library_id=f.library_id AND s.show_path=f.show_path AND s.show_id=f.show_id)`).Scan(&followed); err != nil || !followed {
+	// The shows DuePodcastPolls would check.
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM podcast_shows s JOIN libraries l ON l.id=s.library_id
+		WHERE l.kind='podcasts' AND EXISTS(`+followMatchSQL+`))`).Scan(&followed); err != nil || !followed {
 		return nil, err
 	}
 	ev, err := c.recordPodcastNotice(ctx, tx, &PodcastNotice{Kind: PodcastBridgeOffline})
