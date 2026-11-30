@@ -1376,3 +1376,30 @@ func TestNetworkFailureEndsTheLift(t *testing.T) {
 	}
 	q.paused(t, false)
 }
+
+// A canary that ends without reaching endPodcastPoll (an admin's cancel here;
+// a lapsed lease, an unsent claim or a move alike) still holds the next one
+// back CanaryEvery: its row is this outage's.
+func TestCanarySpacingAfterACancel(t *testing.T) {
+	q := newOutageQueue(t)
+	ctx := context.Background()
+	q.beat(t, new(false))
+	q.advance(FirstCanaryAfter)
+	q.beat(t, new(false))
+	q.due(t, true)
+	show := "Show"
+	j, _, err := q.Enqueue(ctx, NewJob{Kind: KindPodcastPoll, LibraryID: &q.lib, Path: &show, Params: json.RawMessage(canaryParams), Priority: PriorityScheduled})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.Cancel(ctx, j.ID); err != nil {
+		t.Fatal(err)
+	}
+	q.due(t, false)
+	q.advance(CanaryEvery - time.Minute)
+	q.beat(t, new(false))
+	q.due(t, false)
+	q.advance(time.Minute)
+	q.beat(t, new(false))
+	q.due(t, true)
+}

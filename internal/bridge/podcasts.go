@@ -257,14 +257,17 @@ const CanaryEvery = 15 * time.Minute
 // canaryDueSQL holds while the stored heartbeat reports an outage no canary
 // lifted that began by ?1 (FirstCanaryAfter ago), whose last canary ended
 // (canary_at, canaryEndedSQL) by ?2 (CanaryEvery ago) if it had one, and no
-// canary poll is open. The spacing reads the outage's marker, not the job
-// rows: a canary of an earlier outage doesn't hold back this one's first,
-// and a later poll of the canary's show prunes its row (prunePolls).
+// canary poll is open. The spacing reads the outage's marker, as a later poll
+// of the canary's show prunes its row (prunePolls), and the rows of this
+// outage's canaries (queued since it began, never an earlier outage's) for
+// the endings that never reach endPodcastPoll: an admin's cancel, a lapsed
+// lease, an unsent or unfillable claim, a move (MoveJobs).
 var canaryDueSQL = `SELECT EXISTS(SELECT 1 FROM bridge_status WHERE id = 1 AND ` + outagePausesSQL + `
 	AND ` + ParamSQL("status", "$.outage_since") + ` <= ?1
 	AND COALESCE(` + ParamSQL("status", "$.canary_at") + ` <= ?2, 1)
 	AND NOT EXISTS(SELECT 1 FROM bridge_jobs WHERE kind = '` + KindPodcastPoll + `' AND ` + ParamSQL("params", "$.canary") + ` = 1
-		AND state IN ` + OpenStatesSQL + `))`
+		AND (state IN ` + OpenStatesSQL + ` OR COALESCE(finished_at, created_at) > ?2
+			AND created_at >= ` + ParamSQL("bridge_status.status", "$.outage_since") + `)))`
 
 // CanaryDue reports whether the scheduler may queue a canary poll now: the
 // Bridge has reported its internet down for FirstCanaryAfter, no canary is

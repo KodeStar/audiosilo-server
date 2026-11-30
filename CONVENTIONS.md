@@ -4950,7 +4950,8 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   (`bridge.CanaryDue`, `podcast.queueCanary`): once the outage is `bridge.FirstCanaryAfter` (5 min, before the notice, so
   a wrong verdict is lifted before the admin hears of it) old and `bridge.CanaryEvery` (15 min) after this outage's last canary
   ended (`canary_at` in the marker, `bridge.canaryEndedSQL`: never an earlier outage's, and never a job row a later
-  poll of the show prunes), with none open, the scheduler polls the followed, non-gone feed checked longest ago in a
+  poll of the show prunes; the rows of this outage's canaries cover the endings that never reach `bridge.endPodcastPoll`,
+  an admin's cancel, a lapsed lease, an unsent claim, a move), with none open, the scheduler polls the followed, non-gone feed checked longest ago in a
   library the Bridge can write to (`catalog.PodcastCanaries`, the libraries chosen in its query; by `last_checked_at`,
   which an outage's failed check stamps, never `next_poll_at`, which it leaves) with `PollParams.Canary`. A canary's
   failure that didn't come from its feed (network-class, an address refused before any connection, the Bridge's own)
