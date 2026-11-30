@@ -114,7 +114,9 @@ func scheduleEpisodes(ctx context.Context, d modules.Deps, h *bridge.Heartbeat) 
 		if !h.Writable(show.LibraryID) {
 			continue
 		}
-		if h.Offers(bridge.KindPodcastFetch) && fetches < 10 {
+		// No downloads while the Bridge reports its internet down: each would
+		// fail and back its episode off for up to a day.
+		if h.Offers(bridge.KindPodcastFetch) && !h.InternetOffline() && fetches < 10 {
 			d.Catalog.PodcastVisited(show.Ref)
 			candidates, err := d.Catalog.PodcastFetchCandidates(ctx, show)
 			if err != nil {
