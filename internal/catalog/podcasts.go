@@ -983,13 +983,20 @@ func (c *Catalog) DuePodcastPolls(ctx context.Context, limit int) ([]Ref, error)
 	return queryRows(ctx, c.db, func(r *sql.Rows, p *Ref) error { return r.Scan(&p.LibraryID, &p.Path) }, pollableShowsSQL+` AND (st.next_poll_at IS NULL OR st.next_poll_at<=?2) ORDER BY st.next_poll_at,s.library_id,s.show_path LIMIT ?3`, now.Add(-pollInHandWindow).Format(time.RFC3339), now.Format(time.RFC3339), limit)
 }
 
-// PodcastCanaries are the shows a canary poll may check (bridge.CanaryDue):
-// as DuePodcastPolls's but due or not, the feed checked longest ago (or
-// never) first. An outage's failed check stamps last_checked_at too, so the
-// next canary tries another feed, where next_poll_at (which such a check
-// leaves alone) would pick the same dead feed each time.
-func (c *Catalog) PodcastCanaries(ctx context.Context, limit int) ([]Ref, error) {
-	return queryRows(ctx, c.db, func(r *sql.Rows, p *Ref) error { return r.Scan(&p.LibraryID, &p.Path) }, pollableShowsSQL+` ORDER BY st.last_checked_at,s.library_id,s.show_path LIMIT ?2`, c.now().UTC().Add(-pollInHandWindow).Format(time.RFC3339), limit)
+// PodcastCanaries are the shows a canary poll may check (bridge.CanaryDue)
+// in libs, the libraries the Bridge can write to: as DuePodcastPolls's but
+// due or not, the feed checked longest ago (or never) first. An outage's
+// failed check stamps last_checked_at too, so the next canary tries another
+// feed, where next_poll_at (which such a check leaves alone) would pick the
+// same dead feed each time. The libraries are chosen here, not after: a show
+// in one the Bridge can't write to is never checked, so it would stay first
+// for good, and enough of them would leave no canary at all.
+func (c *Catalog) PodcastCanaries(ctx context.Context, libs []int64, limit int) ([]Ref, error) {
+	list, err := json.Marshal(libs)
+	if err != nil {
+		return nil, err
+	}
+	return queryRows(ctx, c.db, func(r *sql.Rows, p *Ref) error { return r.Scan(&p.LibraryID, &p.Path) }, pollableShowsSQL+` AND s.library_id IN (SELECT value FROM json_each(?2)) ORDER BY st.last_checked_at,s.library_id,s.show_path LIMIT ?3`, c.now().UTC().Add(-pollInHandWindow).Format(time.RFC3339), string(list), limit)
 }
 
 // pollableShowsSQL selects the followed shows whose feed hasn't ended and that

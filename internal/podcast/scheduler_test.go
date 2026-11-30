@@ -203,6 +203,22 @@ func TestSchedulerCanaryDuringAnInternetOutage(t *testing.T) {
 		}
 		showID = f.ShowID
 	}
+	// A show never checked, in a library the Bridge doesn't map: no canary
+	// can check it, and it would otherwise come first for good.
+	other, err := cat.CreateLibrary(ctx, catalog.Library{Name: "Elsewhere", Root: t.TempDir(), Kind: catalog.KindPodcasts})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := feed.ReadFile("testdata", "testdata/feed-v1.json", "Z Show", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cat.IndexPodcastShow(ctx, other.ID, "Z Show", "s", "", "", f, nil, false, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := cat.FollowPodcast(ctx, 1, other.ID, "Z Show", f.ShowID); err != nil {
+		t.Fatal(err)
+	}
 	// None is due; "C Show" was checked longest ago but has ended, so "B
 	// Show" is the oldest a canary may check.
 	if _, err := db.ExecContext(ctx, `INSERT INTO podcast_feed_state(library_id,show_path,show_id,last_checked_at,next_poll_at,error_code) VALUES

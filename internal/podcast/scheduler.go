@@ -94,16 +94,17 @@ func queueCanary(ctx context.Context, d modules.Deps, h *bridge.Heartbeat) error
 	if due, err := d.Bridge.CanaryDue(ctx); err != nil || !due {
 		return err
 	}
-	refs, err := d.Catalog.PodcastCanaries(ctx, 10)
-	if err != nil {
-		return err
-	}
-	for _, r := range refs {
-		if h.Writable(r.LibraryID) {
-			return queuePoll(ctx, d, r, bridge.PollParams{Scheduled: true, Canary: true})
+	var libs []int64
+	for _, l := range h.Libraries {
+		if h.Writable(l.LibraryID) {
+			libs = append(libs, l.LibraryID)
 		}
 	}
-	return nil
+	refs, err := d.Catalog.PodcastCanaries(ctx, libs, 1)
+	if err != nil || len(refs) == 0 {
+		return err
+	}
+	return queuePoll(ctx, d, refs[0], bridge.PollParams{Scheduled: true, Canary: true})
 }
 
 // queuePoll queues one show's scheduled poll with p (the outage's canary,
