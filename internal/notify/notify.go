@@ -845,14 +845,11 @@ func compose(ev catalog.ServerEvent, srv Server) message {
 		}
 		m.Text, m.Link, m.Tags = titleLines(ev, n), link("/library/libraries"), []string{"studio_microphone"}
 	case KindPodcastFeedFailing:
-		m.Link, m.Tags, m.Priority, m.Color = link("/library/libraries"), []string{"warning"}, 4, colorWarn
+		m.Tags, m.Priority, m.Color = []string{"warning"}, 4, colorWarn
 		if str("code") == catalog.PodcastBridgeOffline {
-			m.Link = link("/server?topic=bridge")
-			m.Title = "The Bridge cannot reach the internet"
-			m.Text = "Podcast feeds are not being checked."
+			m.Title, m.Text, m.Link = "The Bridge cannot reach the internet", "Podcast feeds are not being checked.", link("/server?topic=bridge")
 		} else {
-			m.Title = feedTitle("failing")
-			m.Text = feedFailingText(str("code"), num("failures"))
+			m.Title, m.Text, m.Link = feedTitle("failing"), feedFailingText(str("code"), num("failures")), link("/library/libraries")
 		}
 	case KindPodcastFeedRecovered:
 		m.Title = feedTitle("back")
