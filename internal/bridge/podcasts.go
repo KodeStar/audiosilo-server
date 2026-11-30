@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kodestar/audiosilo-server/internal/auth"
 	"github.com/kodestar/audiosilo-server/internal/podcast/feed"
 	"github.com/kodestar/audiosilo-server/internal/textclean"
 )
@@ -225,18 +226,36 @@ func pollParams(raw json.RawMessage) (json.RawMessage, error) {
 	return json.Marshal(p)
 }
 
-// markOfflinePoll keeps an outage with the network failure it explains. Params
-// belong to the server. The Bridge's original result stays available for diagnosis.
+// internetOfflineSQL reads the paired Bridge's heartbeat stamp and whether it
+// reports its internet down (Status.InternetOffline), without its mappings.
+const internetOfflineSQL = `SELECT heartbeat_at,
+	COALESCE(CASE WHEN json_valid(status) THEN json_extract(status,'$.internet_reachable') END = 0, 0)
+	FROM bridge_status WHERE id = 1 AND paired_at IS NOT NULL AND ` + auth.BridgeLiveSQL
+
+// markOfflinePoll keeps an outage with the network failure it explains, read
+// as the fold reads it (PodcastOutcomeOf). Params belong to the server. The
+// Bridge's original result stays available for diagnosis.
 func (s *Service) markOfflinePoll(ctx context.Context, tx *sql.Tx, job Job, result json.RawMessage) error {
 	if result != nil {
 		job.Result = result
 	}
-	if !NetworkFailure(failureCode(job, nil)) {
+	job.State = StateFailed
+	if o, _ := PodcastOutcomeOf(job); !NetworkFailure(o.Code) {
 		return nil
 	}
-	h, err := readHeartbeat(ctx, tx)
-	if err != nil || !h.Online(s.now()) || !h.InternetOffline() {
+	// Only the stamp and the one field: a heartbeat can carry thousands of mappings.
+	var stamp sql.NullString
+	var offline bool
+	err := tx.QueryRowContext(ctx, internetOfflineSQL).Scan(&stamp, &offline)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && !offline {
+		return nil
+	}
+	if err != nil {
 		return err
+	}
+	at, perr := time.Parse(time.RFC3339, stamp.String)
+	if perr != nil || !(&Heartbeat{At: at}).Online(s.now()) {
+		return nil
 	}
 	_, err = tx.ExecContext(ctx, `UPDATE bridge_jobs SET params=json_set(params,'$.failed_offline',json('true'))
 		WHERE id=? AND json_valid(params)`, job.ID)

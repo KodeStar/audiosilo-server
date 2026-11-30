@@ -422,6 +422,13 @@ func isControl(r rune) bool { return r < 0x20 || r == 0x7f }
 // authenticated (a 401).
 var ErrNotPaired = errors.New("no bridge is paired")
 
+// saveHeartbeatSQL stores a heartbeat (?1 its time, ?2 its status) on the
+// pairing of token (?4, BridgeTokenLiveSQL's one placeholder), with the
+// server's outage marker added while ?3 holds.
+const saveHeartbeatSQL = `UPDATE bridge_status SET heartbeat_at = ?1,
+	status = CASE WHEN ?3 THEN json_set(?2,'$.outage_announced',1) ELSE ?2 END
+	WHERE id = 1 AND paired_at IS NOT NULL AND ` + auth.BridgeTokenLiveSQL
+
 // SaveHeartbeat records st (already validated) as the Bridge's status now. token
 // is the request's bridge token, which must still be the paired Bridge's: a
 // heartbeat that was authenticated before a pairing or an unpair never lands on
@@ -439,25 +446,24 @@ func (s *Service) SaveHeartbeat(ctx context.Context, token int64, st Status) err
 		// The notice is remembered with the pairing, including across a restart
 		// or a beat without evidence. Only explicit recovery rearms it.
 		var announced bool
+		var err error
 		offline := st.InternetOffline()
 		if st.InternetReachable == nil || offline {
-			err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM bridge_status WHERE id=1
+			err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM bridge_status WHERE id=1
 				AND CASE WHEN json_valid(status) THEN json_extract(status,'$.outage_announced') END = 1)`).Scan(&announced)
 			if err != nil {
 				return err
 			}
 		}
 		if offline && !announced && s.RecordPodcastOutage != nil && st.Offers(KindPodcastPoll) && !s.moduleOff(ModulePodcasts) {
-			var err error
 			if deliver, err = s.RecordPodcastOutage(ctx, tx); err != nil {
 				return err
 			}
 			announced = deliver != nil
 		}
 		// The marker belongs only to the stored row. A pair or unpair clears it.
-		res, err := tx.ExecContext(ctx, `UPDATE bridge_status SET heartbeat_at = ?1,
-			status = CASE WHEN ?3 THEN json_set(?2,'$.outage_announced',1) ELSE ?2 END
-			WHERE id = 1 AND paired_at IS NOT NULL AND `+auth.BridgeTokenLiveSQL, at(now), string(body), announced, token)
+		var res sql.Result
+		res, err = tx.ExecContext(ctx, saveHeartbeatSQL, at(now), string(body), announced, token)
 		if err != nil {
 			return err
 		}
