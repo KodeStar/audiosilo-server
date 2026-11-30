@@ -327,8 +327,8 @@ const endLiftSQL = `UPDATE bridge_status
 // which a dead internet can give) lifts the outage; any other ending of one
 // is the outage's last canary (canaryEndedSQL). A scheduled poll's network
 // failure while a lifted Bridge still reports `false` ends the lift
-// (endLiftSQL), and so is marked too. It reports whether it changed the
-// outage (lifted one, or ended a lift).
+// (endLiftSQL); the polls failing after it are marked. It reports whether it
+// changed the outage (lifted one, or ended a lift).
 func (s *Service) endPodcastPoll(ctx context.Context, tx *sql.Tx, job Job, state string, result json.RawMessage) (bool, error) {
 	if state != StateDone && state != StateFailed && state != StateCancelled {
 		return false, nil
@@ -344,15 +344,17 @@ func (s *Service) endPodcastPoll(ctx context.Context, tx *sql.Tx, job Job, state
 		o, _ := PodcastOutcomeOf(job)
 		reached = FeedAnswered(o.Code)
 		if !reached && !canary && NetworkFailure(o.Code) {
-			ended := false
 			if p.Scheduled {
-				var err error
 				now := s.now()
-				if ended, err = execChanged(ctx, tx, endLiftSQL, at(now), at(now.Add(-OnlineWindow))); err != nil {
-					return false, err
+				// The failure that ends a lift is left to the fold, which
+				// judges it by the other feeds (catalog.bridgeReachedFeeds):
+				// marked offline, a dead feed would stay due, end every
+				// lift the next canary brings and never be charged.
+				if ended, err := execChanged(ctx, tx, endLiftSQL, at(now), at(now.Add(-OnlineWindow))); err != nil || ended {
+					return ended, err
 				}
 			}
-			return ended, s.markOfflinePoll(ctx, tx, job.ID)
+			return false, s.markOfflinePoll(ctx, tx, job.ID)
 		}
 	}
 	switch {

@@ -1345,10 +1345,16 @@ func TestNetworkFailureEndsTheLift(t *testing.T) {
 
 	q.advance(time.Minute)
 	ended := *q.now
-	if !failedOffline(t, q.endPoll(t, "Other", `{"scheduled":true}`, StateFailed, `{"code":"timeout"}`)) {
-		t.Fatal("the failure that ended the lift was charged to its feed")
+	// The failure that ends the lift is left to the fold's judgement (a dead
+	// feed, still due if marked, would end every later lift uncharged); the
+	// next one, in the outage it began, is marked.
+	if failedOffline(t, q.endPoll(t, "Other", `{"scheduled":true}`, StateFailed, `{"code":"timeout"}`)) {
+		t.Fatal("the failure that ended the lift was marked offline")
 	}
 	q.paused(t, true) // at once, without waiting for a beat
+	if !failedOffline(t, q.endPoll(t, "Third", `{"scheduled":true}`, StateFailed, `{"code":"timeout"}`)) {
+		t.Fatal("a failure after the lift ended was charged to its feed")
+	}
 	var since string
 	if err := q.db.QueryRowContext(ctx, `SELECT json_extract(status,'$.outage_since') FROM bridge_status WHERE json_extract(status,'$.outage_lifted') IS NULL`).Scan(&since); err != nil || since != at(ended) {
 		t.Fatalf("outage since %q, %v; want %s", since, err, at(ended))
