@@ -4953,7 +4953,9 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   poll of the show prunes; the rows of this outage's canaries cover the endings that never reach `bridge.endPodcastPoll`,
   an admin's cancel, a lapsed lease, an unsent claim, a move), with none open, the scheduler polls the followed, non-gone feed checked longest ago in a
   library the Bridge can write to (`catalog.PodcastCanaries`, the libraries chosen in its query; by `last_checked_at`,
-  which an outage's failed check stamps, never `next_poll_at`, which it leaves) with `PollParams.Canary`. A canary's
+  which an outage's failed check stamps, never `next_poll_at`, which it leaves; a feed whose last check the network
+  failed, `bridge.NetworkFailuresSQL`, after the others, as a dead feed backed off a day is checked longest ago) with
+  `PollParams.Canary`. A canary's
   failure that didn't come from its feed (network-class, an address refused before any connection, the Bridge's own)
   is marked `failed_offline` like a network failure (`bridge.endPodcastPoll`), so it never counts toward the failing
   notice. A canary that reaches its feed (a success, or a failure the feed answered,

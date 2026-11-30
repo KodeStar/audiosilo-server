@@ -551,6 +551,9 @@ func TestNetworkFailure(t *testing.T) {
 			t.Errorf("%q is counted as network-class", code)
 		}
 	}
+	if want := "('" + strings.Join(networkFailures, "', '") + "')"; NetworkFailuresSQL != want {
+		t.Errorf("NetworkFailuresSQL = %s; want %s", NetworkFailuresSQL, want)
+	}
 }
 
 // FeedAnswered is the Bridge having reached the feed's host: its answer, not a

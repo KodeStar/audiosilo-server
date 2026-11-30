@@ -323,6 +323,12 @@ func TestSchedulerCanaryDuringAnInternetOutage(t *testing.T) {
 		failures != 1 || feedFailures != 1 || network != 1 || due <= now.Format(time.RFC3339) {
 		t.Fatalf("the failure that ended the lift: %d %d %d due %s, %v; want charged one step and backed off", failures, feedFailures, network, due, err)
 	}
+	// A feed whose last check the network failed waits behind one that
+	// answered, though checked longest ago (a dead feed backed off a day):
+	// a canary on it would keep the outage and let its notice out.
+	if _, err := db.ExecContext(ctx, `UPDATE podcast_feed_state SET last_checked_at='2026-10-19T00:00:00Z' WHERE library_id=? AND show_path='B Show'`, lib.ID); err != nil {
+		t.Fatal(err)
+	}
 	jobs = tick(bridge.FirstCanaryAfter)
 	if len(jobs) != 4 {
 		t.Fatalf("the new outage's canary: %+v", jobs)

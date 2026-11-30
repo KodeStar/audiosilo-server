@@ -555,6 +555,9 @@ func FeedFailure(code string) bool {
 // fails with at once while the Bridge's own internet is down.
 var networkFailures = []string{"dns", "network", "timeout", "tls"}
 
+// NetworkFailuresSQL is networkFailures as an SQL list.
+const NetworkFailuresSQL = `('dns', 'network', 'timeout', 'tls')`
+
 // NetworkFailure reports whether a feed failure's code is network-class (one of
 // networkFailures), which the admin's failing-feed notification needs twice as
 // many of in a row (catalog.feedRun), so an outage at the Bridge doesn't
