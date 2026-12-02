@@ -539,20 +539,29 @@ func TestPairingBaseURLBehindTLSProxy(t *testing.T) {
 // TLS proxy (directBaseURL): the Bridge usually reaches the server directly,
 // and a proxy that passes on its upstream Host would otherwise send it to
 // https on a port that only answers http (TestPairingBaseURLBehindTLSProxy has
-// the links that do take the proxy's https).
+// the links that do take the proxy's https). public_url still wins.
 func TestBridgePairServerURLIgnoresTrustedProxyHTTPS(t *testing.T) {
 	t.Parallel()
-	e := newTestEnvWith(t, func(c *config.Config) {
-		c.TLS.Mode = config.TLSOff
-		c.TrustedProxies = []string{"127.0.0.0/8"}
-	})
-	adminTok, _ := opsTokens(t, e)
-	headers := map[string]string{"Host": "audiosilo:8080", "X-Forwarded-Proto": "https"}
-	resp, body := e.doHeaders(t, "POST", "/api/v1/admin/bridge/pair", adminTok, "", headers)
-	var code struct {
-		ServerURL string `json:"server_url"`
-	}
-	if resp.StatusCode != http.StatusCreated || json.Unmarshal([]byte(body), &code) != nil || code.ServerURL != "http://audiosilo:8080" {
-		t.Fatalf("bridge pair = %d %s, want server_url http://audiosilo:8080", resp.StatusCode, body)
+	for _, tc := range []struct{ name, publicURL, want string }{
+		{"trusted proxy", "", "http://audiosilo:8080"},
+		{"public URL wins", "https://books.example.com/", "https://books.example.com"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newTestEnvWith(t, func(c *config.Config) {
+				c.TLS.Mode = config.TLSOff
+				c.TrustedProxies = []string{"127.0.0.0/8"}
+				c.PublicURL = tc.publicURL
+			})
+			adminTok, _ := opsTokens(t, e)
+			headers := map[string]string{"Host": "audiosilo:8080", "X-Forwarded-Proto": "https"}
+			resp, body := e.doHeaders(t, "POST", "/api/v1/admin/bridge/pair", adminTok, "", headers)
+			var code struct {
+				ServerURL string `json:"server_url"`
+			}
+			if resp.StatusCode != http.StatusCreated || json.Unmarshal([]byte(body), &code) != nil || code.ServerURL != tc.want {
+				t.Fatalf("bridge pair = %d %s, want server_url %s", resp.StatusCode, body, tc.want)
+			}
+		})
 	}
 }
