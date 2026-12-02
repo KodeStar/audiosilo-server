@@ -24,7 +24,7 @@ import { DEFAULT_SERVER_NAME } from '@/lib/server-label';
 import { toast } from '@/lib/toast';
 import {
   addressMismatch,
-  proxiedOverHTTPS,
+  phonesNote,
   editable,
   mergePatches,
   normalizeAddress,
@@ -388,9 +388,7 @@ export function ReachStep({ env, settings, leave, back, last }: StepProps) {
             <SettingBadges settings={settings} id="network.tls_mode" />
           </div>
           <p className="text-[13px] text-muted-foreground">
-            {n.tls_mode === 'off' && proxiedOverHTTPS(env.request)
-              ? t('setup.reach.phones.offProxied')
-              : t(`setup.reach.phones.${n.tls_mode}`)}
+            {t(`setup.reach.phones.${phonesNote(n.tls_mode, env.request)}`)}
           </p>
           {n.tls_mode === 'selfsigned' ? (
             <SettingRow

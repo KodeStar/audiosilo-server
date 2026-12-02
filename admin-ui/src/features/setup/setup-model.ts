@@ -14,6 +14,7 @@ import {
   type SettingsSection,
   type SetupMarks,
   type SetupRequest,
+  type TLSMode,
   type SetupState,
   type SetupStepId,
 } from '@/api/types';
@@ -285,12 +286,15 @@ export function seenAs(req: SetupRequest): string {
 }
 
 /**
- * A trusted reverse proxy told the server this page came over HTTPS: the
- * request's scheme is then https (the server's clientScheme), as the invite
- * links and QR codes are when no public address is set.
+ * Which note the HTTPS card shows for phones: the TLS mode's, except that with
+ * HTTPS off an https request scheme can only be a trusted proxy's report (the
+ * server's clientScheme, which the invite links and QR codes follow): then
+ * one is already in front.
  */
-export function proxiedOverHTTPS(req: SetupRequest): boolean {
-  return req.proxied && req.peer_trusted && req.scheme === 'https';
+export function phonesNote(tlsMode: TLSMode, req: SetupRequest): TLSMode | 'offProxied' {
+  return tlsMode === 'off' && req.proxied && req.peer_trusted && req.scheme === 'https'
+    ? 'offProxied'
+    : tlsMode;
 }
 
 /** The server saw another address than the browser shows: something in between rewrote it. */
