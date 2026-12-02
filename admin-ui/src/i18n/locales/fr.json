@@ -4072,7 +4072,7 @@
   "setup.reach.trusted": "Proxies de confiance quand vous continuez : {{list}}",
   "setup.reach.https": "HTTPS : {{mode}}",
   "setup.reach.phones.off": "HTTP simple. Les téléphones se connectent à la maison ; ailleurs, placez devant un proxy inverse en HTTPS, ou passez à Let's Encrypt.",
-  "setup.reach.phones.offProxied": "HTTP simple ici, avec devant un proxy inverse de confiance en HTTPS (cette page est passée par lui). Les téléphones et les navigateurs se connectent par le proxy.",
+  "setup.reach.phones.offProxied": "HTTP simple ici, avec devant un proxy inverse de confiance en HTTPS (cette page est passée par lui). Les téléphones et les navigateurs qui utilisent cette adresse passent par le proxy.",
   "setup.reach.phones.selfsigned": "Les navigateurs avertissent la première fois, et les apps ne peuvent pas faire confiance à un certificat auto-signé : à la maison elles utilisent HTTP simple (ci-dessous) ; ailleurs il leur faut Let's Encrypt ou un proxy inverse.",
   "setup.reach.phones.autocert": "Un certificat de confiance : téléphones et navigateurs se connectent de partout sans avertissement.",
   "setup.reach.httpsSettings": "Modifier HTTPS dans les Réglages",

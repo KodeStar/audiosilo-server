@@ -3855,7 +3855,7 @@
   "setup.reach.trusted": "Vertrauenswürdige Proxys nach dem Weiter: {{list}}",
   "setup.reach.https": "HTTPS: {{mode}}",
   "setup.reach.phones.off": "Einfaches HTTP. Telefone verbinden sich zu Hause; unterwegs stell einen Reverse Proxy mit HTTPS davor oder wechsle zu Let's Encrypt.",
-  "setup.reach.phones.offProxied": "Hier einfaches HTTP, davor ein vertrauenswürdiger Reverse Proxy mit HTTPS (diese Seite kam über ihn). Telefone und Browser verbinden sich über den Proxy.",
+  "setup.reach.phones.offProxied": "Hier einfaches HTTP, davor ein vertrauenswürdiger Reverse Proxy mit HTTPS (diese Seite kam über ihn). Telefone und Browser, die diese Adresse nutzen, verbinden sich über den Proxy.",
   "setup.reach.phones.selfsigned": "Browser warnen beim ersten Mal, und die Apps können einem selbstsignierten Zertifikat nicht vertrauen: Zu Hause nutzen sie einfaches HTTP (unten), unterwegs brauchen sie Let's Encrypt oder einen Reverse Proxy.",
   "setup.reach.phones.autocert": "Ein vertrauenswürdiges Zertifikat: Telefone und Browser verbinden sich von überall ohne Warnung.",
   "setup.reach.httpsSettings": "HTTPS in den Einstellungen ändern",
