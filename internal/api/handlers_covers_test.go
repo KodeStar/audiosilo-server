@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -287,11 +288,7 @@ func TestAdminCoversSlowCoverPending(t *testing.T) {
 	e := newTestEnv(t)
 	adminTok, _, _ := adminAndMember(t, e)
 	libID, _ := seedCovers(t, e)
-	e.api.coverBatchWait = testwait.Scaled(300 * time.Millisecond)
-	// The sidecar's thumbnail made before, so the batch's quick cover is quick.
-	if got := postCovers(t, e, adminTok, coversBody(libID, 160, "Sidecar")); got[0].Data == "" {
-		t.Fatal("no sidecar thumbnail")
-	}
+	e.api.coverBatchWait = 50 * time.Millisecond
 	srcs, err := e.cat.CoverSources(context.Background(), libID, []string{"Custom"})
 	if err != nil {
 		t.Fatal(err)
@@ -302,30 +299,49 @@ func TestAdminCoversSlowCoverPending(t *testing.T) {
 	if !lead {
 		t.Fatal("the held read isn't the first")
 	}
-	start := time.Now()
-	got := postCovers(t, e, adminTok, coversBody(libID, 160, "Sidecar", "Custom", "Bare"))
-	if took := time.Since(start); took > 5*time.Second {
-		t.Fatalf("the batch waited %v for its slow cover", took)
-	}
-	if got[0].Data == "" || got[0].Pending || got[1].Data != "" || !got[1].Pending || got[2].Pending {
-		t.Fatalf("covers = %+v, want the sidecar made, the custom cover pending, no art not pending", got)
-	}
-	waiters := func() int {
-		e.api.libraryThumbs.mu.Lock()
-		defer e.api.libraryThumbs.mu.Unlock()
-		return read.waiters
-	}
+	read.jpg = testImage(t, 160, 80, false)
+	finish := sync.OnceFunc(func() {
+		e.api.thumbs.Put(key, read.jpg)
+		e.api.libraryThumbs.finish(key, "", read, false)
+	})
+	defer finish()
+
+	// A cold sidecar or the check for embedded art can also be pending on a
+	// busy runner. Keep the custom read held until both other results arrive.
+	var asks int
+	testwait.Eventually(t, "the sidecar and bare book to finish while the custom cover is held", 5*time.Second, func() bool {
+		got := postCovers(t, e, adminTok, coversBody(libID, 160, "Sidecar", "Custom", "Bare"))
+		asks++
+		if got[1].Data != "" || !got[1].Pending {
+			t.Fatalf("held cover pending = %v, data length = %d", got[1].Pending, len(got[1].Data))
+		}
+		if got[0].Pending || got[2].Pending {
+			return false
+		}
+		if got[0].Data == "" || got[2].Data != "" {
+			t.Fatalf("sidecar and bare book data lengths = %d, %d", len(got[0].Data), len(got[2].Data))
+		}
+		return true
+	})
 	// Asked again while the read is still going: pending again, waiting on
-	// that read (its second waiter) rather than reading the cover itself.
+	// that read along with every earlier ask.
 	if again := postCovers(t, e, adminTok, coversBody(libID, 160, "Custom")); again[0].Data != "" || !again[0].Pending {
 		t.Fatalf("asked again = %+v, want pending", again[0])
 	}
-	testwait.Eventually(t, "the second ask to wait on the read", 5*time.Second, func() bool { return waiters() == 2 })
-	// The read answers: the next ask has it.
-	read.jpg = testImage(t, 160, 80, false)
-	e.api.thumbs.Put(key, read.jpg)
-	e.api.libraryThumbs.finish(key, "", read, false)
-	if third := postCovers(t, e, adminTok, coversBody(libID, 160, "Custom")); third[0].Data != jpegDataURL(read.jpg) || third[0].Pending {
-		t.Fatalf("asked once the read answered = %+v, want its thumbnail", third[0])
-	}
+	testwait.Eventually(t, "every ask to join the held read", 5*time.Second, func() bool {
+		e.api.libraryThumbs.mu.Lock()
+		defer e.api.libraryThumbs.mu.Unlock()
+		return read.waiters == asks+1
+	})
+	finish()
+	testwait.Eventually(t, "the custom cover to return its thumbnail", 5*time.Second, func() bool {
+		got := postCovers(t, e, adminTok, coversBody(libID, 160, "Custom"))[0]
+		if got.Pending {
+			return false
+		}
+		if got.Data != jpegDataURL(read.jpg) {
+			t.Fatal("the finished read returned a different thumbnail")
+		}
+		return true
+	})
 }

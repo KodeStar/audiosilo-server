@@ -22,13 +22,13 @@ import (
 
 // A scan whose walk reaches a folder on a share that stopped answering
 // (SRV-15c: the walk's own listings and lstats were unbounded, and one run sat
-// at 4/10 for 3m19s) gives up on it at the probe's time and goes on: a folder
+// at 4/10 for 3m19s) gives up on it and goes on: a folder
 // that won't list, or one with an audio file whose lstat doesn't answer, is
 // skipped for this run (partial, so its book is kept as stored, never pruned
 // nor rewritten without a part) and recorded as an unreadable path; a
 // .audiosilo folder that won't list keeps its book's attachments as stored.
 // The rest of the library scans as ever. Not parallel:
-// metadata.HoldOpensForTests swaps the mount lookup.
+// metadata.HangMountForTests swaps the mount lookup.
 func TestAScanSkipsAFolderThatDoesNotAnswer(t *testing.T) {
 	for _, c := range []struct {
 		name, held, logged string
@@ -53,13 +53,14 @@ func TestAScanSkipsAFolderThatDoesNotAnswer(t *testing.T) {
 			writeFile(t, root, "Author/Fine/01.mp3", make([]byte, 1<<10))
 			lib, _ := cat.CreateLibrary(ctx, catalog.Library{Name: "L", Root: root})
 			s := NewScanner(cat, "", slog.Default())
-			s.probeTimeout = 200 * time.Millisecond
 			if res := scanWithin(t, s, *lib, 20*time.Second); res.Added != 2 {
 				t.Fatalf("added %d, want both books", res.Added)
 			}
 			writeFile(t, root, "Author/Fine/02.mp3", make([]byte, 1<<10)) // a change the scan picks up
 
-			release := metadata.HoldOpensForTests(filepath.Join(root, filepath.FromSlash(c.held)))
+			// Only this path's mount has exhausted its read slots. The healthy
+			// book keeps the scanner's normal time to notice its new part.
+			release := metadata.HangMountForTests(filepath.Join(root, filepath.FromSlash(c.held)))
 			t.Cleanup(release)
 			res := scanWithin(t, s, *lib, 20*time.Second)
 			if res.Partial != c.partial || res.Removed != 0 || res.Updated != 1 {
