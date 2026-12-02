@@ -674,6 +674,43 @@ describe('the reach step', () => {
     expect(screen.queryByRole('button', { name: 'Use as the home address' })).toBeNull();
   });
 
+  it.each([
+    [true, /trusted reverse proxy doing HTTPS in front/, /put a reverse proxy with HTTPS in front/],
+    [
+      false,
+      /put a reverse proxy with HTTPS in front/,
+      /trusted reverse proxy doing HTTPS in front/,
+    ],
+  ])(
+    'with HTTPS off, says a trusted HTTPS proxy is in front only when there is one (trusted %s)',
+    async (trusted, shown, hidden) => {
+      mockFetch(
+        flowRoutes(
+          {},
+          {
+            'GET /admin/settings': {
+              body: settingsWith({ network: { ...settingsWith().network, tls_mode: 'off' } }),
+            },
+          },
+          {
+            request: {
+              host: 'books.example.com',
+              // The server reports https only for a trusted proxy that says so.
+              scheme: trusted ? 'https' : 'http',
+              proxied: true,
+              peer: '172.18.0.2',
+              peer_trusted: trusted,
+            },
+          },
+        ),
+      );
+      browseAt('https://books.example.com/admin/setup');
+      renderApp('/setup?step=reach');
+      expect(await screen.findByText(shown)).toBeVisible();
+      expect(screen.queryByText(hidden)).toBeNull();
+    },
+  );
+
   it('offers an untrusted reverse proxy for trusted proxies', async () => {
     const calls = mockFetch(
       flowRoutes(

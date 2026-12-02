@@ -108,7 +108,12 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   `index.html` (shown before any redeem) and in the payload's `links` (`ios`,
   `android`, additive `apk`; `qr.go` `appStoreURL` etc.,
   `TestConnectPageStoreLinks` keeps the two the same). `buildPairing`
-  emits two carriers for the pairing token: `web_url`
+  uses `public_url` as its base when set. Otherwise a peer in `trusted_proxies`
+  that reports HTTPS (a single `X-Forwarded-Proto: https`, else one RFC 7239
+  `Forwarded` element with `proto=https`: `trustedProxyHTTPS`, shared with the
+  invite's `external_https`) gives an https base at the request's own Host and port (never
+  `X-Forwarded-Host`, so a proxy that rewrites Host must pass `Host $host`); the Bridge's
+  pairing `server_url` ignores it (`directBaseURL`). The payload carries the pairing token in `web_url`
   (`<base>/web/connect?token=` - encoded in the QR; the app's own scanner (Scan a QR
   code) reads it, a phone's camera opens the embedded web player: the store apps claim
   no domain, so a Universal/App Link only works for a build named in `app_links`) and `uri`
@@ -136,9 +141,9 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   request's own `Host` when that is a home-network host). The pure core is
   `config.Addresses(scheme, host)` + `config.isHomeNetworkHost` (private RFC 1918 / ULA
   `fc00::/7` / link-local IPs, `.local` / `.lan` / `.home.arpa` / `.internal` names, single-label names;
-  NOT loopback, `localhost` or CGNAT `100.64.0.0/10`); a home equal to the away is dropped;
-  `X-Forwarded-*` is not trusted (like `baseURL`), and a proxied request (any forwarding
-  header) derives no home (its Host is the proxy's upstream). `api.addresses(r)` wraps it. It rides on
+  NOT loopback, `localhost` or CGNAT `100.64.0.0/10`); a home equal to the away is dropped.
+  A proxied request (any forwarding header) derives no home (its Host is the proxy's upstream).
+  `api.addresses(r)` wraps it. It rides on
   every pairing payload (`addresses`, nil when both empty) and as `home=`/`away=` params
   APPENDED after the existing ones on `uri` and `web_url` (only when non-empty), on the exchange / login / demo session
   envelopes (`sessionEnvelope`), and at `GET /addresses` (any signed-in user, `{}` when
@@ -3780,7 +3785,8 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   mints a code (`generateAuthCode`, hashed in `bridge_status`, 15 min, replacing one still waiting; a
   paired Bridge keeps working until it is exchanged) -> `{code, expires_at, server_url}` (`server_url` is the
   home address when there is one: plain http on the LAN, since a Bridge can't verify a self-signed
-  certificate); the Bridge's
+  certificate; else `directBaseURL`, never a trusted proxy's https: the Bridge usually reaches the
+  server directly, not through the proxy); the Bridge's
   public `POST /bridge/pair {code}` (the redeem limiter) trades it in ONE transaction
   (`auth.ExchangeBridgeCode`: the code, its expiry, and that the admin who made it is still an enabled
   admin; every earlier bridge token revoked, the old status cleared) for a `tokens` row of kind `bridge`
@@ -5951,8 +5957,9 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   "done"|"skipped"}}`, ids `catalog.SetupSteps` (`account folder naming metadata reach abs backups bridge
   phone`, v2.7.0: the account first, the phone last); no row = a fresh server, not finished; migration `0053` marks a server with a library or a
   second non-demo, non-member account finished and dismissed. `GET /admin/setup` -> `{state, request:
-  {host, scheme, proxied, peer?, peer_trusted}, config_libraries, mount_hints, printed_password}`: `request` is the direct
-  connection's Host and scheme (the server never trusts X-Forwarded-Host/Proto), `proxied` any forwarding
+  {host, scheme, proxied, peer?, peer_trusted}, config_libraries, mount_hints, printed_password}`: `request` is the
+  request's Host and the scheme the client used (`clientScheme`: the connection's, or https when
+  a trusted proxy reports it, as the links then are), `proxied` any forwarding
   header (`proxied`), `peer` (only when proxied) the connecting address for `trusted_proxies`;
   `config_libraries` the names the config declares (config.yaml); `printed_password` true while the caller
   is the banner's admin and their password was never replaced (by them, another admin or `reset-admin`: `auth.PrintedPassword`); `mount_hints` (only while not finished or

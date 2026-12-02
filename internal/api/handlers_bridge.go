@@ -967,8 +967,9 @@ func (a *API) handleAdminBridgePair(w http.ResponseWriter, r *http.Request) {
 	a.audit(r, "bridge.code", "", nil)
 	// The address to give the Bridge: the home address when there is one (plain
 	// http on the LAN for a self-signed server, whose certificate the Bridge can't
-	// verify), else the address this request used.
-	serverURL := a.baseURL(r)
+	// verify), else the address this request used, never a trusted proxy's
+	// https (directBaseURL): the Bridge usually reaches the server directly.
+	serverURL := a.directBaseURL(r)
 	if home := a.addresses(r).Home; home != "" {
 		serverURL = home
 	}

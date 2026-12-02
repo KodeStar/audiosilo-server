@@ -35,10 +35,10 @@ type setupEnvelope struct {
 	PrintedPassword bool `json:"printed_password"`
 }
 
-// setupRequest is the request as the server saw it. The server never trusts
-// X-Forwarded-Host or -Proto, so host and scheme are the direct connection's;
-// proxied is any forwarding header (proxied), and peer, sent only then, is the
-// address of whatever connected (the proxy), for trusted_proxies.
+// setupRequest describes the request's Host and the scheme the client used
+// (clientScheme), never X-Forwarded-Host. Proxied records the presence of a
+// forwarding header. In that case Peer names the connecting address for
+// trusted_proxies.
 type setupRequest struct {
 	Host        string `json:"host"`
 	Scheme      string `json:"scheme"`
@@ -57,7 +57,7 @@ func (a *API) handleGetSetup(w http.ResponseWriter, r *http.Request) {
 	}
 	cfg := a.config()
 	peer := peerIP(r.RemoteAddr)
-	req := setupRequest{Host: r.Host, Scheme: requestScheme(r), Proxied: proxied(r), PeerTrusted: isTrusted(peer, cfg.proxies)}
+	req := setupRequest{Host: r.Host, Scheme: clientScheme(r, cfg.proxies), Proxied: proxied(r), PeerTrusted: isTrusted(peer, cfg.proxies)}
 	if req.Proxied {
 		req.Peer = peer
 	}

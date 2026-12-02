@@ -28,6 +28,7 @@ import {
   mergePatches,
   normalizeAddress,
   offerRegion,
+  phonesNote,
   proxyToTrust,
   reachOffers,
   seenAs,
@@ -387,7 +388,7 @@ export function ReachStep({ env, settings, leave, back, last }: StepProps) {
             <SettingBadges settings={settings} id="network.tls_mode" />
           </div>
           <p className="text-[13px] text-muted-foreground">
-            {t(`setup.reach.phones.${n.tls_mode}`)}
+            {t(`setup.reach.phones.${phonesNote(n.tls_mode, env.request)}`)}
           </p>
           {n.tls_mode === 'selfsigned' ? (
             <SettingRow
