@@ -377,6 +377,8 @@ describe('how people reach the server', () => {
     expect(phonesNote('off', trusted)).toBe('offProxied');
     expect(phonesNote('off', { ...trusted, scheme: 'http' })).toBe('off');
     expect(phonesNote('off', { ...trusted, peer_trusted: false })).toBe('off');
+    // HTTPS still served directly while a switch to off waits for a restart.
+    expect(phonesNote('off', req({ scheme: 'https' }))).toBe('off');
     expect(phonesNote('off', req())).toBe('off');
     expect(phonesNote('selfsigned', trusted)).toBe('selfsigned');
     expect(phonesNote('autocert', trusted)).toBe('autocert');

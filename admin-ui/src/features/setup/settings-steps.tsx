@@ -24,11 +24,11 @@ import { DEFAULT_SERVER_NAME } from '@/lib/server-label';
 import { toast } from '@/lib/toast';
 import {
   addressMismatch,
-  phonesNote,
   editable,
   mergePatches,
   normalizeAddress,
   offerRegion,
+  phonesNote,
   proxyToTrust,
   reachOffers,
   seenAs,
