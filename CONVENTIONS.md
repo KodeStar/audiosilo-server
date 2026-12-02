@@ -111,7 +111,9 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   uses `public_url` as its base when set. Otherwise a peer in `trusted_proxies`
   that reports HTTPS (a single `X-Forwarded-Proto: https`, else one RFC 7239
   `Forwarded` element with `proto=https`: `trustedProxyHTTPS`, shared with the
-  invite's `external_https`) gives an https base at the request's own Host and port. The payload carries the pairing token in `web_url`
+  invite's `external_https`) gives an https base at the request's own Host and port (never
+  `X-Forwarded-Host`, so a proxy that rewrites Host must pass `Host $host`); the Bridge's
+  pairing `server_url` ignores it (`directBaseURL`). The payload carries the pairing token in `web_url`
   (`<base>/web/connect?token=` - encoded in the QR; the app's own scanner (Scan a QR
   code) reads it, a phone's camera opens the embedded web player: the store apps claim
   no domain, so a Universal/App Link only works for a build named in `app_links`) and `uri`
@@ -3783,7 +3785,8 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   mints a code (`generateAuthCode`, hashed in `bridge_status`, 15 min, replacing one still waiting; a
   paired Bridge keeps working until it is exchanged) -> `{code, expires_at, server_url}` (`server_url` is the
   home address when there is one: plain http on the LAN, since a Bridge can't verify a self-signed
-  certificate); the Bridge's
+  certificate; else `directBaseURL`, never a trusted proxy's https: the Bridge usually reaches the
+  server directly, not through the proxy); the Bridge's
   public `POST /bridge/pair {code}` (the redeem limiter) trades it in ONE transaction
   (`auth.ExchangeBridgeCode`: the code, its expiry, and that the admin who made it is still an enabled
   admin; every earlier bridge token revoked, the old status cleared) for a `tokens` row of kind `bridge`

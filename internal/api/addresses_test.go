@@ -534,3 +534,31 @@ func TestPairingBaseURLBehindTLSProxy(t *testing.T) {
 		})
 	}
 }
+
+// The Bridge's pairing address keeps the request's own scheme behind a trusted
+// TLS proxy (directBaseURL): the Bridge usually reaches the server directly,
+// and a proxy that passes on its upstream Host would otherwise send it to
+// https on a port that only answers http. The invite made by the same request
+// still takes the proxy's https.
+func TestBridgePairServerURLIgnoresTrustedProxyHTTPS(t *testing.T) {
+	t.Parallel()
+	e := newTestEnvWith(t, func(c *config.Config) {
+		c.TLS.Mode = config.TLSOff
+		c.TrustedProxies = []string{"127.0.0.0/8"}
+	})
+	adminTok, _ := opsTokens(t, e)
+	headers := map[string]string{"Host": "audiosilo:8080", "X-Forwarded-Proto": "https"}
+	resp, body := e.doHeaders(t, "POST", "/api/v1/admin/bridge/pair", adminTok, "", headers)
+	var code struct {
+		ServerURL string `json:"server_url"`
+	}
+	if resp.StatusCode != http.StatusCreated || json.Unmarshal([]byte(body), &code) != nil || code.ServerURL != "http://audiosilo:8080" {
+		t.Fatalf("bridge pair = %d %s, want server_url http://audiosilo:8080", resp.StatusCode, body)
+	}
+	r := httptest.NewRequest(http.MethodPost, "http://audiosilo:8080/api/v1/admin/bridge/pair", nil)
+	r.RemoteAddr = "127.0.0.1:1234"
+	r.Header.Set("X-Forwarded-Proto", "https")
+	if got := e.api.baseURL(r); got != "https://audiosilo:8080" {
+		t.Fatalf("baseURL behind the trusted proxy = %q, want https", got)
+	}
+}

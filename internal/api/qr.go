@@ -187,9 +187,20 @@ func trustedProxyHTTPS(r *http.Request, proxies []*net.IPNet) bool {
 	return false
 }
 
-// baseURL uses PublicURL when configured. Otherwise a trusted proxy that
-// reports HTTPS (trustedProxyHTTPS) gives an https base at the request's Host,
-// so pairing and invite links skip the proxy's http to https redirect. A
+// baseURL is the base of the links a person opens (pairing, invites): PublicURL
+// when configured, else a trusted proxy that reports HTTPS (trustedProxyHTTPS)
+// gives an https base at the request's Host, so those links skip the proxy's
+// http to https redirect; else directBaseURL.
+func (a *API) baseURL(r *http.Request) string {
+	cfg := a.config()
+	if cfg.PublicURL == "" && trustedProxyHTTPS(r, cfg.proxies) {
+		return "https://" + r.Host
+	}
+	return a.directBaseURL(r)
+}
+
+// directBaseURL is baseURL without a trusted proxy's word on the scheme:
+// PublicURL when configured, else derived from the request's own connection. A
 // server that serves home HTTP is still an https server: a request that came
 // over plain HTTP gets the https base (the same port answers TLS; a Host
 // without a port came in on 80), and the http address rides only as the home
@@ -198,16 +209,15 @@ func trustedProxyHTTPS(r *http.Request, proxies []*net.IPNet) bool {
 // port-less Host is the proxy's own address, so it keeps https's default port
 // (where a proxy terminates TLS) rather than 80, which never answers TLS on a
 // proxy.
-func (a *API) baseURL(r *http.Request) string {
+func (a *API) directBaseURL(r *http.Request) string {
 	cfg := a.config()
 	if u := cfg.PublicURL; u != "" {
 		return strings.TrimRight(u, "/")
 	}
-	homeHTTP := r.TLS == nil && cfg.ServesHomeHTTP()
-	if trustedProxyHTTPS(r, cfg.proxies) || (homeHTTP && proxied(r)) {
-		return "https://" + r.Host
-	}
-	if homeHTTP {
+	if r.TLS == nil && cfg.ServesHomeHTTP() {
+		if proxied(r) {
+			return "https://" + r.Host
+		}
 		return "https://" + config.HostWithPort(r.Host, "80")
 	}
 	return requestScheme(r) + "://" + r.Host

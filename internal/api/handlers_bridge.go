@@ -967,8 +967,12 @@ func (a *API) handleAdminBridgePair(w http.ResponseWriter, r *http.Request) {
 	a.audit(r, "bridge.code", "", nil)
 	// The address to give the Bridge: the home address when there is one (plain
 	// http on the LAN for a self-signed server, whose certificate the Bridge can't
-	// verify), else the address this request used.
-	serverURL := a.baseURL(r)
+	// verify), else the address this request used. Never a trusted proxy's https
+	// (directBaseURL, not baseURL): the Bridge usually talks to the server
+	// directly, on the LAN or a Docker network, not through the proxy, and a
+	// proxy that passes on its upstream Host (audiosilo:8080) would name a port
+	// that never answers TLS.
+	serverURL := a.directBaseURL(r)
 	if home := a.addresses(r).Home; home != "" {
 		serverURL = home
 	}

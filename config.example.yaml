@@ -75,7 +75,8 @@ tls:
 
 # Reverse proxy CIDRs. The server trusts their X-Forwarded-For for client IPs
 # and their X-Forwarded-Proto (or Forwarded proto=) https for pairing and invite
-# links when public_url is unset.
+# links when public_url is unset. Those links use the request's Host, so a proxy
+# that rewrites Host should pass the original (nginx: proxy_set_header Host $host).
 trusted_proxies: []                                 # [AUDIOSILO_TRUSTED_PROXIES]
 # e.g. ["127.0.0.1/32", "10.0.0.0/8"]
 
