@@ -512,7 +512,7 @@ type Config struct {
 	PublicURL      string          `yaml:"public_url"` // externally reachable base URL, used in QR payloads
 	LANURL         string          `yaml:"lan_url"`    // the server's home-network address, the apps' home address ("" = derived per request; see Addresses)
 	TLS            TLSConfig       `yaml:"tls"`
-	TrustedProxies []string        `yaml:"trusted_proxies"`  // CIDRs whose X-Forwarded-For is trusted
+	TrustedProxies []string        `yaml:"trusted_proxies"`  // proxy CIDRs trusted for client IPs and external HTTPS
 	CORSOrigins    []string        `yaml:"cors_origins"`     // allowed web origins ("*" to disable check)
 	MaxUploadBytes int64           `yaml:"max_upload_bytes"` // reserved for Phase B uploads; not yet enforced (JSON bodies use a fixed 1 MiB cap)
 	WebDir         string          `yaml:"web_dir"`          // directory of the prebuilt web player served at /web; empty disables it

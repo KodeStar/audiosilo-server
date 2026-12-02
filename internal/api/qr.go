@@ -66,11 +66,10 @@ type Addresses struct {
 
 // addresses is the server's home and away addresses as seen from r: the
 // configured lan_url and public_url, else a home address derived from the
-// request's own Host when that is a home-network one (config.Addresses). Like
-// baseURL it does not trust X-Forwarded-*, and a proxied request (one carrying
-// any forwarding header) derives no home address: its Host and scheme are the
-// proxy's upstream (a container name, a bridge IP, plain http behind TLS), not
-// an address a device can use.
+// request's own Host when that is a home-network one (config.Addresses).
+// A proxied request (one carrying any forwarding header) derives no home
+// address because its Host and scheme can describe the proxy's upstream
+// connection (a container name, a bridge IP, plain HTTP behind TLS).
 func (a *API) addresses(r *http.Request) Addresses {
 	host := r.Host
 	if proxied(r) {
@@ -158,7 +157,6 @@ func (a *API) inviteURL(r *http.Request, code string) string {
 
 // externalHTTPS is an invite display hint. Only an HTTPS public URL or an
 // explicit protocol from a configured proxy can speak for the external TLS.
-// Forwarding headers never determine the invite URL.
 func (a *API) externalHTTPS(r *http.Request) bool {
 	cfg := a.config()
 	if cfg.PublicURL != "" {
@@ -169,7 +167,7 @@ func (a *API) externalHTTPS(r *http.Request) bool {
 		return false
 	}
 	if proto := r.Header.Values("X-Forwarded-Proto"); len(proto) > 0 {
-		return len(proto) == 1 && strings.EqualFold(strings.TrimSpace(proto[0]), "https")
+		return forwardedProtoHTTPS(proto)
 	}
 	// Accept an unambiguous RFC 7239 element, including quoted values.
 	if forwarded := r.Header.Values("Forwarded"); len(forwarded) == 1 {
@@ -179,9 +177,13 @@ func (a *API) externalHTTPS(r *http.Request) bool {
 	return false
 }
 
-// baseURL determines the externally reachable base URL: configured PublicURL
-// wins; otherwise it is derived from the request. A server that serves home HTTP
-// is still an https server: a request that came over plain HTTP gets the https
+func forwardedProtoHTTPS(values []string) bool {
+	return len(values) == 1 && strings.EqualFold(strings.TrimSpace(values[0]), "https")
+}
+
+// baseURL uses PublicURL when configured. Otherwise a trusted proxy can report
+// HTTPS in X-Forwarded-Proto for the request's Host. A server that serves home
+// HTTP is still an https server: a request that came over plain HTTP gets the https
 // base (the same port answers TLS; a Host without a port came in on 80), and
 // the http address rides only as the home one (config.Addresses), so a link
 // copied from a console opened over http doesn't take every browser that opens
@@ -192,6 +194,9 @@ func (a *API) baseURL(r *http.Request) string {
 	cfg := a.config()
 	if u := cfg.PublicURL; u != "" {
 		return strings.TrimRight(u, "/")
+	}
+	if forwardedProtoHTTPS(r.Header.Values("X-Forwarded-Proto")) && isTrusted(peerIP(r.RemoteAddr), cfg.proxies) {
+		return "https://" + r.Host
 	}
 	if r.TLS == nil && cfg.ServesHomeHTTP() {
 		if proxied(r) {

@@ -489,3 +489,34 @@ func TestHomeHTTPPairingOverPlainHTTP(t *testing.T) {
 		t.Fatalf("home HTTP off: base_url = %q (%d)", p.BaseURL, resp.StatusCode)
 	}
 }
+
+func TestPairingBaseURLBehindTLSProxy(t *testing.T) {
+	t.Parallel()
+	const host = "books.example.com:8443"
+	for _, tc := range []struct {
+		name, peer, proto, publicURL, want string
+	}{
+		{"trusted", "10.0.0.2:1234", " HTTPS ", "", "https://" + host},
+		{"untrusted", "192.0.2.2:1234", "https", "", "http://" + host},
+		{"ambiguous", "10.0.0.2:1234", "https, http", "", "http://" + host},
+		{"public URL wins", "10.0.0.2:1234", "https", "http://configured.example.com/", "http://configured.example.com"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := config.Default(t.TempDir())
+			cfg.TLS.Mode = config.TLSOff
+			cfg.TrustedProxies = []string{"10.0.0.0/24"}
+			cfg.PublicURL = tc.publicURL
+			r := httptest.NewRequest(http.MethodPost, "http://"+host+"/api/v1/auth/pair", nil)
+			r.RemoteAddr = tc.peer
+			r.Header.Set("X-Forwarded-Proto", tc.proto)
+			r.Header.Set("X-Forwarded-Host", "upstream.example.com")
+			p, err := apiWithConfig(cfg).buildPairing(r, "pair-token")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if p.BaseURL != tc.want || !strings.HasPrefix(p.WebURL, tc.want+"/web/connect?") || linkQuery(t, p.URI).Get("server") != tc.want {
+				t.Fatalf("base_url %q, web_url %q, uri %q, want base %q", p.BaseURL, p.WebURL, p.URI, tc.want)
+			}
+		})
+	}
+}

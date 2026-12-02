@@ -35,10 +35,9 @@ type setupEnvelope struct {
 	PrintedPassword bool `json:"printed_password"`
 }
 
-// setupRequest is the request as the server saw it. The server never trusts
-// X-Forwarded-Host or -Proto, so host and scheme are the direct connection's;
-// proxied is any forwarding header (proxied), and peer, sent only then, is the
-// address of whatever connected (the proxy), for trusted_proxies.
+// setupRequest describes the direct connection's host and scheme.
+// Proxied records the presence of a forwarding header. In that case Peer
+// names the connecting address for trusted_proxies.
 type setupRequest struct {
 	Host        string `json:"host"`
 	Scheme      string `json:"scheme"`

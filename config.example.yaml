@@ -73,8 +73,8 @@ tls:
   cert_file: ""      # selfsigned: optional explicit cert path
   key_file: ""       # selfsigned: optional explicit key path
 
-# CIDRs whose X-Forwarded-For header is trusted. Set this when running behind a
-# reverse proxy so client IPs (used for rate limiting) are accurate.
+# Reverse proxy CIDRs. The server trusts their X-Forwarded-For for client IPs
+# and their X-Forwarded-Proto: https for pairing links when public_url is unset.
 trusted_proxies: []                                 # [AUDIOSILO_TRUSTED_PROXIES]
 # e.g. ["127.0.0.1/32", "10.0.0.0/8"]
 
