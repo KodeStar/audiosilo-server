@@ -18,6 +18,7 @@ import (
 	"github.com/kodestar/audiosilo-server/internal/catalog"
 	"github.com/kodestar/audiosilo-server/internal/metadata"
 	"github.com/kodestar/audiosilo-server/internal/store/storetest"
+	"github.com/kodestar/audiosilo-server/internal/testwait"
 )
 
 // A scan whose walk reaches a folder on a share that stopped answering
@@ -27,8 +28,10 @@ import (
 // skipped for this run (partial, so its book is kept as stored, never pruned
 // nor rewritten without a part) and recorded as an unreadable path; a
 // .audiosilo folder that won't list keeps its book's attachments as stored.
-// The rest of the library scans as ever. Not parallel:
-// metadata.HangMountForTests swaps the mount lookup.
+// The rest of the library scans as ever. Both ways a share stops answering:
+// its mount's read slots used up (its calls refused at once), and its calls
+// held (each given up on at its time). Not parallel:
+// metadata.HangMountForTests and HoldOpensForTests swap the mount lookup.
 func TestAScanSkipsAFolderThatDoesNotAnswer(t *testing.T) {
 	for _, c := range []struct {
 		name, held, logged string
@@ -58,27 +61,45 @@ func TestAScanSkipsAFolderThatDoesNotAnswer(t *testing.T) {
 			}
 			writeFile(t, root, "Author/Fine/02.mp3", make([]byte, 1<<10)) // a change the scan picks up
 
+			// What a scan that can't look at c.held does, however it can't.
+			skipped := func(how string, res *ScanResult) {
+				t.Helper()
+				if res.Partial != c.partial || res.Removed != 0 {
+					t.Errorf("scan with %s %s: partial %v, removed %d; want partial %v, none removed",
+						c.held, how, res.Partial, res.Removed, c.partial)
+				}
+				if !slices.ContainsFunc(res.Log, func(e catalog.RunEvent) bool { return e.Kind == "unreadable" && e.Path == c.logged }) {
+					t.Errorf("scan with %s %s logged %+v, want %q unreadable", c.held, how, res.Log, c.logged)
+				}
+				if b, err := cat.GetBookByPath(ctx, lib.ID, "Author/Stuck"); err != nil || len(b.Files) != 1 {
+					t.Errorf("the book on the %s share = %v (%v), want it kept as stored", how, b, err)
+				}
+			}
+
 			// Only this path's mount has exhausted its read slots. The healthy
 			// book keeps the scanner's normal time to notice its new part.
 			release := metadata.HangMountForTests(filepath.Join(root, filepath.FromSlash(c.held)))
 			t.Cleanup(release)
 			res := scanWithin(t, s, *lib, 20*time.Second)
-			if res.Partial != c.partial || res.Removed != 0 || res.Updated != 1 {
-				t.Errorf("scan with %s held: partial %v, removed %d, updated %d; want partial %v, none removed, the other book updated",
-					c.held, res.Partial, res.Removed, res.Updated, c.partial)
-			}
-			logged := slices.ContainsFunc(res.Log, func(e catalog.RunEvent) bool { return e.Kind == "unreadable" && e.Path == c.logged })
-			if !logged {
-				t.Errorf("scan with %s held logged %+v, want %q unreadable", c.held, res.Log, c.logged)
-			}
-			if b, err := cat.GetBookByPath(ctx, lib.ID, "Author/Stuck"); err != nil || len(b.Files) != 1 {
-				t.Errorf("the book on the held share = %v (%v), want it kept as stored", b, err)
+			skipped("refused", res)
+			if res.Updated != 1 {
+				t.Errorf("scan with %s refused: updated %d, want the other book updated", c.held, res.Updated)
 			}
 
 			release()
 			if res := scanWithin(t, s, *lib, 20*time.Second); res.Partial || res.Removed != 0 {
 				t.Errorf("the scan once the share answers: partial %v, removed %d; want a whole walk", res.Partial, res.Removed)
 			}
+
+			// Held rather than refused: the calls there are made and never
+			// answer, so each must be given up on at its time (one made with no
+			// bound would hold the scan for good). Nothing changed since the
+			// last scan, so the short time bounds no read the healthy book needs.
+			s.probeTimeout = testwait.Scaled(200 * time.Millisecond)
+			hold := metadata.HoldOpensForTests(filepath.Join(root, filepath.FromSlash(c.held)))
+			t.Cleanup(hold)
+			skipped("held", scanWithin(t, s, *lib, 20*time.Second))
+			hold()
 		})
 	}
 }
