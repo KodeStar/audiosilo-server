@@ -490,6 +490,11 @@ func TestHomeHTTPPairingOverPlainHTTP(t *testing.T) {
 	}
 }
 
+// Behind a TLS proxy with no public_url, a trusted_proxies peer that says the
+// client used HTTPS gives the pairing and invite links an https base at the
+// request's Host (never X-Forwarded-Host), and the invite's external_https
+// hint says the same; an untrusted peer's headers, or a proxy that says
+// anything less than one clear https, change nothing, and public_url wins.
 func TestPairingBaseURLBehindTLSProxy(t *testing.T) {
 	t.Parallel()
 	const host = "books.example.com:8443"
@@ -502,6 +507,7 @@ func TestPairingBaseURLBehindTLSProxy(t *testing.T) {
 		{"untrusted forwarded", "192.0.2.2:1234", "Forwarded", "proto=https", "", "http://" + host},
 		{"trusted http", "10.0.0.2:1234", "X-Forwarded-Proto", "http", "", "http://" + host},
 		{"ambiguous", "10.0.0.2:1234", "X-Forwarded-Proto", "https, http", "", "http://" + host},
+		{"ambiguous forwarded", "10.0.0.2:1234", "Forwarded", "for=192.0.2.1;proto=https, for=10.0.0.9;proto=http", "", "http://" + host},
 		{"public URL wins", "10.0.0.2:1234", "X-Forwarded-Proto", "https", "http://configured.example.com/", "http://configured.example.com"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -513,12 +519,17 @@ func TestPairingBaseURLBehindTLSProxy(t *testing.T) {
 			r.RemoteAddr = tc.peer
 			r.Header.Set(tc.header, tc.proto)
 			r.Header.Set("X-Forwarded-Host", "upstream.example.com")
-			p, err := apiWithConfig(cfg).buildPairing(r, "pair-token")
+			a := apiWithConfig(cfg)
+			p, err := a.buildPairing(r, "pair-token")
 			if err != nil {
 				t.Fatal(err)
 			}
 			if p.BaseURL != tc.want || !strings.HasPrefix(p.WebURL, tc.want+"/web/connect?") || linkQuery(t, p.URI).Get("server") != tc.want {
 				t.Fatalf("base_url %q, web_url %q, uri %q, want base %q", p.BaseURL, p.WebURL, p.URI, tc.want)
+			}
+			if invite, external := a.inviteURL(r, "code"), a.externalHTTPS(r); invite != tc.want+"/connect#code=code" ||
+				external != strings.HasPrefix(tc.want, "https://") {
+				t.Fatalf("invite_url %q, external_https %t, want base %q", invite, external, tc.want)
 			}
 		})
 	}
