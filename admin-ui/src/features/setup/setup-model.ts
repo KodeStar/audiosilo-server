@@ -284,6 +284,15 @@ export function seenAs(req: SetupRequest): string {
   return `${req.scheme}://${req.host}`;
 }
 
+/**
+ * A trusted reverse proxy told the server this page came over HTTPS: the
+ * request's scheme is then https (the server's clientScheme), as the invite
+ * links and QR codes are when no public address is set.
+ */
+export function proxiedOverHTTPS(req: SetupRequest): boolean {
+  return req.proxied && req.peer_trusted && req.scheme === 'https';
+}
+
 /** The server saw another address than the browser shows: something in between rewrote it. */
 export function addressMismatch(req: SetupRequest, origin: string): boolean {
   return seenAs(req).toLowerCase() !== origin.toLowerCase();

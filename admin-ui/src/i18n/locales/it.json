@@ -4072,6 +4072,7 @@
   "setup.reach.trusted": "Proxy attendibili quando continui: {{list}}",
   "setup.reach.https": "HTTPS: {{mode}}",
   "setup.reach.phones.off": "HTTP semplice. I telefoni si connettono a casa; fuori casa metti davanti un reverse proxy con HTTPS o passa a Let's Encrypt.",
+  "setup.reach.phones.offProxied": "HTTP semplice qui, con davanti un reverse proxy attendibile con HTTPS (questa pagina è passata da lì). Telefoni e browser si connettono tramite il proxy.",
   "setup.reach.phones.selfsigned": "I browser avvisano la prima volta e le app non possono fidarsi di un certificato autofirmato: a casa usano HTTP semplice (sotto); fuori casa serve Let's Encrypt o un reverse proxy.",
   "setup.reach.phones.autocert": "Un certificato attendibile: telefoni e browser si connettono ovunque senza avvisi.",
   "setup.reach.httpsSettings": "Cambia HTTPS nelle Impostazioni",

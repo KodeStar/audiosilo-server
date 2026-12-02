@@ -17,6 +17,7 @@ import {
 import {
   accountPlan,
   addressMismatch,
+  proxiedOverHTTPS,
   booksScanning,
   compareField,
   disagreements,
@@ -369,6 +370,14 @@ describe('how people reach the server', () => {
   it('notices when the server saw another address than the browser shows', () => {
     expect(addressMismatch(req(), 'http://nas:8080')).toBe(false);
     expect(addressMismatch(req(), 'https://books.example.com')).toBe(true);
+  });
+
+  it('knows a page that came over HTTPS through a trusted proxy', () => {
+    const trusted = req({ scheme: 'https', proxied: true, peer: '10.0.0.2', peer_trusted: true });
+    expect(proxiedOverHTTPS(trusted)).toBe(true);
+    expect(proxiedOverHTTPS({ ...trusted, scheme: 'http' })).toBe(false);
+    expect(proxiedOverHTTPS({ ...trusted, peer_trusted: false })).toBe(false);
+    expect(proxiedOverHTTPS(req({ scheme: 'https' }))).toBe(false); // direct TLS, no proxy
   });
 
   // The cases of the server's TestHomeNetworkHost (internal/config), so the
