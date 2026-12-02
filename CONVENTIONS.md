@@ -5957,8 +5957,9 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   "done"|"skipped"}}`, ids `catalog.SetupSteps` (`account folder naming metadata reach abs backups bridge
   phone`, v2.7.0: the account first, the phone last); no row = a fresh server, not finished; migration `0053` marks a server with a library or a
   second non-demo, non-member account finished and dismissed. `GET /admin/setup` -> `{state, request:
-  {host, scheme, proxied, peer?, peer_trusted}, config_libraries, mount_hints, printed_password}`: `request` is the direct
-  connection's Host and scheme as seen by the setup handler, `proxied` any forwarding
+  {host, scheme, proxied, peer?, peer_trusted}, config_libraries, mount_hints, printed_password}`: `request` is the
+  request's Host and the direct connection's scheme, https when a trusted proxy reports it
+  (`trustedProxyHTTPS`, the links' scheme then), `proxied` any forwarding
   header (`proxied`), `peer` (only when proxied) the connecting address for `trusted_proxies`;
   `config_libraries` the names the config declares (config.yaml); `printed_password` true while the caller
   is the banner's admin and their password was never replaced (by them, another admin or `reset-admin`: `auth.PrintedPassword`); `mount_hints` (only while not finished or
