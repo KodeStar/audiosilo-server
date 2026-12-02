@@ -2143,7 +2143,7 @@
   "settings.network.bind": "Listen address",
   "settings.network.bindBody": "The address and port the server listens on, like 0.0.0.0:8080. Change it only if something else uses the port.",
   "settings.network.trusted_proxies": "Trusted proxies",
-  "settings.network.trusted_proxiesBody": "Reverse proxies whose X-Forwarded-For header is believed, one address or range per line. Needed for correct addresses on devices and sessions. Their X-Forwarded-Proto (or Forwarded proto) https also makes invite links and QR codes use https.",
+  "settings.network.trusted_proxiesBody": "Reverse proxies whose X-Forwarded-For header is believed, one address or range per line. Needed for correct addresses on devices and sessions. Their X-Forwarded-Proto (or Forwarded proto) https also makes invite links and QR codes use https when no public address is set.",
   "settings.network.cors_origins": "Allowed web origins",
   "settings.network.cors_originsBody": "Other websites allowed to call this server's API, show its covers and play its audio, one per line. Usually empty.",
   "settings.players.card": "Web player",

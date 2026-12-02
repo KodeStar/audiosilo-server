@@ -2303,7 +2303,7 @@
   "settings.network.bind": "Indirizzo di ascolto",
   "settings.network.bindBody": "L'indirizzo e la porta su cui il server è in ascolto, come 0.0.0.0:8080. Cambiali solo se qualcos'altro usa la porta.",
   "settings.network.trusted_proxies": "Proxy attendibili",
-  "settings.network.trusted_proxiesBody": "Reverse proxy il cui header X-Forwarded-For è considerato attendibile, un indirizzo o intervallo per riga. Necessario per avere indirizzi corretti su dispositivi e sessioni. Il loro X-Forwarded-Proto (o Forwarded proto) https fa anche usare https ai link di invito e ai codici QR.",
+  "settings.network.trusted_proxiesBody": "Reverse proxy il cui header X-Forwarded-For è considerato attendibile, un indirizzo o intervallo per riga. Necessario per avere indirizzi corretti su dispositivi e sessioni. Il loro X-Forwarded-Proto (o Forwarded proto) https fa anche usare https ai link di invito e ai codici QR quando non è impostato un indirizzo pubblico.",
   "settings.network.cors_origins": "Origini web consentite",
   "settings.network.cors_originsBody": "Altri siti web autorizzati a chiamare l'API di questo server, mostrarne le copertine e riprodurne l'audio, uno per riga. Di solito vuoto.",
   "settings.players.card": "Lettore web",
