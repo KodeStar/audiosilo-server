@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/base64"
 	"mime"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -155,21 +156,30 @@ func (a *API) inviteURL(r *http.Request, code string) string {
 	return a.baseURL(r) + "/connect#code=" + code
 }
 
-// externalHTTPS is an invite display hint. Only an HTTPS public URL or an
-// explicit protocol from a configured proxy can speak for the external TLS.
+// externalHTTPS is an invite display hint: the link reaches the server through
+// external TLS (an HTTPS public URL, or HTTPS a trusted proxy reports), so the
+// console skips its self-signed certificate notice. It is not "baseURL is
+// https": a home-HTTP server's https base is its own self-signed certificate.
 func (a *API) externalHTTPS(r *http.Request) bool {
 	cfg := a.config()
 	if cfg.PublicURL != "" {
 		u, err := url.Parse(cfg.PublicURL)
 		return err == nil && u.Scheme == "https"
 	}
-	if !isTrusted(peerIP(r.RemoteAddr), cfg.proxies) {
+	return trustedProxyHTTPS(r, cfg.proxies)
+}
+
+// trustedProxyHTTPS reports whether r came from a trusted_proxies peer that
+// says, unambiguously, that the client used HTTPS: X-Forwarded-Proto when the
+// proxy sends it, else a single RFC 7239 Forwarded element (quoted values
+// included). An untrusted peer's headers count for nothing.
+func trustedProxyHTTPS(r *http.Request, proxies []*net.IPNet) bool {
+	if !isTrusted(peerIP(r.RemoteAddr), proxies) {
 		return false
 	}
 	if proto := r.Header.Values("X-Forwarded-Proto"); len(proto) > 0 {
-		return forwardedProtoHTTPS(proto)
+		return len(proto) == 1 && strings.EqualFold(strings.TrimSpace(proto[0]), "https")
 	}
-	// Accept an unambiguous RFC 7239 element, including quoted values.
 	if forwarded := r.Header.Values("Forwarded"); len(forwarded) == 1 {
 		_, params, err := mime.ParseMediaType("forwarded;" + forwarded[0])
 		return err == nil && strings.EqualFold(params["proto"], "https")
@@ -177,31 +187,27 @@ func (a *API) externalHTTPS(r *http.Request) bool {
 	return false
 }
 
-func forwardedProtoHTTPS(values []string) bool {
-	return len(values) == 1 && strings.EqualFold(strings.TrimSpace(values[0]), "https")
-}
-
-// baseURL uses PublicURL when configured. Otherwise a trusted proxy can report
-// HTTPS in X-Forwarded-Proto for the request's Host. A server that serves home
-// HTTP is still an https server: a request that came over plain HTTP gets the https
-// base (the same port answers TLS; a Host without a port came in on 80), and
-// the http address rides only as the home one (config.Addresses), so a link
-// copied from a console opened over http doesn't take every browser that opens
-// it to plain HTTP. A proxied request's port-less Host is the proxy's own
-// address, so it keeps https's default port (where a proxy terminates TLS)
-// rather than 80, which never answers TLS on a proxy.
+// baseURL uses PublicURL when configured. Otherwise a trusted proxy that
+// reports HTTPS (trustedProxyHTTPS) gives an https base at the request's Host,
+// so pairing and invite links skip the proxy's http to https redirect. A
+// server that serves home HTTP is still an https server: a request that came
+// over plain HTTP gets the https base (the same port answers TLS; a Host
+// without a port came in on 80), and the http address rides only as the home
+// one (config.Addresses), so a link copied from a console opened over http
+// doesn't take every browser that opens it to plain HTTP. A proxied request's
+// port-less Host is the proxy's own address, so it keeps https's default port
+// (where a proxy terminates TLS) rather than 80, which never answers TLS on a
+// proxy.
 func (a *API) baseURL(r *http.Request) string {
 	cfg := a.config()
 	if u := cfg.PublicURL; u != "" {
 		return strings.TrimRight(u, "/")
 	}
-	if forwardedProtoHTTPS(r.Header.Values("X-Forwarded-Proto")) && isTrusted(peerIP(r.RemoteAddr), cfg.proxies) {
+	homeHTTP := r.TLS == nil && cfg.ServesHomeHTTP()
+	if trustedProxyHTTPS(r, cfg.proxies) || (homeHTTP && proxied(r)) {
 		return "https://" + r.Host
 	}
-	if r.TLS == nil && cfg.ServesHomeHTTP() {
-		if proxied(r) {
-			return "https://" + r.Host
-		}
+	if homeHTTP {
 		return "https://" + config.HostWithPort(r.Host, "80")
 	}
 	return requestScheme(r) + "://" + r.Host

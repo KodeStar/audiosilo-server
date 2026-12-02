@@ -494,12 +494,15 @@ func TestPairingBaseURLBehindTLSProxy(t *testing.T) {
 	t.Parallel()
 	const host = "books.example.com:8443"
 	for _, tc := range []struct {
-		name, peer, proto, publicURL, want string
+		name, peer, header, proto, publicURL, want string
 	}{
-		{"trusted", "10.0.0.2:1234", " HTTPS ", "", "https://" + host},
-		{"untrusted", "192.0.2.2:1234", "https", "", "http://" + host},
-		{"ambiguous", "10.0.0.2:1234", "https, http", "", "http://" + host},
-		{"public URL wins", "10.0.0.2:1234", "https", "http://configured.example.com/", "http://configured.example.com"},
+		{"trusted", "10.0.0.2:1234", "X-Forwarded-Proto", " HTTPS ", "", "https://" + host},
+		{"trusted forwarded", "10.0.0.2:1234", "Forwarded", `for=192.0.2.1;proto="https"`, "", "https://" + host},
+		{"untrusted", "192.0.2.2:1234", "X-Forwarded-Proto", "https", "", "http://" + host},
+		{"untrusted forwarded", "192.0.2.2:1234", "Forwarded", "proto=https", "", "http://" + host},
+		{"trusted http", "10.0.0.2:1234", "X-Forwarded-Proto", "http", "", "http://" + host},
+		{"ambiguous", "10.0.0.2:1234", "X-Forwarded-Proto", "https, http", "", "http://" + host},
+		{"public URL wins", "10.0.0.2:1234", "X-Forwarded-Proto", "https", "http://configured.example.com/", "http://configured.example.com"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := config.Default(t.TempDir())
@@ -508,7 +511,7 @@ func TestPairingBaseURLBehindTLSProxy(t *testing.T) {
 			cfg.PublicURL = tc.publicURL
 			r := httptest.NewRequest(http.MethodPost, "http://"+host+"/api/v1/auth/pair", nil)
 			r.RemoteAddr = tc.peer
-			r.Header.Set("X-Forwarded-Proto", tc.proto)
+			r.Header.Set(tc.header, tc.proto)
 			r.Header.Set("X-Forwarded-Host", "upstream.example.com")
 			p, err := apiWithConfig(cfg).buildPairing(r, "pair-token")
 			if err != nil {

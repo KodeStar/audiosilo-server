@@ -74,7 +74,8 @@ tls:
   key_file: ""       # selfsigned: optional explicit key path
 
 # Reverse proxy CIDRs. The server trusts their X-Forwarded-For for client IPs
-# and their X-Forwarded-Proto: https for pairing links when public_url is unset.
+# and their X-Forwarded-Proto (or Forwarded proto=) https for pairing and invite
+# links when public_url is unset.
 trusted_proxies: []                                 # [AUDIOSILO_TRUSTED_PROXIES]
 # e.g. ["127.0.0.1/32", "10.0.0.0/8"]
 

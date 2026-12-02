@@ -109,8 +109,9 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   `android`, additive `apk`; `qr.go` `appStoreURL` etc.,
   `TestConnectPageStoreLinks` keeps the two the same). `buildPairing`
   uses `public_url` as its base when set. Otherwise a peer in `trusted_proxies`
-  can supply a single `X-Forwarded-Proto: https` value to use HTTPS with the
-  request's own Host and port. The payload carries the pairing token in `web_url`
+  that reports HTTPS (a single `X-Forwarded-Proto: https`, else one RFC 7239
+  `Forwarded` element with `proto=https`: `trustedProxyHTTPS`, shared with the
+  invite's `external_https`) gives an https base at the request's own Host and port. The payload carries the pairing token in `web_url`
   (`<base>/web/connect?token=` - encoded in the QR; the app's own scanner (Scan a QR
   code) reads it, a phone's camera opens the embedded web player: the store apps claim
   no domain, so a Universal/App Link only works for a build named in `app_links`) and `uri`
