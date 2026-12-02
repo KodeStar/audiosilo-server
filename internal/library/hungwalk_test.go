@@ -289,7 +289,7 @@ func TestScanTagAndHashReadsOnAHeldShareGiveUp(t *testing.T) {
 // joined book as stored: a scan drops the other discs too (dropUnanswered), so
 // it never rewrites the book without that disc's parts, nor, with two discs, as
 // a lone disc's book once the set reads as none; a Re-read of it is a look given
-// up on. Not parallel: metadata.HoldOpensForTests swaps the mount lookup.
+// up on. Not parallel: metadata.HangMountForTests swaps the mount lookup.
 func TestAJoinedBookWithADiscThatDoesNotAnswerIsKept(t *testing.T) {
 	for _, discs := range []int{2, 3} {
 		for _, held := range []string{"Book/CD2", "Book/CD2/01.mp3"} {
@@ -310,13 +310,14 @@ func TestAJoinedBookWithADiscThatDoesNotAnswerIsKept(t *testing.T) {
 					t.Fatal(err)
 				}
 				s := NewScanner(cat, "", slog.Default())
-				s.probeTimeout = 200 * time.Millisecond
 				if res := scanWithin(t, s, *lib, 20*time.Second); res.Added != 2 {
 					t.Fatalf("added %d, want the joined book and the other", res.Added)
 				}
 				writeFile(t, root, "Book/CD1/02.mp3", make([]byte, 1<<10)) // a change that would re-read it
 
-				release := metadata.HoldOpensForTests(filepath.Join(root, filepath.FromSlash(held)))
+				// Exhaust the read slots only at the CD2 path. CD1 keeps the
+				// scanner's normal probe budget to read its new part.
+				release := metadata.HangMountForTests(filepath.Join(root, filepath.FromSlash(held)))
 				t.Cleanup(release)
 				res := scanWithin(t, s, *lib, 20*time.Second)
 				if !res.Partial || res.Added != 0 || res.Updated != 0 || res.Removed != 0 {
@@ -329,12 +330,12 @@ func TestAJoinedBookWithADiscThatDoesNotAnswerIsKept(t *testing.T) {
 				if _, err := cat.GetBookByPath(ctx, lib.ID, "Book/CD1"); err == nil {
 					t.Error("the first disc was indexed as a book of its own")
 				}
-				if _, err := s.ReindexPath(WithLookTimeout(ctx, 100*time.Millisecond), *lib, "Book/CD1"); !metadata.GaveUp(err) {
+				if _, err := s.ReindexPath(ctx, *lib, "Book/CD1"); !metadata.GaveUp(err) {
 					t.Errorf("Re-read of a disc with %s held = %v, want a look given up on", held, err)
 				}
 
 				release()
-				if b, err := s.ReindexPath(WithLookTimeout(ctx, 10*time.Second), *lib, "Book/CD1"); err != nil || b.RelPath != "Book" || len(b.Files) != discs+1 {
+				if b, err := s.ReindexPath(ctx, *lib, "Book/CD1"); err != nil || b.RelPath != "Book" || len(b.Files) != discs+1 {
 					t.Errorf("Re-read once the share answers = %+v, %v; want the joined book with the new part", b, err)
 				}
 			})
