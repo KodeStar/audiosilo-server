@@ -223,6 +223,16 @@ func (a *API) directBaseURL(r *http.Request) string {
 	return requestScheme(r) + "://" + r.Host
 }
 
+// clientScheme is the scheme the client used to reach r's Host: https when a
+// trusted proxy reports it (trustedProxyHTTPS, which baseURL follows too),
+// else the connection's own (requestScheme).
+func clientScheme(r *http.Request, proxies []*net.IPNet) string {
+	if trustedProxyHTTPS(r, proxies) {
+		return "https"
+	}
+	return requestScheme(r)
+}
+
 // requestScheme is the scheme r arrived over: https on a TLS connection, else http.
 func requestScheme(r *http.Request) string {
 	if r.TLS != nil {
