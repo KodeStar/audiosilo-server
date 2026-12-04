@@ -658,7 +658,8 @@ function AutoMatchRunText({ on }: { on: boolean }) {
   const lang = i18n.resolvedLanguage ?? 'en';
   const runs = useMatchRuns();
   if (!runs.data) return null;
-  // The automatic run Health's card shows, so the two never disagree on what waits for review.
+  // The run Health's card would pick among automatic runs: the two agree on what
+  // waits for review.
   const run = autoCardRun(runs.data.runs);
   if (!run && !on) return null;
   const retry = on ? autoRetryText(runs.data.auto_match, t, lang) : undefined;

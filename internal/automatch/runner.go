@@ -40,7 +40,10 @@ type Runner struct {
 	working                        atomic.Int64
 	// stopped holds automatic runs back after an admin's Stop, until the next
 	// book change (Kick, QueueRefresh) or a restart.
-	stopped                       atomic.Bool
+	stopped atomic.Bool
+	// erredUntil (Unix nanoseconds) is the end of the hour Run waits after a
+	// batch that erred, kept only in memory as that wait is.
+	erredUntil                    atomic.Int64
 	quiet, short, poll, busyRetry time.Duration
 	readyWait, retryDelay         time.Duration
 	wakeMu                        sync.Mutex
@@ -138,6 +141,8 @@ func (r *Runner) Status(ctx context.Context) (Status, error) {
 	st.Pending += len(s.Refresh)
 	if time.Until(s.RetryAfter) > 0 {
 		st.RetryAt, st.RetryReason = s.RetryAfter, s.RetryReason
+	} else if until := time.Unix(0, r.erredUntil.Load()); time.Until(until) > 0 {
+		st.RetryAt, st.RetryReason = until.UTC(), matchrun.ErrCodeInternal
 	}
 	// Books backing off after an outage wait up to an hour, and those an
 	// admin's Stop left wait for the next book change: idle, so the console
@@ -222,6 +227,7 @@ func (r *Runner) Run(ctx context.Context) {
 		case err != nil && ctx.Err() == nil:
 			r.opt.Log.Warn("automatic match batch failed", "err", err)
 			retry = time.Hour
+			r.erredUntil.Store(time.Now().Add(retry).UnixNano())
 		default:
 			retry = wait
 		}

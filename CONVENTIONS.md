@@ -5918,9 +5918,9 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   The admin list adds `auto_match {on, state, pending, retry_at?, retry_reason?}` and automatic
   runs carry `auto: true`; `state` is `waiting` while books wait for a batch, `idle` while it
   backs off after an outage or failed run (then `retry_at` is when it ends, `retry_reason` the
-  run's error code, `metadata_unavailable` for an outage; Health's card and Settings' row say
-  so) or holds after a Stop.
-  Settings' row summarises the automatic run Health's card picks (`autoCardRun`).
+  run's error code, `metadata_unavailable` for an outage, `internal` for the in-memory hour
+  after a batch that erred; Health's card and Settings' row say so) or holds after a Stop.
+  Settings' row summarises the run Health's card would pick among automatic runs (`autoCardRun`).
   The system audit action is `book.match_auto`, with `run`, `mode`, `books`, `applied` and `held`.
 - **Add from LibriVox (LibriVox L6, `librivox.fetch`, `api/handlers_librivox.go`, `bridge/librivox.go`,
   `catalog/librivox.go`, `meta/librivox.go`)**: an admin adds a LibriVox recording to a books library

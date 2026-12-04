@@ -326,6 +326,13 @@ func TestBackoffSurvivesRestart(t *testing.T) {
 	if s, err := f.runner().Status(t.Context()); err != nil || !s.RetryAt.IsZero() || s.RetryReason != "" || s.State != "waiting" {
 		t.Fatalf("status after the hold %+v %v", s, err)
 	}
+	// The hour Run waits after a batch that erred (in memory only) is a hold too.
+	r := f.runner()
+	r.erredUntil.Store(time.Now().Add(time.Hour).UnixNano())
+	if s, err := r.Status(t.Context()); err != nil || s.State != "idle" || s.RetryReason != matchrun.ErrCodeInternal ||
+		time.Until(s.RetryAt) < 59*time.Minute {
+		t.Fatalf("status after a batch that erred %+v %v", s, err)
+	}
 }
 
 func TestMirrorWaitIsBounded(t *testing.T) {
