@@ -279,10 +279,16 @@ func (a *API) oidcPageBase() string {
 
 // oidcResult sends the browser to the connect page's result panel, on
 // oidcPageBase (with no public_url, off or misconfigured, the request's own
-// origin: a relative redirect).
-func (a *API) oidcResult(w http.ResponseWriter, r *http.Request, reason string) {
+// origin: a relative redirect). Only a known return from an opened flow
+// selects the sign-in link on that page.
+func (a *API) oidcResult(w http.ResponseWriter, r *http.Request, reason, from string) {
 	noStore(w)
-	http.Redirect(w, r, a.oidcPageBase()+"/connect#oidc="+reason, http.StatusSeeOther)
+	location := a.oidcPageBase() + "/connect#oidc=" + reason
+	switch from {
+	case oidcReturnWeb, oidcReturnAdmin:
+		location += "&from=" + from
+	}
+	http.Redirect(w, r, location, http.StatusSeeOther)
 }
 
 // sameHost reports whether host is public's host (default ports filled from
@@ -492,16 +498,16 @@ func (a *API) handleOIDCStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if a.oidc == nil {
-		a.oidcResult(w, r, oidcOff)
+		a.oidcResult(w, r, oidcOff, "")
 		return
 	}
 	if a.oidcProblem() != "" {
-		a.oidcResult(w, r, oidcUnavailable)
+		a.oidcResult(w, r, oidcUnavailable, "")
 		return
 	}
 	public, err := url.Parse(a.oidcBase())
 	if err != nil {
-		a.oidcResult(w, r, oidcUnavailable)
+		a.oidcResult(w, r, oidcUnavailable, "")
 		return
 	}
 	// A plain HTTP request that came straight from the browser (home HTTP on a
@@ -545,7 +551,7 @@ func (a *API) handleOIDCStart(w http.ResponseWriter, r *http.Request) {
 	authURL, err := a.oidc.provider.AuthURL(r.Context(), f, a.oidcScopes())
 	if err != nil {
 		a.log.Warn("oidc: start failed", "err", err)
-		a.oidcResult(w, r, oidcUnavailable)
+		a.oidcResult(w, r, oidcUnavailable, "")
 		return
 	}
 	sealed, err := a.oidc.sealer.Seal(f)
@@ -593,25 +599,16 @@ func (a *API) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	ip := clientIP(r)
 	if !a.oidcLimiter.Allowed(ip) {
 		setRetryAfter(w, a.oidcLimiter.LockedFor(ip))
-		a.oidcResult(w, r, oidcRateLimited)
+		a.oidcResult(w, r, oidcRateLimited, "")
 		return
 	}
 	if a.oidc == nil {
-		a.oidcResult(w, r, oidcOff)
+		a.oidcResult(w, r, oidcOff, "")
 		return
 	}
 	if a.oidcProblem() != "" {
-		a.oidcResult(w, r, oidcUnavailable)
+		a.oidcResult(w, r, oidcUnavailable, "")
 		return
-	}
-	fail := func(reason, why string, err error) {
-		a.oidcLimiter.Fail(ip)
-		if err != nil {
-			a.log.Warn("oidc: sign-in refused", "why", why, "err", err)
-		} else {
-			a.log.Warn("oidc: sign-in refused", "why", why)
-		}
-		a.oidcResult(w, r, reason)
 	}
 	if sealed == "" {
 		// The provider's own ending that names no flow of this browser's (some
@@ -620,14 +617,23 @@ func (a *API) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		// stays for its ten minutes, within the cap (oidcMaxFlows).
 		if e := q.Get("error"); e != "" {
 			a.log.Info("oidc: the provider ended the sign-in", "error", clip(e, 64), "flow", "none")
-			a.oidcResult(w, r, oidcFailed)
+			a.oidcResult(w, r, oidcFailed, "")
 			return
 		}
 		a.log.Info("oidc: sign-in refused", "why", "no flow cookie")
-		a.oidcResult(w, r, oidcExpired)
+		a.oidcResult(w, r, oidcExpired, "")
 		return
 	}
 	f, err := a.oidc.sealer.Open(sealed)
+	fail := func(reason, why string, err error) {
+		a.oidcLimiter.Fail(ip)
+		if err != nil {
+			a.log.Warn("oidc: sign-in refused", "why", why, "err", err)
+		} else {
+			a.log.Warn("oidc: sign-in refused", "why", why)
+		}
+		a.oidcResult(w, r, reason, f.Return)
+	}
 	switch {
 	case errors.Is(err, oidc.ErrFlowExpired):
 		fail(oidcExpired, "flow expired", nil)
@@ -642,7 +648,7 @@ func (a *API) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	if e := q.Get("error"); e != "" {
 		a.log.Info("oidc: the provider ended the sign-in", "error", clip(e, 64))
-		a.oidcResult(w, r, oidcFailed)
+		a.oidcResult(w, r, oidcFailed, f.Return)
 		return
 	}
 	if f.Return != oidcReturnWeb && f.Return != oidcReturnAdmin {
@@ -655,7 +661,7 @@ func (a *API) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	claims, err := a.oidc.provider.Exchange(r.Context(), q.Get("code"), f, pol.GroupPolicy())
 	if errors.Is(err, oidc.ErrUnavailable) {
 		a.log.Warn("oidc: the provider is unavailable", "err", err)
-		a.oidcResult(w, r, oidcUnavailable)
+		a.oidcResult(w, r, oidcUnavailable, f.Return)
 		return
 	}
 	if err != nil {
@@ -687,7 +693,7 @@ func (a *API) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	}, oidcDoneTTL)
 	if err != nil {
 		a.log.Error("oidc: sign-in failed", "err", err)
-		a.oidcResult(w, r, oidcFailed)
+		a.oidcResult(w, r, oidcFailed, f.Return)
 		return
 	}
 	a.oidcLimiter.Reset(ip)
@@ -700,22 +706,22 @@ func (a *API) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		a.oidc.provider.AskAgain(claims.Subject)
 		a.rt.Notify.OIDCPending(r.Context(), res.PendingID, ip, a.oidc.name, claims.Name, claims.Username, d.Reason)
 		if d.Reason == oidc.ReasonNotAllowed {
-			a.oidcResult(w, r, oidcNotAllowed)
+			a.oidcResult(w, r, oidcNotAllowed, f.Return)
 			return
 		}
-		a.oidcResult(w, r, oidcPending)
+		a.oidcResult(w, r, oidcPending, f.Return)
 		return
 	case oidc.Refuse:
 		switch d.Reason {
 		case oidc.ReasonDisabled:
-			a.oidcResult(w, r, oidcDisabled)
+			a.oidcResult(w, r, oidcDisabled, f.Return)
 		case oidc.ReasonIncomplete:
 			// A first sign-in userinfo couldn't complete: the provider's
 			// trouble, worth trying again, never a second account nor a
 			// waiting row for someone allowed_group may list.
-			a.oidcResult(w, r, oidcUnavailable)
+			a.oidcResult(w, r, oidcUnavailable, f.Return)
 		default:
-			a.oidcResult(w, r, oidcNotAllowed)
+			a.oidcResult(w, r, oidcNotAllowed, f.Return)
 		}
 		return
 	}

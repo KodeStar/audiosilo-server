@@ -734,6 +734,23 @@ func TestConnectPageDropsOIDCIntent(t *testing.T) {
 	}
 }
 
+// TestConnectPageSignInLinksAreFixed: the result panel's sign-in links go only
+// to the player's or the console's own path, written in the script: nothing the
+// fragment carries (#oidc=<reason>&from=) becomes an href.
+func TestConnectPageSignInLinksAreFixed(t *testing.T) {
+	t.Parallel()
+	js := readFile(t, "assets/connect.js")
+	calls := regexp.MustCompile(`(?m)^\s*addSignInLink\([^,]+, ([^,]+),`).FindAllStringSubmatch(js, -1)
+	if len(calls) == 0 {
+		t.Fatal("connect.js adds no sign-in link")
+	}
+	for _, m := range calls {
+		if m[1] != `"/web/connect"` && m[1] != `"/admin/"` {
+			t.Errorf("a sign-in link's href is %s, want the literal /web/connect or /admin/", m[1])
+		}
+	}
+}
+
 // TestConnectPageNamesWhatExists: every string the connect page's script or
 // markup asks the dictionary for is in it (a plural by its .one form), and every
 // element the script looks up by id is in the page, so a typed code's wording
@@ -751,6 +768,7 @@ func TestConnectPageNamesWhatExists(t *testing.T) {
 	for _, re := range []*regexp.Regexp{
 		regexp.MustCompile(`asI18n\.t\("([^"]+)"`),
 		regexp.MustCompile(`retext\("[^"]+", "([^"]+)"\)`),
+		regexp.MustCompile(`addSignInLink\([^)]*"(connect\.[^"]+)"\)`),
 	} {
 		for _, m := range re.FindAllStringSubmatch(js, -1) {
 			keys = append(keys, m[1])
