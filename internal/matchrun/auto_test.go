@@ -154,6 +154,16 @@ func TestStartAutoRefresh(t *testing.T) {
 			} else if res.Status != catalog.MatchApplied || res.Applied != 1 || st.Title != "The Raven" || st.Author != "Edgar Allan Poe" || st.Fields["narrator"].Value != "Chris Goringe" {
 				t.Fatalf("refresh %+v %+v", res, st)
 			}
+			if different {
+				return
+			}
+			// Queued again, up to date: nothing recorded, never "the community
+			// doesn't know its ASIN", which it was never asked.
+			again, ch := e.startAuto(t, catalog.MatchModeRefresh, e.enabled.Load)
+			<-ch
+			if none := e.items(t, again, catalog.OutcomeNone); len(none) != 0 {
+				t.Fatalf("up-to-date refresh recorded %+v", none)
+			}
 		})
 	}
 }

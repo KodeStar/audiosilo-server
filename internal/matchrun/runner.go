@@ -762,11 +762,12 @@ func (r *Runner) refreshBook(ctx context.Context, region string, b *catalog.Book
 		}
 	}
 	if len(item.Unchanged) == len(scopes) {
-		if byWork && hasIdentifier {
+		if byWork && hasIdentifier && !recordedOnly {
 			// Up to date by its recorded match, but the community doesn't know
 			// the book's own identifier (a mistyped ASIN, say): said, as it
 			// would be with no match to fall back on, with nothing to apply
-			// (server#342).
+			// (server#342). Not a queued LibriVox refresh's: it asked by the
+			// recorded recording alone, never by the identifier.
 			item.Outcome, item.Detail, item.Score = catalog.OutcomeNone, DetailIdentifierUnknown, 0
 			item.Proposal, item.Unchanged = catalog.MatchProposal{Values: map[string]string{}}, nil
 			return item, nil
