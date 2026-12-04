@@ -266,8 +266,8 @@ func (c *Catalog) BeginApply(ctx context.Context, runID int64, scope string, tot
 	return c.beginApply(ctx, runID, scope, total, MatchReady)
 }
 
-// BeginAutoApply takes the run straight from matching to applying. If the
-// process exits between phases the run still settles as interrupted on startup.
+// BeginAutoApply takes the run straight from matching to applying. A restart
+// settles it as any run applying: ready, what it applied marked.
 func (c *Catalog) BeginAutoApply(ctx context.Context, runID int64, scope string, total int) error {
 	return c.beginApply(ctx, runID, scope, total, MatchMatching)
 }
@@ -372,8 +372,9 @@ func (c *Catalog) FinishAutoApply(ctx context.Context, runID int64, cancelled bo
 
 // InterruptMatchRuns settles runs a previous server left working: one matching
 // is interrupted (ready when it had recorded every book: settleMatchRuns); one
-// applying goes back to ready (what it applied is marked).
-// An automatic run in either working phase is interrupted and retried.
+// applying goes back to ready (what it applied is marked). An automatic run
+// settles the same way: the automatic cursor has not passed its books, so the
+// next automatic batch takes again those its worker had not finished.
 // Called once at startup, before any run can start (SettleMatchRuns of every
 // run).
 func (c *Catalog) InterruptMatchRuns(ctx context.Context) error {
@@ -418,7 +419,7 @@ func (c *Catalog) settleMatchRuns(ctx context.Context, op string, id int64, only
 		}
 		res, err := tx.ExecContext(ctx,
 			`UPDATE match_runs
-			    SET status = CASE WHEN auto = 1 OR (status = ?1 AND done < total) THEN ?2 ELSE ?3 END,
+			    SET status = CASE WHEN status = ?1 AND done < total THEN ?2 ELSE ?3 END,
 			        finished_at = CASE status WHEN ?1 THEN COALESCE(finished_at, started_at) ELSE finished_at END
 			  WHERE status IN (?1, ?4) AND (id = ?5) = ?6`,
 			MatchMatching, MatchInterrupted, MatchReady, MatchApplying, id, only)

@@ -634,21 +634,25 @@ func TestAutoMatchHistory(t *testing.T) {
 			t.Fatalf("run %d: %+v", i, run)
 		}
 	}
+	// A restart settles an automatic run as an admin's: matching with books
+	// left is interrupted, applying is ready.
 	for _, applying := range []bool{false, true} {
-		id, err := c.StartMatchRun(ctx, MatchRun{Mode: MatchModeMatch, Auto: true})
+		id, err := c.StartMatchRun(ctx, MatchRun{Mode: MatchModeMatch, Auto: true, Total: 1})
 		if err != nil {
 			t.Fatal(err)
 		}
+		want := MatchInterrupted
 		if applying {
 			if err := c.BeginAutoApply(ctx, id, "overwrite", 0); err != nil {
 				t.Fatal(err)
 			}
+			want = MatchReady
 		}
 		if err := c.InterruptMatchRuns(ctx); err != nil {
 			t.Fatal(err)
 		}
 		got, err := c.GetMatchRun(ctx, id)
-		if err != nil || got.Status != MatchInterrupted {
+		if err != nil || got.Status != want {
 			t.Fatalf("settle: %+v %v", got, err)
 		}
 		if err := c.InterruptMatchRuns(ctx); err != nil {
@@ -686,6 +690,23 @@ func TestFinishAutoApply(t *testing.T) {
 		got, err := c.GetMatchRun(ctx, id)
 		if err != nil || got.Status != want || got.AppliedAt == nil || got.StartedBy != nil {
 			t.Fatalf("finished %+v %v", got, err)
+		}
+		if !held {
+			continue
+		}
+		// A restart while the admin applies the held items leaves the run
+		// ready, its review still to apply, as an admin run's.
+		if err := c.BeginApply(ctx, id, "overwrite", 1); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.InterruptMatchRuns(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := c.GetMatchRun(ctx, id); err != nil || got.Status != MatchReady {
+			t.Fatalf("restart during the admin's apply %+v %v", got, err)
+		}
+		if err := c.BeginApply(ctx, id, "overwrite", 1); err != nil {
+			t.Fatalf("apply again: %v", err)
 		}
 	}
 }

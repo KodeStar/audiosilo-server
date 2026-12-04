@@ -5901,7 +5901,9 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   run ready for review. Unlink, field Revert and Clear remain the undo actions.
   A finished batch or an admin stop advances the watermark. A mixed batch checkpoints the
   identified book ids with it for a separate refresh run. Switching off drops those pending ids.
-  After shutdown, startup marks either working phase as interrupted and retries its books. A metadata outage or failed
+  After shutdown, startup settles automatic runs as admin ones (matching with books left:
+  interrupted; applying, or every book recorded: ready) and the next batch takes again the
+  books the cursor has not passed. A metadata outage or failed
   run backs off for one hour. Moving or rejoining an unmatched book can give it a new id.
   The admin list adds `auto_match {on, state, pending}` and automatic runs carry `auto: true`;
   `state` is `waiting` while books wait for a batch, `idle` while it backs off after an outage.
