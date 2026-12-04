@@ -17,7 +17,17 @@ type AutoMatchState struct {
 	AfterID    *int64             `json:"after_id,omitempty"`
 	Identified []int64            `json:"identified,omitempty"` // new books awaiting the identifier refresh after a mixed batch
 	Refresh    []AutoMatchRefresh `json:"refresh,omitempty"`
+	Failed     []AutoMatchFailed  `json:"failed,omitempty"`
 	RetryAfter time.Time          `json:"retry_after,omitzero"`
+}
+
+// AutoMatchFailed is a new book the cursor passed whose lookup failed without
+// an outage: a later automatic run asks for it again, from At, until it has
+// failed too often (automatch's retry limit).
+type AutoMatchFailed struct {
+	ID    int64     `json:"id"`
+	Tries int       `json:"tries"`
+	At    time.Time `json:"at"`
 }
 
 // AutoMatchRefresh binds the queued path to the recording the admin chose.
@@ -110,12 +120,29 @@ func (c *Catalog) NewBooksAfter(ctx context.Context, afterID int64) ([]Book, int
 // IdentifiedArrivals rechecks the unprocessed half of a mixed batch. A book
 // removed, ignored, matched by hand or stripped of its identifier drops out.
 func (c *Catalog) IdentifiedArrivals(ctx context.Context, ids []int64) ([]Book, error) {
+	return c.newBooksIn(ctx, ids, ` AND (b.asin <> '' OR b.isbn <> '')`)
+}
+
+// FailedArrivals rechecks books whose automatic lookup failed. A book removed,
+// ignored or matched since drops out.
+func (c *Catalog) FailedArrivals(ctx context.Context, ids []int64) ([]Book, error) {
+	return c.newBooksIn(ctx, ids, ` ORDER BY b.id`)
+}
+
+func (c *Catalog) newBooksIn(ctx context.Context, ids []int64, tail string) ([]Book, error) {
 	raw, err := json.Marshal(ids)
 	if err != nil {
 		return nil, err
 	}
 	return queryRows(ctx, c.db, scanMatchSubject, `SELECT `+matchSubjectCols+` FROM books b`+matchSubjectJoin+newBookMatchWhere+`
-		AND b.id IN (SELECT value FROM json_each(?)) AND (b.asin <> '' OR b.isbn <> '')`, IssueUnmatched, string(raw))
+		AND b.id IN (SELECT value FROM json_each(?))`+tail, IssueUnmatched, string(raw))
+}
+
+// MatchRunFailedBooks lists the books whose lookup failed in run runID.
+func (c *Catalog) MatchRunFailedBooks(ctx context.Context, runID int64) ([]int64, error) {
+	return queryRows(ctx, c.db, func(rows *sql.Rows, id *int64) error { return rows.Scan(id) },
+		`SELECT b.id FROM match_run_items i JOIN books b ON b.library_id = i.library_id AND b.rel_path = i.path
+		  WHERE i.run_id = ? AND i.outcome = ? ORDER BY b.id`, runID, OutcomeError)
 }
 
 // MatchedBooksAt reads the recorded identities at queued LibriVox paths.

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -24,10 +25,42 @@ type matcher struct {
 	asked  atomic.Int64
 	block  chan struct{}
 	fail   atomic.Bool
+	mu     sync.Mutex
+	failN  map[string]int // title -> how many more of its lookups fail
+	titles map[string]int // title -> lookups
+}
+
+// failTitle makes the next n lookups of title fail.
+func (m *matcher) failTitle(title string, n int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.failN == nil {
+		m.failN = map[string]int{}
+	}
+	m.failN[title] = n
+}
+
+func (m *matcher) askedFor(title string) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.titles[title]
 }
 
 func (m *matcher) Candidates(ctx context.Context, q meta.MatchQuery) ([]meta.MatchCandidate, error) {
 	m.asked.Add(1)
+	m.mu.Lock()
+	if m.titles == nil {
+		m.titles = map[string]int{}
+	}
+	m.titles[q.Title]++
+	failing := m.failN[q.Title] > 0
+	if failing {
+		m.failN[q.Title]--
+	}
+	m.mu.Unlock()
+	if failing {
+		return nil, errors.New("timeout")
+	}
 	if m.block != nil {
 		select {
 		case <-ctx.Done():
@@ -539,6 +572,91 @@ func TestSwitchOffDropsPendingIdentifierRefresh(t *testing.T) {
 	f.on.Store(true)
 	if _, err := r.batch(ctx, false); err != nil || len(f.state(t).Identified) != 0 || f.m.asked.Load() != 1 {
 		t.Fatalf("old refresh after re-enabling: %v, lookups %d", err, f.m.asked.Load())
+	}
+}
+
+func failedIDs(s catalog.AutoMatchState) map[int64]int {
+	out := map[int64]int{}
+	for _, f := range s.Failed {
+		out[f.ID] = f.Tries
+	}
+	return out
+}
+
+// A book whose lookup failed without an outage is passed by the cursor but
+// asked again by later runs, retryLimit times at most, a lone one too (which
+// reads as an outage), across restarts.
+func TestFailedLookupRetried(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	ctx := t.Context()
+	prime(t, f, true)
+	f.add(t, "Good")
+	bad := f.add(t, "Bad")
+	flaky := f.add(t, "Flaky")
+	last := f.add(t, "Good 2")
+	f.m.failTitle("Bad", 100)
+	f.m.failTitle("Flaky", 1)
+	batch := func() time.Duration {
+		t.Helper()
+		r := f.runner() // a restart each time: the list is durable
+		r.retryDelay = 0
+		wait, err := r.batch(ctx, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return wait
+	}
+	if wait := batch(); wait != 0 || f.cursor(t) != last {
+		t.Fatalf("first batch: wait %v, cursor %d", wait, f.cursor(t))
+	}
+	if got := failedIDs(f.state(t)); len(got) != 2 || got[bad] != 1 || got[flaky] != 1 {
+		t.Fatalf("failed after first batch %+v", got)
+	}
+	if s, err := f.runner().Status(ctx); err != nil || s.State != "idle" || s.Pending != 0 {
+		t.Fatalf("status %+v %v", s, err)
+	}
+	// Flaky answers this time and leaves the list; Bad fails again.
+	batch()
+	if got := failedIDs(f.state(t)); len(got) != 1 || got[bad] != 2 || f.m.askedFor("Flaky") != 2 {
+		t.Fatalf("second batch %+v, Flaky asked %d", got, f.m.askedFor("Flaky"))
+	}
+	// Bad alone reads as an outage: a backoff, still one try used.
+	for tries := 3; tries <= retryLimit+1; tries++ {
+		if wait := batch(); wait != time.Hour {
+			t.Fatalf("lone retry wait %v", wait)
+		}
+		if err := f.cat.UpdateAutoMatch(ctx, func(s *catalog.AutoMatchState) { s.RetryAfter = time.Time{} }); err != nil {
+			t.Fatal(err)
+		}
+		if got := failedIDs(f.state(t)); tries <= retryLimit && got[bad] != tries || tries > retryLimit && len(got) != 0 {
+			t.Fatalf("try %d: %+v", tries, got)
+		}
+	}
+	batch()
+	if n := f.m.askedFor("Bad"); n != retryLimit+1 {
+		t.Fatalf("Bad asked %d times, want %d", n, retryLimit+1)
+	}
+	if f.cursor(t) != last {
+		t.Fatalf("cursor moved to %d", f.cursor(t))
+	}
+}
+
+// The runner wakes itself for a failed lookup once it is due, with no book change.
+func TestFailedLookupWakes(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	prime(t, f, true)
+	f.add(t, "Good")
+	f.add(t, "Bad")
+	f.m.failTitle("Bad", 1)
+	r := f.runner()
+	r.retryDelay = 20 * time.Millisecond
+	runLoop(t, r)
+	testwait.Eventually(t, "retried lookup", 5*time.Second, func() bool { return f.m.askedFor("Bad") == 2 })
+	testwait.Eventually(t, "list emptied", 5*time.Second, func() bool { return len(f.state(t).Failed) == 0 })
+	if f.m.askedFor("Good") != 1 {
+		t.Fatalf("Good asked %d times", f.m.askedFor("Good"))
 	}
 }
 

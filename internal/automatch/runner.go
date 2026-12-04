@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -18,6 +19,10 @@ import (
 // chaptercheck's and upcoming's: a copy that never loads must not hold every
 // on-add match and LibriVox refresh back for good.
 const readyWait = 10 * time.Minute
+
+// retryLimit is how many later automatic runs ask again for a new book whose
+// lookup failed without an outage; then it is left to Health's manual match.
+const retryLimit = 3
 
 type Options struct {
 	On, Metadata, ScansBusy func() bool
@@ -37,7 +42,9 @@ type Runner struct {
 	// book change (Kick, QueueRefresh) or a restart.
 	stopped                       atomic.Bool
 	quiet, short, poll, busyRetry time.Duration
-	readyWait                     time.Duration
+	readyWait, retryDelay         time.Duration
+	wakeMu                        sync.Mutex
+	wake                          *time.Timer // kicks when a failed lookup is due again
 }
 
 func New(cat *catalog.Catalog, runs *matchrun.Runner, opt Options) *Runner {
@@ -45,7 +52,8 @@ func New(cat *catalog.Catalog, runs *matchrun.Runner, opt Options) *Runner {
 		opt.Log = slog.Default()
 	}
 	return &Runner{cat: cat, runs: runs, opt: opt, kick: make(chan struct{}, 1), refresh: make(chan struct{}, 1),
-		quiet: time.Minute, short: 5 * time.Second, poll: 30 * time.Second, busyRetry: time.Minute, readyWait: readyWait}
+		quiet: time.Minute, short: 5 * time.Second, poll: 30 * time.Second, busyRetry: time.Minute, readyWait: readyWait,
+		retryDelay: 10 * time.Minute}
 }
 
 // Prime defines what switching on means: start at the last book already here.
@@ -66,6 +74,7 @@ func Prime(ctx context.Context, cat *catalog.Catalog, on bool) error {
 		if !on {
 			s.AfterID = nil
 			s.Identified = nil
+			s.Failed = nil
 		} else if s.AfterID == nil {
 			s.AfterID = &id
 		}
@@ -153,8 +162,11 @@ func (r *Runner) Run(ctx context.Context) {
 		r.opt.Log.Info("automatic matching: the local copy of the metadata is not ready; running anyway", "waited", r.readyWait)
 	}
 	r.Kick()
-	if s, err := r.cat.AutoMatchState(ctx); err == nil && (len(s.Refresh) > 0 || len(s.Identified) > 0) {
-		r.QueueRefresh()
+	if s, err := r.cat.AutoMatchState(ctx); err == nil {
+		if len(s.Refresh) > 0 || len(s.Identified) > 0 {
+			r.QueueRefresh()
+		}
+		r.wakeFor(s.Failed)
 	}
 
 	var retry time.Duration
@@ -285,7 +297,7 @@ func (r *Runner) batch(ctx context.Context, refreshOnly bool) (time.Duration, er
 	mode := catalog.MatchModeMatch
 	var books []catalog.Book
 	var last int64
-	var identified []int64
+	var identified, gone []int64
 	fold := len(s.Refresh) > 0
 	switch {
 	case fold:
@@ -299,7 +311,14 @@ func (r *Runner) batch(ctx context.Context, refreshOnly bool) (time.Duration, er
 	case refreshOnly:
 		return 0, nil
 	default:
-		books, last, err = r.cat.NewBooksAfter(ctx, *s.AfterID)
+		// Books whose lookup failed before go first, with the new ones.
+		books, gone, err = r.dueFailed(ctx, s.Failed)
+		if err != nil {
+			break
+		}
+		var added []catalog.Book
+		added, last, err = r.cat.NewBooksAfter(ctx, *s.AfterID)
+		books = append(books, added...)
 		// One run has one mode. On a mixed scan, checkpoint the identified
 		// books with the cursor so their refresh survives a busy slot or restart.
 		unmatched := books[:0]
@@ -322,21 +341,29 @@ func (r *Runner) batch(ctx context.Context, refreshOnly bool) (time.Duration, er
 	enabled := func() bool {
 		return r.opt.Metadata() && r.metadataGeneration.Load() == metadataGeneration && (fold || (r.opt.On() && r.generation.Load() == generation))
 	}
-	// checkpoint passes the books the run took and, unless an admin stopped
-	// it, wakes what follows.
-	checkpoint := func() error {
+	sameWindow := func(state *catalog.AutoMatchState) bool {
+		return !fold && generation == r.generation.Load() && state.AfterID != nil && *state.AfterID == *s.AfterID
+	}
+	// checkpoint passes the books the run took (done), keeps those whose lookup
+	// failed for a later run and, unless an admin stopped it, wakes what follows.
+	checkpoint := func(done, failed []int64) error {
+		now := time.Now()
+		var later []catalog.AutoMatchFailed
 		err := r.cat.UpdateAutoMatch(ctx, func(state *catalog.AutoMatchState) {
 			state.RetryAfter = time.Time{}
 			if fold {
 				removeRefresh(state, s.Refresh)
-			} else if generation == r.generation.Load() && state.AfterID != nil && *state.AfterID == *s.AfterID {
+			} else if sameWindow(state) {
 				state.AfterID = &last
 				state.Identified = identified
+				state.Failed = r.retryFailed(state.Failed, append(done, gone...), failed, now)
 			}
+			later = state.Failed
 		})
 		if err != nil {
 			return err
 		}
+		r.wakeFor(later)
 		switch {
 		case r.stopped.Load():
 		case len(identified) > 0:
@@ -350,13 +377,19 @@ func (r *Runner) batch(ctx context.Context, refreshOnly bool) (time.Duration, er
 		return 0, nil
 	}
 	if len(books) == 0 {
-		if fold || len(s.Identified) > 0 || last > *s.AfterID {
-			return 0, checkpoint()
+		if fold || len(s.Identified) > 0 || last > *s.AfterID || len(gone) > 0 {
+			return 0, checkpoint(nil, nil)
 		}
 		return 0, nil
 	}
+	var took []int64
+	if !fold {
+		for i := range books {
+			took = append(took, books[i].ID)
+		}
+	}
 	done := make(chan matchrun.AutoResult, 1)
-	_, err = r.runs.StartAuto(ctx, matchrun.AutoOptions{Mode: mode, Region: r.opt.Region(), Books: books, Scope: matchrun.ScopeOverwrite, Enabled: enabled,
+	run, err := r.runs.StartAuto(ctx, matchrun.AutoOptions{Mode: mode, Region: r.opt.Region(), Books: books, Scope: matchrun.ScopeOverwrite, Enabled: enabled,
 		Done: func(result matchrun.AutoResult) { done <- result }})
 	if err != nil {
 		return 0, err
@@ -369,19 +402,99 @@ func (r *Runner) batch(ctx context.Context, refreshOnly bool) (time.Duration, er
 		return 0, nil
 	}
 	if result.Error == matchrun.ErrCodeUnavailable || result.Status == catalog.MatchFailed || result.Status == catalog.MatchInterrupted {
+		// The cursor stays, but a retried book failing again uses a try: a lone
+		// book that always fails reads as an outage and would come back for good.
+		var again []int64
+		if !fold && len(s.Failed) > 0 {
+			if again, err = r.cat.MatchRunFailedBooks(ctx, run.ID); err != nil {
+				return 0, err
+			}
+			again = slices.DeleteFunc(again, func(id int64) bool {
+				return !slices.ContainsFunc(s.Failed, func(f catalog.AutoMatchFailed) bool { return f.ID == id })
+			})
+		}
 		const delay = time.Hour
-		return delay, r.cat.UpdateAutoMatch(ctx, func(state *catalog.AutoMatchState) { state.RetryAfter = time.Now().Add(delay).UTC() })
+		return delay, r.cat.UpdateAutoMatch(ctx, func(state *catalog.AutoMatchState) {
+			state.RetryAfter = time.Now().Add(delay).UTC()
+			if len(again) > 0 && sameWindow(state) {
+				state.Failed = r.retryFailed(state.Failed, again, again, time.Now())
+			}
+		})
 	}
 	if result.Stopped {
 		// The books are left for the admin, and nothing starts until the
 		// next book change: no refresh of the identified half either.
 		r.stopped.Store(true)
-		return 0, checkpoint()
+		return 0, checkpoint(took, nil)
 	}
 	if result.Done == result.Total && (result.Status == catalog.MatchApplied || result.Status == catalog.MatchReady) {
-		return 0, checkpoint()
+		var failed []int64
+		if !fold {
+			if failed, err = r.cat.MatchRunFailedBooks(ctx, run.ID); err != nil {
+				return 0, err
+			}
+		}
+		return 0, checkpoint(took, failed)
 	}
 	return 0, nil
+}
+
+// dueFailed reads the books whose failed lookup is due again, and gone, the
+// due ones no longer waiting for a match (matched, ignored or removed since).
+func (r *Runner) dueFailed(ctx context.Context, list []catalog.AutoMatchFailed) ([]catalog.Book, []int64, error) {
+	var due []int64
+	now := time.Now()
+	for _, f := range list {
+		if !f.At.After(now) {
+			due = append(due, f.ID)
+		}
+	}
+	if len(due) == 0 {
+		return nil, nil, nil
+	}
+	books, err := r.cat.FailedArrivals(ctx, due)
+	if err != nil {
+		return nil, nil, err
+	}
+	found := make(map[int64]bool, len(books))
+	for i := range books {
+		found[books[i].ID] = true
+	}
+	return books, slices.DeleteFunc(due, func(id int64) bool { return found[id] }), nil
+}
+
+// retryFailed drops the books done from the failed list and adds those whose
+// lookup failed, each due later the more often it has failed, until its last
+// retry (retryLimit) has failed too.
+func (r *Runner) retryFailed(list []catalog.AutoMatchFailed, done, failed []int64, now time.Time) []catalog.AutoMatchFailed {
+	tries := make(map[int64]int, len(list))
+	for _, f := range list {
+		tries[f.ID] = f.Tries
+	}
+	list = slices.DeleteFunc(list, func(f catalog.AutoMatchFailed) bool { return slices.Contains(done, f.ID) })
+	for _, id := range failed {
+		n := tries[id] + 1
+		if n > retryLimit {
+			r.opt.Log.Info("automatic matching: lookup failed again, left for a manual match", "book", id, "tries", n)
+			continue
+		}
+		list = append(list, catalog.AutoMatchFailed{ID: id, Tries: n, At: now.Add(time.Duration(n) * r.retryDelay).UTC()})
+	}
+	return list
+}
+
+// wakeFor kicks a full run when the first failed lookup is due again.
+func (r *Runner) wakeFor(list []catalog.AutoMatchFailed) {
+	r.wakeMu.Lock()
+	defer r.wakeMu.Unlock()
+	if r.wake != nil {
+		r.wake.Stop()
+	}
+	if len(list) == 0 {
+		return
+	}
+	next := slices.MinFunc(list, func(a, b catalog.AutoMatchFailed) int { return a.At.Compare(b.At) })
+	r.wake = time.AfterFunc(time.Until(next.At), func() { signal(r.kick) })
 }
 
 func removeRefresh(state *catalog.AutoMatchState, done []catalog.AutoMatchRefresh) {
