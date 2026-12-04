@@ -128,6 +128,19 @@ describe('audit model', () => {
     ).toEqual([{ label: 'paths', value: 'Fiction: Dune, Kids and 10 more' }]);
   });
 
+  it('names the automatic job and its results', () => {
+    const tr = i18n.getFixedT('en');
+    const event = ev('book.match_auto', { run: 3, mode: 'refresh', books: 4, applied: 3, held: 1 });
+    expect(actionText(event, tr)).toBe('Matched newly added books');
+    expect(detailLines(event, tr, fmt)).toEqual([
+      { label: 'Run', value: '3' },
+      { label: 'Operation', value: 'Refresh matched books' },
+      { label: 'Books', value: '4' },
+      { label: 'Books filled in', value: '3' },
+      { label: 'Held for review', value: '1' },
+    ]);
+  });
+
   it('words a bulk match apply in the console language', () => {
     const tr = i18n.getFixedT('en');
     const e = ev('book.match_apply', { run: 3, books: 412, scope: 'fill' });

@@ -24,7 +24,15 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { api } from '@/api/client';
-import { keys, useLibraries, useMirrorPoll, useSettings, useSystem } from '@/api/hooks';
+import {
+  keys,
+  matchRunActive,
+  useLibraries,
+  useMatchRuns,
+  useMirrorPoll,
+  useSettings,
+  useSystem,
+} from '@/api/hooks';
 import type { AdminSettings, ReportStatus, UpcomingStatus } from '@/api/types';
 import { Notice } from '@/components/notice';
 import { Page } from '@/components/page';
@@ -42,6 +50,7 @@ import { DEFAULT_SERVER_NAME } from '@/lib/server-label';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import { activeMirror, mirrorLook } from '@/features/health/system-model';
+import { heldForReview } from '@/features/health/bulk-match-model';
 import { AudibleTopic } from '@/features/audible/audible-topic';
 import { BridgeTopic } from '@/features/bridge/bridge-topic';
 import { ImportTopic } from '@/features/imports/import-topic';
@@ -492,6 +501,14 @@ function MetadataTopic({ settings }: { settings: AdminSettings }) {
               </span>
             </SettingRow>
           ) : null}
+          {m.auto_match !== undefined && m.available ? (
+            <JobRow
+              settings={settings}
+              field="auto_match"
+              name="auto_match"
+              runText={<AutoMatchRunText on={m.auto_match} />}
+            />
+          ) : null}
           {m.report_unknown !== undefined && m.available ? (
             <JobRow
               settings={settings}
@@ -563,9 +580,7 @@ function MetadataTopic({ settings }: { settings: AdminSettings }) {
 }
 
 /**
- * A daily metadata job's switch (absent from an older server), which works
- * only while the lookup is on, and how its last run went: the upcoming-releases
- * check (`upcoming`) and the opt-in unknown-ASIN report (`report_unknown`).
+ * A metadata job's switch and the result of its last run.
  */
 function JobRow({
   settings,
@@ -575,9 +590,9 @@ function JobRow({
   onTurnedOn,
 }: {
   settings: AdminSettings;
-  field: 'upcoming' | 'report_unknown';
+  field: 'upcoming' | 'auto_match' | 'report_unknown';
   /** The i18n key and element id stem: settings.metadata.<name>, <name>-switch. */
-  name: 'upcoming' | 'report';
+  name: 'upcoming' | 'auto_match' | 'report';
   runText: ReactNode;
   /** Called once a save has turned the job on. */
   onTurnedOn?: () => void;
@@ -596,7 +611,7 @@ function JobRow({
           {!m.enabled ? (
             <span className="mt-1 block">{t('settings.metadata.needsMetadata')}</span>
           ) : null}
-          {on ? runText : null}
+          {on || (field === 'auto_match' && m.enabled) ? runText : null}
         </>
       }
       descriptionId={`${name}-switch-desc`}
@@ -615,11 +630,50 @@ function JobRow({
           if (v) onTurnedOn?.();
           toast.add({
             title: v ? t(`settings.metadata.${name}On`) : t(`settings.metadata.${name}Off`),
+            description:
+              v && field === 'auto_match' ? t('settings.metadata.auto_matchOnBody') : undefined,
             type: 'success',
           });
         }}
       />
     </SettingRow>
+  );
+}
+
+/** LibriVox imports can also produce an automatic run while match-on-add is off. */
+function AutoMatchRunText({ on }: { on: boolean }) {
+  const { t, i18n } = useTranslation();
+  const lang = i18n.resolvedLanguage ?? 'en';
+  const runs = useMatchRuns();
+  if (!runs.data) return null;
+  const run = runs.data.runs.find((r) => r.auto);
+  if (!run && !on) return null;
+  let text: string;
+  if (!run) text = t('settings.metadata.auto_matchNever');
+  else if (matchRunActive(run)) text = t('health.bulkMatch.matchingNew');
+  else if (run.status === 'failed')
+    text = t(`health.bulkMatch.last.failed.${run.error || 'internal'}`);
+  else if (run.status === 'cancelled' || run.status === 'interrupted') {
+    text = t('health.bulkMatch.autoStopped', { formatted: formatNumber(run.counts.applied, lang) });
+  } else {
+    text = t('settings.metadata.auto_matchLast', {
+      applied: formatNumber(run.counts.applied, lang),
+      held: formatNumber(heldForReview(run), lang),
+      when: formatRecent(run.applied_at ?? run.finished_at ?? run.started_at, lang, t),
+    });
+  }
+  return (
+    <span className="mt-1 block">
+      {text}{' '}
+      <Link
+        to="/health/{-$section}"
+        params={{ section: undefined }}
+        search={{ issue: 'unmatched' }}
+        className="font-semibold text-brand-ink hover:underline"
+      >
+        {t('health.kind.unmatched')}
+      </Link>
+    </span>
   );
 }
 

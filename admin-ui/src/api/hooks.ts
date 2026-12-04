@@ -1066,19 +1066,45 @@ export const MATCH_RUNS_IDLE_MS = 15_000;
  * time) it alone is asked for each second (GET /admin/match-runs/{id}) and
  * patched into the list; the whole list is read again once it stops (or is
  * gone), and every 15 s while none works, so a run started through the API
- * shows on an open card.
+ * shows on an open card. A server that reports automatic matching status is
+ * also asked for the list every 15 s during a manual run, since new books
+ * can start waiting while that run works.
  */
-export function useMatchRuns() {
+export function useMatchRuns(enabled = true) {
   const qc = useQueryClient();
+  const lastListAt = useRef(0);
   return useQuery({
     queryKey: keys.matchRuns,
+    enabled,
     queryFn: async () => {
       const list = qc.getQueryData<MatchRunList>(keys.matchRuns);
       const working = list?.runs.find(matchRunActive);
-      if (!list || !working) return api.matchRuns();
-      const run = await api.matchRun(working.id).catch(() => undefined);
-      if (!run || !matchRunActive(run)) return api.matchRuns();
-      return { ...list, runs: list.runs.map((r) => (r.id === run.id ? run : r)) };
+      const checkQueue =
+        list?.auto_match && !working?.auto && Date.now() - lastListAt.current >= MATCH_RUNS_IDLE_MS;
+      if (list && working && !checkQueue) {
+        const run = await api.matchRun(working.id).catch(() => undefined);
+        if (run && matchRunActive(run)) {
+          return { ...list, runs: list.runs.map((r) => (r.id === run.id ? run : r)) };
+        }
+      }
+      const next = await api.matchRuns();
+      lastListAt.current = Date.now();
+      // A small apply can finish between polls, including one on an older review.
+      // Refresh the books and issue count even when a different run is on the card.
+      if (
+        list &&
+        next.runs.some((r) => {
+          if (!r.apply_done || matchRunActive(r)) return false;
+          const previous = list.runs.find((p) => p.id === r.id);
+          return (
+            r.status !== previous?.status ||
+            r.apply_done !== previous.apply_done ||
+            r.applied_at !== previous.applied_at
+          );
+        })
+      )
+        invalidateMatches(qc);
+      return next;
     },
     refetchInterval: (q) => (q.state.data?.runs.some(matchRunActive) ? 1000 : MATCH_RUNS_IDLE_MS),
   });

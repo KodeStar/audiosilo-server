@@ -8,8 +8,10 @@ import {
   applyRequest,
   bulkPhase,
   canApply,
+  cardRun,
   changeParts,
   firstReviewTab,
+  heldForReview,
   heldLengths,
   holdReasons,
   isChosen,
@@ -69,6 +71,46 @@ function item(over: Partial<MatchRunItem> = {}): MatchRunItem {
     ...over,
   };
 }
+
+describe('cardRun', () => {
+  const manual = run({ id: 1 });
+  const held = run({ id: 2, auto: true }, { pending: 0, review: 1 });
+  const done = run({ id: 3, auto: true, status: 'applied' });
+  const empty = run({ id: 4 }, { pending: 0, review: 0 });
+
+  it.each(['matching', 'applying'] as const)(
+    'puts the newest %s run ahead of a review',
+    (status) => {
+      const working = run({ status });
+      expect(cardRun([held, working, run({ status: 'matching' })])).toBe(working);
+    },
+  );
+
+  it('keeps the newest actionable review ahead of newer history', () => {
+    expect(cardRun([empty, done, held, manual])).toBe(held);
+    expect(cardRun([empty, done, manual])).toBe(manual);
+    const pending = run({}, { pending: 1, review: 0 });
+    expect(cardRun([done, pending])).toBe(pending);
+  });
+
+  it('falls back to the newest run or an empty history', () => {
+    expect(cardRun([empty, done])).toBe(empty);
+    expect(cardRun([])).toBeUndefined();
+  });
+
+  it('counts only unprocessed review items after a stopped apply', () => {
+    const partial = run(
+      { auto: true },
+      { auto: 5, pending: 0, review: 4, applied: 5, skipped: 1, failed: 1 },
+    );
+    expect(heldForReview(partial)).toBe(2);
+    expect(cardRun([partial, manual])).toBe(partial);
+    const finished = { ...partial, counts: { ...partial.counts, applied: 7 } };
+    expect(heldForReview(finished)).toBe(0);
+    expect(cardRun([finished, manual])).toBe(manual);
+    expect(heldForReview({ ...partial, status: 'applied' })).toBe(0);
+  });
+});
 
 describe('bulkPhase', () => {
   it('follows the newest run', () => {

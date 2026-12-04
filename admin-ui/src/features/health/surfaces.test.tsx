@@ -1,10 +1,10 @@
-import { renderHook, screen, waitFor, within } from '@testing-library/react';
+import { act, renderHook, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { keys, useScanWatcher } from '@/api/hooks';
 import { setToken } from '@/api/token';
 import { mockFetch, type MockRoute } from '@/test/fetch-mock';
-import { idle, issuesSummary, libraries } from '@/test/fixtures';
+import { idle, issuesSummary, libraries, matchRun, unmatchedSummary } from '@/test/fixtures';
 import type { MetadataSource } from '@/api/types';
 import { bookDetail } from '@/test/library-fixtures';
 import { renderApp } from '@/test/render-app';
@@ -198,6 +198,38 @@ it('offers Match automatically on the overview for the books not matched (server
     'href',
     '/admin/health?issue=unmatched',
   );
+});
+
+it('replaces the unmatched prompt while automatic matching waits or works, then refreshes its count', async () => {
+  let state = 'waiting';
+  let count = 3;
+  const calls = mockFetch(
+    signedInRoutes({
+      'GET /admin/issues': () => ({ body: unmatchedSummary(count) }),
+      'GET /admin/match-runs': () => ({
+        body: {
+          runs:
+            state === 'idle' ? [matchRun({ auto: true, status: 'applied', apply_done: 2 })] : [],
+          auto_match: { on: false, state, pending: 1 },
+          region: '',
+        },
+      }),
+    }),
+  );
+  const { queryClient } = renderApp('/');
+  const poll = () =>
+    act(() => queryClient.invalidateQueries({ queryKey: keys.matchRuns, exact: true }));
+  expect(await screen.findByText('Matching new books...')).toBeVisible();
+  expect(screen.queryByRole('link', { name: 'Match automatically' })).toBeNull();
+  state = 'working';
+  await poll();
+  expect(screen.getByText('Matching new books...')).toBeVisible();
+  state = 'idle';
+  count = 1;
+  await poll();
+  expect(await screen.findByText('1 book not matched')).toBeVisible();
+  expect(screen.queryByText('Matching new books...')).toBeNull();
+  expect(calls.some((c) => c.method === 'POST' && c.path === '/admin/match-runs')).toBe(false);
 });
 
 it('says all is well on the overview when nothing needs attention', async () => {

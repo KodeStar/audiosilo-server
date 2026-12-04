@@ -160,7 +160,8 @@ export function detailLines(e: AuditEvent, t: Translate, fmt: Formatters): Detai
     else if (DURATIONS.has(key) && typeof v === 'number')
       value = fmt.duration(v) || t('audit.value.none');
     else value = valueText(v, t, fmt);
-    out.push({ label: label(key), value });
+    const detailKey = key === 'mode' && e.action === 'book.match_auto' ? 'matchMode' : key;
+    out.push({ label: label(detailKey), value });
   }
   return out;
 }

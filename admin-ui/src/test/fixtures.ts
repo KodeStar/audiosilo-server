@@ -15,6 +15,7 @@ import type {
   IssuesSummary,
   ListeningSession,
   MetaMirrorStatus,
+  MatchRun,
   JobsState,
   ScanProgress,
   ServerInfo,
@@ -581,6 +582,36 @@ export function unmatchedSummary(n: number): IssuesSummary {
   const s = issuesSummary();
   s.categories.push({ kind: 'unmatched', count: n, ignored: 0, samples: [] });
   return s;
+}
+
+export function matchRun(over: Partial<MatchRun> = {}): MatchRun {
+  return {
+    id: 5,
+    library_id: null,
+    mode: 'match',
+    region: 'uk',
+    status: 'ready',
+    started_by: 1,
+    started_at: '2026-10-07T10:00:00Z',
+    finished_at: '2026-10-07T10:05:00Z',
+    total: 4,
+    done: 4,
+    scope: '',
+    apply_total: 0,
+    apply_done: 0,
+    applied_at: null,
+    counts: {
+      auto: 1,
+      pending: 1,
+      review: 1,
+      none: 2,
+      error: 0,
+      applied: 0,
+      skipped: 0,
+      failed: 0,
+    },
+    ...over,
+  };
 }
 
 /** One row of GET /admin/imports: sam's Audiobookshelf history, in review, not planned yet. */

@@ -1,8 +1,10 @@
+import { matchRunActive } from '@/api/hooks';
 import type {
   MatchChange,
   MatchOutcome,
   MatchRun,
   MatchRunItem,
+  MatchRunList,
   MatchRunMode,
   MatchScope,
 } from '@/api/types';
@@ -10,11 +12,21 @@ import { runtimeOff } from '@/features/book/match-model';
 import { rangeOf } from '@/features/library/books/use-selection';
 
 // Bulk matching on Health > Not matched (STYLEGUIDE.md "Health triage"): what the
-// card shows for the newest run, which books an apply takes, and how a
+// card shows, which books an apply takes, and how a
 // marketplace is named. Kept out of the components so the rules are testable.
 
 /** What the card shows: a way to start, a run working, or one waiting for review. */
 export type BulkPhase = 'idle' | 'matching' | 'ready' | 'applying';
+
+/** Only confident and review items can be applied, skipped or failed. When an
+ * admin stops an apply, some of the run's recorded review items are already done. */
+export function heldForReview(run: MatchRun): number {
+  if (run.status !== 'ready') return 0;
+  const c = run.counts;
+  const confidentDone = c.auto - c.pending;
+  const reviewDone = Math.max(0, c.applied + c.skipped + c.failed - confidentDone);
+  return Math.max(0, c.review - reviewDone);
+}
 
 export function bulkPhase(run: MatchRun | undefined): BulkPhase {
   switch (run?.status) {
@@ -23,10 +35,19 @@ export function bulkPhase(run: MatchRun | undefined): BulkPhase {
       return run.status;
     // A ready run with nothing left to apply is as good as done.
     case 'ready':
-      return run.counts.pending + run.counts.review > 0 ? 'ready' : 'idle';
+      return run.counts.pending + heldForReview(run) > 0 ? 'ready' : 'idle';
     default:
       return 'idle';
   }
+}
+
+/** The server lists runs newest first. Keep unfinished reviews ahead of run history. */
+export function cardRun(runs: readonly MatchRun[]): MatchRun | undefined {
+  return runs.find(matchRunActive) ?? runs.find((run) => bulkPhase(run) === 'ready') ?? runs[0];
+}
+
+export function matchingNewBooks(status: MatchRunList['auto_match']): boolean {
+  return status?.state === 'waiting' || status?.state === 'working';
 }
 
 /**

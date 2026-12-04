@@ -560,6 +560,52 @@ describe('a folder chosen in another browser (ADMIN-02)', () => {
 });
 
 describe('the metadata step', () => {
+  it.each([true, false])(
+    'reads the saved match-on-add switch (%s) and saves the change on Continue',
+    async (initial) => {
+      const state = settingsWithMetadata({ auto_match: initial });
+      const calls = mockFetch(
+        flowRoutes(
+          {},
+          {
+            'GET /admin/settings': { body: state },
+            'PATCH /admin/settings': { body: settingsWithMetadata({ auto_match: !initial }) },
+          },
+        ),
+      );
+      renderApp('/setup?step=metadata');
+      const toggle = await screen.findByRole('switch', {
+        name: 'Match new books when they are added',
+      });
+      expect(toggle).toHaveAttribute('aria-checked', String(initial));
+      const user = userEvent.setup();
+      await user.click(toggle);
+      expect(sent(calls, 'PATCH', '/admin/settings')).toEqual([]);
+      await user.click(screen.getByRole('button', { name: 'Continue' }));
+      await screen.findByRole('heading', { name: 'How will people reach the server?' });
+      expect(sent(calls, 'PATCH', '/admin/settings')).toEqual([
+        { metadata: { auto_match: !initial } },
+      ]);
+    },
+  );
+
+  it('honours the environment lock for matching on add', async () => {
+    const state = settingsWithMetadata(
+      { auto_match: true },
+      { 'metadata.auto_match': 'AUDIOSILO_METADATA_AUTO_MATCH' },
+    );
+    const calls = mockFetch(flowRoutes({}, { 'GET /admin/settings': { body: state } }));
+    renderApp('/setup?step=metadata');
+    const toggle = await screen.findByRole('switch', {
+      name: 'Match new books when they are added',
+    });
+    expect(toggle).toBeChecked();
+    expect(toggle).toHaveAttribute('aria-disabled', 'true');
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Continue' }));
+    await screen.findByRole('heading', { name: 'How will people reach the server?' });
+    expect(sent(calls, 'PATCH', '/admin/settings')).toEqual([]);
+  });
+
   it('leaves the switch as saved when the service is not configured', async () => {
     const off = settingsWith();
     off.metadata = { ...off.metadata, enabled: true, available: false };

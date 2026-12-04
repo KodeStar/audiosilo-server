@@ -3,7 +3,14 @@ import userEvent from '@testing-library/user-event';
 import { keys, REPORT_STATUS_POLL_MS } from '@/api/hooks';
 import { setToken } from '@/api/token';
 import { mockFetch, type MockRoute } from '@/test/fetch-mock';
-import { mirrorStatus, mirrorSystem, settingsWith, systemStatus } from '@/test/fixtures';
+import {
+  matchRun,
+  mirrorStatus,
+  mirrorSystem,
+  settingsWith,
+  settingsWithMetadata,
+  systemStatus,
+} from '@/test/fixtures';
 import { renderApp } from '@/test/render-app';
 import { patchEcho, signedInRoutes } from '@/test/routes';
 
@@ -593,6 +600,9 @@ describe('settings', () => {
     expect(toggle).toBeChecked();
     expect(await screen.findByText('Responding · 84 ms')).toBeInTheDocument();
     // An older server sends no upcoming switch: none is shown.
+    expect(
+      screen.queryByRole('switch', { name: 'Match new books when they are added' }),
+    ).toBeNull();
     expect(screen.queryByRole('switch', { name: 'Check for upcoming releases' })).toBeNull();
     expect(
       screen.queryByRole('switch', { name: 'Help complete the community database' }),
@@ -602,6 +612,75 @@ describe('settings', () => {
     expect(calls.find((c) => c.method === 'PATCH')?.body).toEqual({ metadata: { enabled: false } });
     expect(toggle).not.toBeChecked();
   });
+
+  it('saves matching on add in either direction and links the newest automatic result to Health', async () => {
+    const state = settingsWithMetadata({ auto_match: false });
+    const auto = matchRun({
+      id: 8,
+      auto: true,
+      applied_at: new Date(Date.now() - 7_200_000).toISOString(),
+    });
+    auto.counts = { ...auto.counts, auto: 12, pending: 0, applied: 12, review: 3 };
+    const calls = mockFetch(
+      routes({
+        'GET /admin/settings': { body: state },
+        'PATCH /admin/settings': patchEcho(state),
+        'GET /admin/match-runs': {
+          body: { runs: [matchRun({ id: 9 }), auto, matchRun({ id: 7, auto: true })], region: '' },
+        },
+      }),
+    );
+    renderApp('/server?topic=metadata');
+    const toggle = await screen.findByRole('switch', {
+      name: 'Match new books when they are added',
+    });
+    expect(toggle).not.toBeChecked();
+    const user = userEvent.setup();
+    await user.click(toggle);
+    expect(
+      await screen.findByText(
+        'From now on. To match the books already here, use Match automatically in Health.',
+      ),
+    ).toBeVisible();
+    expect(toggle).toBeChecked();
+    expect(toggle).toHaveAccessibleDescription(/12 filled in, 3 for you to review, 2 hr. ago/);
+    expect(screen.getByRole('link', { name: 'Not matched to community metadata' })).toHaveAttribute(
+      'href',
+      '/admin/health?issue=unmatched',
+    );
+    await user.click(toggle);
+    expect(await screen.findByText('Matching new books is off')).toBeVisible();
+    expect(toggle).not.toBeChecked();
+    expect(calls.filter((c) => c.method === 'PATCH').map((c) => c.body)).toEqual([
+      { metadata: { auto_match: true } },
+      { metadata: { auto_match: false } },
+    ]);
+  });
+
+  it.each([true, false])(
+    'explains why automatic matching cannot be changed (metadata enabled: %s)',
+    async (enabled) => {
+      const settings = settingsWithMetadata(
+        { enabled, auto_match: true },
+        enabled ? { 'metadata.auto_match': 'AUDIOSILO_METADATA_AUTO_MATCH' } : {},
+      );
+      const calls = mockFetch(routes({ 'GET /admin/settings': { body: settings } }));
+      renderApp('/server?topic=metadata');
+      const toggle = await screen.findByRole('switch', {
+        name: 'Match new books when they are added',
+      });
+      expect(toggle).toHaveAttribute('aria-disabled', 'true');
+      if (enabled) {
+        expect(toggle).toBeChecked();
+        expect(screen.getByText('Set by AUDIOSILO_METADATA_AUTO_MATCH')).toBeVisible();
+      } else {
+        expect(toggle).not.toBeChecked();
+        expect(toggle).toHaveAccessibleDescription(/Needs community metadata on/);
+      }
+      await userEvent.setup().click(toggle);
+      expect(calls.some((c) => c.method === 'PATCH')).toBe(false);
+    },
+  );
 
   it('switches the upcoming releases check, and says how its last run went', async () => {
     const base = settingsWith();

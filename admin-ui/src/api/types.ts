@@ -618,6 +618,8 @@ export interface AdminSettings {
     available: boolean;
     /** The daily upcoming-releases check (config upcoming.enabled; absent from an older server). */
     upcoming?: boolean;
+    /** Match newly added books after scanning. Absent on older servers. */
+    auto_match?: boolean;
     /**
      * How many days after its release a book still counts as new (config upcoming.window_days as
      * running; read-only; absent from an older server, which counts 90).
@@ -2541,6 +2543,8 @@ export type MatchScope = (typeof MATCH_SCOPES)[number];
 /** catalog.MatchRun (GET /admin/match-runs, /admin/match-runs/{id}). */
 export interface MatchRun {
   id: number;
+  /** The server started this match or refresh and applies its confident results. */
+  auto?: boolean;
   /** null = every library. */
   library_id: number | null;
   library_name?: string;
@@ -2589,6 +2593,7 @@ export interface MatchRun {
 export interface MatchRunList {
   runs: MatchRun[];
   region: string;
+  auto_match?: { on: boolean; state: 'idle' | 'waiting' | 'working'; pending: number };
 }
 
 /** catalog.ClearedMatches (DELETE /admin/community-matches): what a clear removed. */
