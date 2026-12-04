@@ -147,6 +147,13 @@ func (s *Scanner) Enqueue(lib catalog.Library, trigger string, startedBy *int64)
 	return j.snapshot()
 }
 
+// Busy reports whether any scan is running or queued.
+func (s *Scanner) Busy() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.jobs.running != nil || len(s.jobs.queued) > 0
+}
+
 // Jobs returns the running job (nil when idle) and the queued ones, in order.
 func (s *Scanner) Jobs() (*Job, []Job) {
 	s.mu.Lock()

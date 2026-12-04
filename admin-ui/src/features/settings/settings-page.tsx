@@ -24,7 +24,15 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { api } from '@/api/client';
-import { keys, useLibraries, useMirrorPoll, useSettings, useSystem } from '@/api/hooks';
+import {
+  keys,
+  matchRunActive,
+  useLibraries,
+  useMatchRuns,
+  useMirrorPoll,
+  useSettings,
+  useSystem,
+} from '@/api/hooks';
 import type { AdminSettings, ReportStatus, UpcomingStatus } from '@/api/types';
 import { Notice } from '@/components/notice';
 import { Page } from '@/components/page';
@@ -42,6 +50,12 @@ import { DEFAULT_SERVER_NAME } from '@/lib/server-label';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import { activeMirror, mirrorLook } from '@/features/health/system-model';
+import {
+  autoCardRun,
+  autoRetryText,
+  heldForReview,
+  stoppedRunText,
+} from '@/features/health/bulk-match-model';
 import { AudibleTopic } from '@/features/audible/audible-topic';
 import { BridgeTopic } from '@/features/bridge/bridge-topic';
 import { ImportTopic } from '@/features/imports/import-topic';
@@ -492,6 +506,16 @@ function MetadataTopic({ settings }: { settings: AdminSettings }) {
               </span>
             </SettingRow>
           ) : null}
+          {m.auto_match !== undefined && m.available ? (
+            <JobRow
+              settings={settings}
+              field="auto_match"
+              name="auto_match"
+              runText={<AutoMatchRunText on={m.auto_match} />}
+              runTextWhenOff
+              turnedOnBody={t('settings.metadata.auto_matchOnBody')}
+            />
+          ) : null}
           {m.report_unknown !== undefined && m.available ? (
             <JobRow
               settings={settings}
@@ -563,22 +587,26 @@ function MetadataTopic({ settings }: { settings: AdminSettings }) {
 }
 
 /**
- * A daily metadata job's switch (absent from an older server), which works
- * only while the lookup is on, and how its last run went: the upcoming-releases
- * check (`upcoming`) and the opt-in unknown-ASIN report (`report_unknown`).
+ * A metadata job's switch and the result of its last run.
  */
 function JobRow({
   settings,
   field,
   name,
   runText,
+  runTextWhenOff,
+  turnedOnBody,
   onTurnedOn,
 }: {
   settings: AdminSettings;
-  field: 'upcoming' | 'report_unknown';
+  field: 'upcoming' | 'auto_match' | 'report_unknown';
   /** The i18n key and element id stem: settings.metadata.<name>, <name>-switch. */
-  name: 'upcoming' | 'report';
+  name: 'upcoming' | 'auto_match' | 'report';
   runText: ReactNode;
+  /** Show runText while metadata is on even with the job off (runs it starts regardless). */
+  runTextWhenOff?: boolean;
+  /** The turned-on toast's description. */
+  turnedOnBody?: string;
   /** Called once a save has turned the job on. */
   onTurnedOn?: () => void;
 }) {
@@ -596,7 +624,7 @@ function JobRow({
           {!m.enabled ? (
             <span className="mt-1 block">{t('settings.metadata.needsMetadata')}</span>
           ) : null}
-          {on ? runText : null}
+          {on || (runTextWhenOff && m.enabled) ? runText : null}
         </>
       }
       descriptionId={`${name}-switch-desc`}
@@ -615,11 +643,52 @@ function JobRow({
           if (v) onTurnedOn?.();
           toast.add({
             title: v ? t(`settings.metadata.${name}On`) : t(`settings.metadata.${name}Off`),
+            description: v ? turnedOnBody : undefined,
             type: 'success',
           });
         }}
       />
     </SettingRow>
+  );
+}
+
+/** LibriVox imports can also produce an automatic run while match-on-add is off. */
+function AutoMatchRunText({ on }: { on: boolean }) {
+  const { t, i18n } = useTranslation();
+  const lang = i18n.resolvedLanguage ?? 'en';
+  const runs = useMatchRuns();
+  if (!runs.data) return null;
+  // The run Health's card would pick among automatic runs: the two agree on what
+  // waits for review.
+  const run = autoCardRun(runs.data.runs);
+  if (!run && !on) return null;
+  const retry = on ? autoRetryText(runs.data.auto_match, t, lang) : undefined;
+  let text: string;
+  if (!run) text = t('settings.metadata.auto_matchNever');
+  else if (matchRunActive(run)) text = t('health.bulkMatch.matchingNew');
+  else
+    text =
+      stoppedRunText(run, t, lang) ??
+      t('settings.metadata.auto_matchLast', {
+        applied: formatNumber(run.counts.applied, lang),
+        held: formatNumber(heldForReview(run), lang),
+        when: formatRecent(run.applied_at ?? run.finished_at ?? run.started_at, lang, t),
+      });
+  return (
+    <>
+      {retry ? <span className="mt-1 block">{retry}</span> : null}
+      <span className="mt-1 block">
+        {text}{' '}
+        <Link
+          to="/health/{-$section}"
+          params={{ section: undefined }}
+          search={{ issue: 'unmatched' }}
+          className="font-semibold text-brand-ink hover:underline"
+        >
+          {t('health.kind.unmatched')}
+        </Link>
+      </span>
+    </>
   );
 }
 

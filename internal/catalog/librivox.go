@@ -84,16 +84,22 @@ func (c *Catalog) FoldLibrivoxFetch(ctx context.Context, j bridge.Job) error {
 		a := &MatchAnchor{WorkID: p.WorkID, RecordingID: p.RecordingID, How: MatchHowAccepted}
 		err = writeAnchor(ctx, tx, ref, id, a, was, BookEdit{}, editor, c.ts())
 		if errors.Is(err, ErrMatchedSince) {
-			return nil // adopted, matched already: its match stays
-		}
-		if err != nil {
+			// An adopted book can have an admin's new match. Queue only the
+			// recording the fetch actually accepted.
+			var same bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM book_matches WHERE library_id=? AND path=? AND work_id=? AND recording_id=?)`, ref.LibraryID, ref.Path, p.WorkID, p.RecordingID).Scan(&same); err != nil || !same {
+				return err
+			}
+		} else if err != nil {
 			return err
 		}
 		// The match is part of the book's community chapter basis: an adopted
 		// book's check made by its identifiers is stale, and leaves its
 		// chapters (writeAnchor).
-		_, err = refreshOrSkip(ctx, tx, id)
-		return err
+		if _, err = refreshOrSkip(ctx, tx, id); err != nil {
+			return err
+		}
+		return c.queueAutoRefresh(ctx, tx, AutoMatchRefresh{Ref: ref, WorkID: p.WorkID, RecordingID: p.RecordingID, JobID: j.ID})
 	})
 	if err == nil {
 		c.changed()

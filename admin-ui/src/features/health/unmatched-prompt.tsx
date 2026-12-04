@@ -1,18 +1,19 @@
 import { Link } from '@tanstack/react-router';
 import { useTranslation } from 'react-i18next';
 import { ExternalLink, Sparkles } from 'lucide-react';
-import { useIssues } from '@/api/hooks';
+import { useIssues, useMatchRuns } from '@/api/hooks';
 import { Notice } from '@/components/notice';
 import { buttonVariants } from '@/components/ui/button';
 import { counted } from '@/lib/format';
+import { matchingNewBooks } from './bulk-match-model';
 
 /**
  * "N books not matched - Match automatically" (server#370), for the pages an
  * admin looks at first (Overview, Library > Books). It counts what Health's
  * Not matched category counts (the same summary: ignored books are left out)
  * and opens that category, where the card says what a run sends before it
- * starts. Shown only while there are such books; the server lists none while
- * community metadata is off. It never starts a run itself. `newTab` opens Health
+ * starts. A waiting or working automatic batch shows its status here instead.
+ * The server omits the category while metadata is off. `newTab` opens Health
  * in a new tab, for a page that must stay open (the setup flow's abs step), and
  * says so (an ExternalLink icon, "opens in a new tab" in its name).
  */
@@ -20,14 +21,27 @@ export function UnmatchedPrompt({ className, newTab }: { className?: string; new
   const { t, i18n } = useTranslation();
   const lang = i18n.resolvedLanguage ?? 'en';
   const issues = useIssues();
-  const n = issues.data?.categories.find((c) => c.kind === 'unmatched')?.count ?? 0;
-  if (n === 0) return null;
+  const unmatched = issues.data?.categories.find((c) => c.kind === 'unmatched');
+  const runs = useMatchRuns(Boolean(unmatched));
+  if (!unmatched || runs.isPending) return null;
+  if (matchingNewBooks(runs.data?.auto_match)) {
+    return (
+      <Notice
+        tone="info"
+        icon={Sparkles}
+        className={className}
+        role="status"
+        title={t('health.bulkMatch.matchingNew')}
+      />
+    );
+  }
+  if (!unmatched.count) return null;
   return (
     <Notice
       tone="info"
       icon={Sparkles}
       className={className}
-      title={t('health.unmatchedPrompt.title', counted(n, lang))}
+      title={t('health.unmatchedPrompt.title', counted(unmatched.count, lang))}
       actions={
         <Link
           to="/health/{-$section}"

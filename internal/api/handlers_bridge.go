@@ -68,6 +68,9 @@ func (a *API) SetBridge(b *bridge.Service) {
 			// A done LibriVox fetch's book is recorded as its recording.
 			if err := a.cat.FoldLibrivoxFetch(ctx, job); err != nil {
 				a.log.Warn("librivox: recording a fetched book failed", "job", job.ID, "err", err)
+			} else if job.State == bridge.StateDone {
+				// The fold committed the refresh with the accepted recording.
+				a.autoMatch.QueueRefresh()
 			}
 		}
 		if job.Kind == bridge.KindAudibleSync || job.Kind == bridge.KindAudiblePoll {

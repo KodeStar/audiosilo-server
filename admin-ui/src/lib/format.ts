@@ -247,6 +247,20 @@ export function formatClockTime(iso: string, lang: string): string {
   return f.format(t);
 }
 
+const hourMinuteFormats = new Map<string, Intl.DateTimeFormat>();
+
+/** A time of day to the minute ("2:20 PM"), for a time later today. "" if unparsable. */
+export function formatHourMinute(iso: string, lang: string): string {
+  const t = Date.parse(iso);
+  if (Number.isNaN(t)) return '';
+  let f = hourMinuteFormats.get(lang);
+  if (!f) {
+    f = new Intl.DateTimeFormat(lang, { hour: 'numeric', minute: '2-digit' });
+    hourMinuteFormats.set(lang, f);
+  }
+  return f.format(t);
+}
+
 const dayFormats = new Map<string, Intl.DateTimeFormat>();
 
 /**

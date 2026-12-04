@@ -656,7 +656,7 @@ describe('a book matched to a store listing (server#320)', () => {
     expect(link).toHaveAttribute('href', 'https://meta.audiosilo.app/work?id=a-guild-book');
     // Once its /meta answer shows the recording is no LibriVox one.
     expect(
-      await screen.findByText(/No ASIN or ISBN: matched to its store listing by a bulk match/),
+      await screen.findByText(/No ASIN or ISBN\. Matched automatically to its store listing \d/),
     ).toBeInTheDocument();
     const user = userEvent.setup();
     await user.click(screen.getByRole('button', { name: 'Unlink' }));
@@ -710,7 +710,7 @@ describe('a book matched to a store listing (server#320)', () => {
 
   it.each([
     ['accepted', /^Matched to its LibriVox recording \d/],
-    ['auto', /^Matched to its LibriVox recording by a bulk match/],
+    ['auto', /^Matched automatically to its LibriVox recording \d/],
   ] as const)(
     'says a %s LibriVox match is matched to its LibriVox recording',
     async (how, line) => {
@@ -785,12 +785,12 @@ describe('a book matched to a store listing (server#320)', () => {
     expect(screen.getByRole('button', { name: 'Unlink' })).toBeInTheDocument();
   });
 
-  it('says a bulk match matched a book with an ASIN', async () => {
+  it('says a book with an ASIN was matched automatically', async () => {
     const detail = matchedDetail({ asin: 'B00ASIN001' });
     detail.community_match!.how = 'auto';
     mockFetch(routes(detail));
     renderApp(URL);
-    expect(await screen.findByText(/^Matched by a bulk match \d/)).toBeInTheDocument();
+    expect(await screen.findByText(/^Matched automatically \d/)).toBeInTheDocument();
   });
 
   it('leaves out the recording row when the match names none', async () => {

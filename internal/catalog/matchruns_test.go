@@ -559,3 +559,240 @@ func TestUnlinkSetsMatchedSeriesDue(t *testing.T) {
 		t.Fatalf("resolved_at = %v, want %v", got, want)
 	}
 }
+
+func TestNewBooksAfter(t *testing.T) {
+	t.Parallel()
+	c, ctx := newTestCatalog(t)
+	lib, _ := c.CreateLibrary(ctx, Library{Name: "Books", Root: "/books"})
+	pods, _ := c.CreateLibrary(ctx, Library{Name: "Pods", Root: "/pods", Kind: KindPodcasts})
+	add := func(b *Book) int64 {
+		t.Helper()
+		id, err := c.UpsertBook(ctx, b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	after := add(scannedBook(lib.ID, "Old"))
+	want := []int64{add(scannedBook(lib.ID, "New"))}
+	add(scannedBook(pods.ID, "Episode"))
+	for _, field := range []string{FieldASIN, FieldISBN, "tag_asin", "tag_isbn"} {
+		b := scannedBook(lib.ID, field)
+		switch field {
+		case FieldASIN:
+			b.ASIN = "B0MATCH001"
+		case FieldISBN:
+			b.ISBN = "9780553418026"
+		case "tag_asin":
+			b.TagASIN = "B0MATCH001"
+		case "tag_isbn":
+			b.TagISBN = "9780553418026"
+		}
+		want = append(want, add(b))
+	}
+	add(scannedBook(lib.ID, "Recorded"))
+	if err := c.EditBook(ctx, lib.ID, "Recorded", BookEdit{Match: &MatchAnchor{WorkID: "known", How: MatchHowAccepted}, Source: SourceCommunity}); err != nil {
+		t.Fatal(err)
+	}
+	last := add(scannedBook(lib.ID, "Ignored"))
+	if err := c.IgnoreIssue(ctx, IssueUnmatched, []Ref{{LibraryID: lib.ID, Path: "Ignored"}}, seedUser(t, c, ctx)); err != nil {
+		t.Fatal(err)
+	}
+	books, maxID, err := c.NewBooksAfter(ctx, after)
+	var got []int64
+	for _, b := range books {
+		got = append(got, b.ID)
+	}
+	if err != nil || maxID != last || !slices.Equal(got, want) {
+		t.Fatalf("after %d got %+v, max %d, err %v", after, books, maxID, err)
+	}
+	if n, err := c.CountNewBooksAfter(ctx, after); err != nil || n != len(want) {
+		t.Fatalf("pending %d, %v", n, err)
+	}
+}
+
+func TestAutoMatchHistory(t *testing.T) {
+	t.Parallel()
+	c, ctx := newTestCatalog(t)
+	for _, auto := range []bool{false, true} {
+		for range maxMatchRuns + 2 {
+			id, err := c.StartMatchRun(ctx, MatchRun{Mode: MatchModeMatch, Auto: auto})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := c.FinishMatching(ctx, id, MatchReady, ""); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	runs, err := c.ListMatchRuns(ctx)
+	if err != nil || len(runs) != 2*maxMatchRuns {
+		t.Fatalf("kept %d: %v", len(runs), err)
+	}
+	for i, run := range runs {
+		if run.Auto != (i < maxMatchRuns) {
+			t.Fatalf("run %d: %+v", i, run)
+		}
+	}
+	// An automatic run still holding a review outlives the history: the
+	// cursor has passed its books.
+	lib, err := c.CreateLibrary(ctx, Library{Name: "Books", Root: "/books"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.UpsertBook(ctx, &Book{LibraryID: lib.ID, RelPath: "Held", Title: "Held", IsFolder: true}); err != nil {
+		t.Fatal(err)
+	}
+	held, err := c.StartMatchRun(ctx, MatchRun{Mode: MatchModeMatch, Auto: true, Total: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.RecordMatchItem(ctx, held, &MatchRunItem{LibraryID: lib.ID, Path: "Held", Outcome: OutcomeReview}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.FinishMatching(ctx, held, MatchReady, ""); err != nil {
+		t.Fatal(err)
+	}
+	for range maxMatchRuns + 1 {
+		id, err := c.StartMatchRun(ctx, MatchRun{Mode: MatchModeMatch, Auto: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.FinishMatching(ctx, id, MatchReady, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := c.GetMatchRun(ctx, held); err != nil {
+		t.Fatalf("held review pruned: %v", err)
+	}
+	// Once its book is matched (by hand, say) the review has nothing left to
+	// offer, and the history drops it as any other.
+	if err := c.EditBook(ctx, lib.ID, "Held", BookEdit{Source: SourceCommunity, Match: &MatchAnchor{WorkID: "w", How: MatchHowAccepted}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.StartMatchRun(ctx, MatchRun{Mode: MatchModeMatch, Auto: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.GetMatchRun(ctx, held); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("matched book's review kept: %v", err)
+	}
+	// A restart settles an automatic run as an admin's: matching with books
+	// left is interrupted, applying is ready.
+	for _, applying := range []bool{false, true} {
+		id, err := c.StartMatchRun(ctx, MatchRun{Mode: MatchModeMatch, Auto: true, Total: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := MatchInterrupted
+		if applying {
+			if err := c.BeginAutoApply(ctx, id, "overwrite", 0); err != nil {
+				t.Fatal(err)
+			}
+			want = MatchReady
+		}
+		if err := c.InterruptMatchRuns(ctx); err != nil {
+			t.Fatal(err)
+		}
+		got, err := c.GetMatchRun(ctx, id)
+		if err != nil || got.Status != want {
+			t.Fatalf("settle: %+v %v", got, err)
+		}
+		if err := c.InterruptMatchRuns(ctx); err != nil {
+			t.Fatal(err)
+		}
+		var audits int
+		if err := c.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_events WHERE action='book.match_auto' AND via='system' AND json_extract(details,'$.run')=?`, id).Scan(&audits); err != nil || audits != 1 {
+			t.Fatalf("recovered run has %d audit events: %v", audits, err)
+		}
+	}
+}
+
+func TestFinishAutoApply(t *testing.T) {
+	t.Parallel()
+	c, ctx := newTestCatalog(t)
+	lib, _ := c.CreateLibrary(ctx, Library{Name: "Books", Root: "/books"})
+	for _, held := range []bool{false, true} {
+		id, err := c.StartMatchRun(ctx, MatchRun{Mode: MatchModeMatch, Auto: true, Total: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		outcome, want := OutcomeNone, MatchApplied
+		if held {
+			outcome, want = OutcomeReview, MatchReady
+		}
+		if err := c.RecordMatchItem(ctx, id, &MatchRunItem{LibraryID: lib.ID, Path: "Book", Outcome: outcome}); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.BeginAutoApply(ctx, id, "overwrite", 0); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.FinishAutoApply(ctx, id, false); err != nil {
+			t.Fatal(err)
+		}
+		got, err := c.GetMatchRun(ctx, id)
+		if err != nil || got.Status != want || got.AppliedAt == nil || got.StartedBy != nil {
+			t.Fatalf("finished %+v %v", got, err)
+		}
+		if !held {
+			continue
+		}
+		// A restart while the admin applies the held items leaves the run
+		// ready, its review still to apply, as an admin run's.
+		if err := c.BeginApply(ctx, id, "overwrite", 1); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.InterruptMatchRuns(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := c.GetMatchRun(ctx, id); err != nil || got.Status != MatchReady {
+			t.Fatalf("restart during the admin's apply %+v %v", got, err)
+		}
+		if err := c.BeginApply(ctx, id, "overwrite", 1); err != nil {
+			t.Fatalf("apply again: %v", err)
+		}
+	}
+}
+
+// A run's failed books are those whose lookup failed and those whose apply
+// failed: the on-add cursor passed both, so automatic matching asks again.
+func TestMatchRunFailedBooks(t *testing.T) {
+	t.Parallel()
+	c, ctx := newTestCatalog(t)
+	lib, err := c.CreateLibrary(ctx, Library{Name: "Books", Root: "/books"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := map[string]int64{}
+	for _, path := range []string{"Lookup", "Apply", "Applied", "Held"} {
+		if ids[path], err = c.UpsertBook(ctx, &Book{LibraryID: lib.ID, RelPath: path, Title: path, IsFolder: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run, err := c.StartMatchRun(ctx, MatchRun{Mode: MatchModeMatch, Auto: true, Total: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	outcomes := map[string]string{"Lookup": OutcomeError, "Apply": OutcomeAuto, "Applied": OutcomeAuto, "Held": OutcomeReview}
+	for _, path := range []string{"Lookup", "Apply", "Applied", "Held"} {
+		if err := c.RecordMatchItem(ctx, run, &MatchRunItem{LibraryID: lib.ID, Path: path, Outcome: outcomes[path]}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	items, err := c.MatchItemsToApply(ctx, run, "overwrite", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range items {
+		applied := ItemApplied
+		if it.Path == "Apply" {
+			applied = ItemFailed
+		}
+		if err := c.MarkMatchItem(ctx, run, it.ID, applied, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := c.MatchRunFailedBooks(ctx, run)
+	if err != nil || !slices.Equal(got, []int64{ids["Lookup"], ids["Apply"]}) {
+		t.Fatalf("failed books %v, want Lookup and Apply: %v", got, err)
+	}
+}

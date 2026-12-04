@@ -954,7 +954,7 @@ export const api = {
       'GET',
       `/admin/books/match-proposal${bookQuery({ library_id: libraryId, path, work_id: work, recording_id: recording, ...by })}`,
     ),
-  /** Bulk matching: the kept runs, newest first, and the marketplace a new one prefers. */
+  /** Match history, preferred marketplace and automatic matching status. */
   matchRuns: () => request<MatchRunList>('GET', '/admin/match-runs'),
   /** Starts matching every unmatched book (of one library), or a repick, in the background. */
   startMatchRun: (opts: { library_id?: number; mode?: MatchRunMode }) =>

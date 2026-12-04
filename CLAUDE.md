@@ -137,6 +137,7 @@ internal/covercolors/ the background cover colour pass: Runner reads the colour 
 internal/upcoming/    upcoming releases (Track U1): Classify (pure: preorder, released, missing), the daily job (Runner: Run/Kick/Wake, silent first-run baseline, book_released once per work via upcoming_announced) and List (GET /me/upcoming); announce.go: Announce, a run's book_released event; ics.go: ICS (Track U3, pure: the list as the calendar feed); see Upcoming releases in CONVENTIONS.md
 internal/coverage/    the opt-in daily report of unknown Audible ASINs (LibraForge C3, metadata.report_unknown): Runner (Run/Wake/RunOnce: candidates from catalog.UnknownASINCandidates, meta.Service.KnownASIN lookups (only a 404 is unknown), the POST via meta.Service.ReportUnknownASINs, quiet week on not_offered); see Unknown ASIN report in CONVENTIONS.md
 internal/pool/        Each: work over a list a few items at a time (the background jobs that wait on the community service share it); schedule.go: WhileOn (a run cancelled once its switch goes off) and Jittered, the daily jobs' (coverage, upcoming); WaitReady, a job's first run held while the metadata's local copy loads (chaptercheck, upcoming); pass.go: PassRunner, a background pass on an interval and on a settled Kick (chaptercheck, covercolors), Settle (upcoming's too) and FailureStreak
+internal/automatch/   matches newly indexed books after scans settle, refreshing arrivals with their own ASIN or ISBN (never a file tag's) and accepted LibriVox recordings by recording id through the shared match runner (server#649)
 internal/matchrun/    bulk community matching (Health > Not matched): a background run matches every unmatched book (or repicks community ASINs for the preferred marketplace, or refreshes the details of matched books by their ASIN/ISBN, else their recorded community work), records each book's best candidate for review, and applies the admin's picks under a scope, recording the match (`book_matches`) with the fields (plan.go is the one statement of what each scope writes; Classify's E6 rule applies a store listing with no ASIN/ISBN unasked on firmer ground)
 internal/importer/    listening imports from Audiobookshelf (admin, v1): the read-only ABS client (abs.go: http/https only, same-host redirects, /status identifies ABS before the token is sent, size caps, timeouts; no private-address block - the routes are admin-only), the normalized payload, the path/ASIN/ISBN/title matcher (match.go), the pure planner (plan.go), ABS's ASIN/ISBN carried as match hints for every book it pairs, all-access (identifiers.go, `book_hints`) and the background fetch/review/apply (service.go); abstest/ is a fake ABS serving recorded 2.37.1 responses (tests only)
 internal/toolfetch/   on-demand ffmpeg/ffprobe download+cache (<data>/tools) when none is local; Version reads a tool's -version
@@ -380,6 +381,8 @@ Routes `/me/queue`, `/me/collections/**`, `/me/share-targets` (`handlers_queue.g
 `items` / `user_ids` array is 400, never "empty it"; a viewer disabled since being shared
 stays in `shared_with` and may be sent back; capabilities `queue`, `collections`).
 
+`0099` marks automatic rows in `match_runs`. The `auto_match` row in `server_state` holds their book id watermark, pending identified arrivals, queued LibriVox refreshes and retry time.
+
 Book identity carries `author`/`series`/`title` plus optional `asin`/`isbn` so a
 future metadata site can attach enrichment without reshaping the schema. The
 `books` metadata columns are the effective values (scan, then an Audiobookshelf
@@ -408,6 +411,7 @@ keep this index in step (one line per topic).
   - Web player at `/web`
   - Admin console (`admin-ui/` + `internal/web/adminui`)
   - Community metadata lookup (Phase 1.5, `internal/meta`)
+  - Automatic match on add (server#649, `internal/automatch`, `0099`)
   - Upcoming releases (Track U1, `internal/upcoming`: the job, silent baseline, `upcoming_announced`, `book_released`; U3: the `feed` token, `releases.ics`, the Upcoming cover)
   - Unknown ASIN report (LibraForge C3, `internal/coverage`, `0068`: opt-in `metadata.report_unknown`, candidates, lookups, the POST and what it carries, https only, no redirects, quiet week, demo skip)
   - Native deep-link association

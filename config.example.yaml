@@ -257,6 +257,11 @@ metadata:
   # no reports (an older one, or intake off) is left alone for a week. Never on
   # a demo server. [AUDIOSILO_METADATA_REPORT_UNKNOWN]
   report_unknown: false
+  # Match new books after a scan (Settings > Community metadata). The default
+  # is on only when the server starts with no config.yaml (a new install); a
+  # config.yaml without the key, an upgraded server's or a copy of this file,
+  # reads off. [AUDIOSILO_METADATA_AUTO_MATCH]
+  # auto_match: true
 
 # Upcoming releases: once a day the server reads the community metadata for the
 # series it holds and works out, for each listener, the preorders, recent

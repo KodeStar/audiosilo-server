@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -15,6 +16,7 @@ import (
 	"github.com/kodestar/audiosilo-server/internal/catalog"
 	"github.com/kodestar/audiosilo-server/internal/config"
 	"github.com/kodestar/audiosilo-server/internal/matchrun"
+	"github.com/kodestar/audiosilo-server/internal/testwait"
 )
 
 // matchRunMetaserve answers works/match by the book's title: "Martian" is a
@@ -664,4 +666,212 @@ func TestMatchRunPreviewCountsApplySelection(t *testing.T) {
 		t.Fatalf("apply = %d %s", resp.StatusCode, body)
 	}
 	e.api.matchRuns.Wait()
+}
+
+// runAutoMatch starts the same scheduler as the launcher and joins its in-flight
+// work before the test database closes.
+func runAutoMatch(t *testing.T, a *API) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	done := a.StartAutoMatch(ctx)
+	t.Cleanup(func() { cancel(); <-done })
+}
+
+func awaitAutoRun(t *testing.T, e *testEnv, mode string) catalog.MatchRun {
+	t.Helper()
+	var found catalog.MatchRun
+	testwait.Eventually(t, "automatic "+mode, 90*time.Second, func() bool {
+		runs, err := e.cat.ListMatchRuns(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, run := range runs {
+			if run.Auto && run.Mode == mode && (run.Status == catalog.MatchReady || run.Status == catalog.MatchApplied) {
+				st, err := e.api.autoMatch.Status(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				found = run
+				return st.State == "idle"
+			}
+		}
+		return false
+	})
+	return found
+}
+
+func TestAutoMatchOnAdd(t *testing.T) {
+	t.Parallel()
+	e, admin, _, lib := newMatchRunEnv(t, "uk")
+	ctx := t.Context()
+	setting := func(on bool) {
+		t.Helper()
+		resp, body := e.do(t, "PATCH", "/api/v1/admin/settings", admin, fmt.Sprintf(`{"metadata":{"auto_match":%t}}`, on))
+		var settings struct{ Metadata map[string]any }
+		decodeInto(t, body, &settings)
+		if resp.StatusCode != http.StatusOK || settings.Metadata["auto_match"] != on {
+			t.Fatalf("settings = %d %s", resp.StatusCode, body)
+		}
+	}
+	setting(true) // the two books already here stay out of the batch
+	runAutoMatch(t, e.api)
+	add := func(path, title string) {
+		t.Helper()
+		_, err := e.cat.UpsertBook(ctx, &catalog.Book{LibraryID: lib, RelPath: path, IsFolder: true, Title: title, Author: "Tag Author", Duration: 634 * 60, AddedAt: "2026-01-01"})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("New/Martian", "The Martian (tags)")
+	add("New/Obscure", "Obscure")
+	add("Edited/Martian", "Martian")
+	if err := e.cat.EditBook(ctx, lib, "Edited/Martian", catalog.BookEdit{Set: map[string]string{"author": "My credit"}}); err != nil {
+		t.Fatal(err)
+	}
+	list := func(state string, pending int) {
+		t.Helper()
+		resp, body := e.do(t, "GET", "/api/v1/admin/match-runs", admin, "")
+		var envelope struct {
+			Runs      []catalog.MatchRun
+			AutoMatch struct {
+				On      bool
+				State   string
+				Pending int
+			} `json:"auto_match"`
+		}
+		decodeInto(t, body, &envelope)
+		if resp.StatusCode != http.StatusOK || envelope.AutoMatch.State != state || envelope.AutoMatch.Pending != pending || envelope.AutoMatch.On != e.api.config().Metadata.AutoMatch {
+			t.Fatalf("list = %d %s", resp.StatusCode, body)
+		}
+		if state == "idle" && (len(envelope.Runs) != 1 || !envelope.Runs[0].Auto) {
+			t.Fatalf("runs = %s", body)
+		}
+	}
+	list("waiting", 3)
+	run := awaitAutoRun(t, e, catalog.MatchModeMatch)
+	if run.Status != catalog.MatchApplied || run.Total != 3 || run.Counts.Applied != 2 || run.Counts.None != 1 || run.StartedBy != nil {
+		t.Fatalf("automatic run %+v", run)
+	}
+	st, err := e.cat.BookMatchState(ctx, lib, "New/Martian")
+	if err != nil || st.Anchor.How != catalog.MatchHowAuto || st.Title != "The Martian" || st.Fields["title"].Source != catalog.SourceCommunity || st.Fields["narrator"].Value != "R. C. Bray" {
+		t.Fatalf("applied %+v %v", st, err)
+	}
+	var systemSet bool
+	if err := e.db.QueryRowContext(ctx, `SELECT set_by IS NULL FROM book_matches WHERE library_id=? AND path=?`, lib, "New/Martian").Scan(&systemSet); err != nil || !systemSet {
+		t.Fatalf("system set_by %t %v", systemSet, err)
+	}
+	if st, err = e.cat.BookMatchState(ctx, lib, "Edited/Martian"); err != nil || st.Author != "My credit" || st.Fields["narrator"].Source != catalog.SourceCommunity {
+		t.Fatalf("locked %+v %v", st, err)
+	}
+	for _, path := range []string{"New/Obscure", "Andy Weir/The Martian"} {
+		if m, err := e.cat.BookMatchAt(ctx, lib, path); err != nil || m != nil {
+			t.Fatalf("unexpected match at %s: %+v %v", path, m, err)
+		}
+	}
+	list("idle", 0)
+	events, _, err := e.cat.ListAudit(ctx, catalog.AuditFilter{Area: "book"})
+	if err != nil || len(events) != 1 || events[0].Action != "book.match_auto" || events[0].Via != catalog.ViaSystem || events[0].ActorID != nil {
+		t.Fatalf("audit %+v %v", events, err)
+	}
+	want := map[string]any{"run": float64(run.ID), "mode": "match", "books": float64(3), "applied": float64(2), "held": float64(0)}
+	if !maps.Equal(events[0].Details, want) {
+		t.Fatalf("audit details %+v", events[0].Details)
+	}
+	setting(false)
+	add("While off", "The Martian")
+	list("idle", 0)
+	setting(true)
+	list("idle", 0)
+}
+
+func TestIdentifiedArrivalOnBookPage(t *testing.T) {
+	t.Parallel()
+	e, admin, _, lib := newMatchRunEnv(t, "uk")
+	resp, body := e.do(t, "PATCH", "/api/v1/admin/settings", admin, `{"metadata":{"auto_match":true}}`)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("enable automatic matching: %d %s", resp.StatusCode, body)
+	}
+	for _, b := range []catalog.Book{
+		{RelPath: "Known ASIN", Title: "File title", ASIN: "B0US000001"},
+		{RelPath: "Unknown ASIN", Title: "The Martian by title", ASIN: "B0UNKNOWN1"},
+	} {
+		b.LibraryID, b.IsFolder, b.Duration = lib, true, 634*60
+		if _, err := e.cat.UpsertBook(t.Context(), &b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runAutoMatch(t, e.api)
+	run := awaitAutoRun(t, e, catalog.MatchModeRefresh)
+	if run.Total != 2 || run.Counts.Applied != 1 || run.Counts.None != 1 {
+		t.Fatalf("identifier refresh %+v", run)
+	}
+	for _, path := range []string{"Known ASIN", "Unknown ASIN"} {
+		resp, body := e.do(t, "GET", bookEditURL(lib, path), admin, "")
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("book page: %d %s", resp.StatusCode, body)
+		}
+		var detail catalog.AdminBookDetail
+		decodeInto(t, body, &detail)
+		m := detail.CommunityMatch
+		if path == "Known ASIN" {
+			if m == nil || m.How != catalog.MatchHowAuto || m.MatchedAt == "" || m.RecordingID != "bray" ||
+				detail.Book.Title != "The Martian" || detail.Book.ASIN != "B0US000001" || detail.Fields["narrator"].Value != "R. C. Bray" {
+				t.Fatalf("refreshed book: %s", body)
+			}
+		} else if m != nil || detail.Book.Title != "The Martian by title" || detail.Book.ASIN != "B0UNKNOWN1" {
+			t.Fatalf("unknown identifier fell back to a title match: %s", body)
+		}
+	}
+}
+
+// The run history still answers when the automatic matching status can't be
+// read: the console treats auto_match as optional, not the whole list.
+func TestMatchRunsListWithoutAutoStatus(t *testing.T) {
+	t.Parallel()
+	e, admin, _, _ := newMatchRunEnv(t, "uk")
+	// The status reads its state from server_state, the history does not.
+	if _, err := e.db.ExecContext(t.Context(), `DROP TABLE server_state`); err != nil {
+		t.Fatal(err)
+	}
+	resp, body := e.do(t, "GET", "/api/v1/admin/match-runs", admin, "")
+	var list map[string]json.RawMessage
+	decodeInto(t, body, &list)
+	if resp.StatusCode != http.StatusOK || list["runs"] == nil || list["auto_match"] != nil {
+		t.Fatalf("list = %d %s", resp.StatusCode, body)
+	}
+}
+
+// While an outage holds automatic runs back, the list says until when and
+// why, for the console's line; nothing while none holds.
+func TestMatchRunsListShowsAutoBackoff(t *testing.T) {
+	t.Parallel()
+	e, admin, _, _ := newMatchRunEnv(t, "uk")
+	type status struct {
+		RetryAt     *time.Time `json:"retry_at"`
+		RetryReason string     `json:"retry_reason"`
+	}
+	read := func() status {
+		t.Helper()
+		resp, body := e.do(t, "GET", "/api/v1/admin/match-runs", admin, "")
+		var list struct {
+			AutoMatch *status `json:"auto_match"`
+		}
+		decodeInto(t, body, &list)
+		if resp.StatusCode != http.StatusOK || list.AutoMatch == nil {
+			t.Fatalf("list = %d %s", resp.StatusCode, body)
+		}
+		return *list.AutoMatch
+	}
+	if st := read(); st.RetryAt != nil || st.RetryReason != "" {
+		t.Fatalf("no hold: %+v", st)
+	}
+	at := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+	if err := e.cat.UpdateAutoMatch(t.Context(), func(s *catalog.AutoMatchState) {
+		s.RetryAfter, s.RetryReason = at, "metadata_unavailable"
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if st := read(); st.RetryAt == nil || !st.RetryAt.Equal(at) || st.RetryReason != "metadata_unavailable" {
+		t.Fatalf("hold: %+v", st)
+	}
 }

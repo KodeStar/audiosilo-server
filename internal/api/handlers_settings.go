@@ -132,7 +132,29 @@ func (a *API) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not save settings")
 		return
 	}
+	if next.Metadata.AutoMatch != cur.Metadata.AutoMatch {
+		// Save and publish one switch change under settingsMu. Complete the
+		// cursor write even when the client disconnects after the file was saved.
+		ctx := context.WithoutCancel(r.Context())
+		if next.Metadata.AutoMatch {
+			err = a.autoMatch.SwitchedOn(ctx)
+		} else {
+			err = a.autoMatch.SwitchedOff(ctx)
+		}
+		if err != nil {
+			if restoreErr := cur.Save(); restoreErr != nil {
+				a.log.Error("restore settings failed", "err", restoreErr)
+			}
+			a.writeCatalogError(w, err, "prime automatic matching", "could not save settings")
+			return
+		}
+	}
 	a.live.Store(newLiveConfig(next, a.boot))
+	if next.Metadata.Enabled != cur.Metadata.Enabled {
+		a.autoMatch.MetadataChanged(next.Metadata.Enabled)
+	} else if next.Metadata.AutoMatch != cur.Metadata.AutoMatch {
+		a.autoMatch.Kick()
+	}
 	// A module turned on starts its background work, one turned off stops
 	// (without waiting for it), now that the live config says so.
 	a.syncModules()

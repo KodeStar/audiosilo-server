@@ -339,8 +339,8 @@ func (w Writes) after(st *catalog.MatchState, field string) string {
 // tidy it (tidyTitle). Never: a value the book already has, an admin's own edit,
 // a series position for a series the book won't have, or a cover over any the
 // book has. Every scope records p's work and recording as the book's community
-// match when that is not the one it has (a refresh only heals one: planRefresh;
-// see planFor).
+// match when that is not the one it has. An on-add refresh records a first
+// match this way. An admin refresh can heal an existing match (planRefresh).
 func Plan(scope string, st *catalog.MatchState, p catalog.MatchProposal) Writes {
 	w, _ := planBook(scope, st, p)
 	return w
@@ -512,6 +512,18 @@ func planFor(mode, scope string, st *catalog.MatchState, it *catalog.MatchRunIte
 		}
 		return w
 	case catalog.MatchModeRefresh:
+		if p.Arrival != nil {
+			if it.Detail == DetailCoverPending {
+				// The first apply recorded this match before its cover stopped.
+				sameIDs := st.ArrivalIdentifiers == *p.Arrival
+				sameMatch := st.Anchor.WorkID == p.WorkID && st.Anchor.RecordingID == p.RecordingID
+				return Writes{Cover: sameIDs && sameMatch && st.CoverMissing && p.CoverURL != ""}
+			}
+			if st.Anchor.WorkID != "" || st.ArrivalIdentifiers != *p.Arrival {
+				return Writes{}
+			}
+			return Plan(scope, st, p)
+		}
 		foundBy, missed := splitFallback(p.FoundBy)
 		if missed != "" && (hasEditedIdentifier(st) || missed != fallbackIdentifiers(st.Fields[catalog.FieldASIN].Value, st.Fields[catalog.FieldISBN].Value)) {
 			return Writes{}

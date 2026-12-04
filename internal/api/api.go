@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/kodestar/audiosilo-server/internal/auth"
+	"github.com/kodestar/audiosilo-server/internal/automatch"
 	"github.com/kodestar/audiosilo-server/internal/bridge"
 	"github.com/kodestar/audiosilo-server/internal/catalog"
 	"github.com/kodestar/audiosilo-server/internal/chaptercheck"
@@ -75,6 +76,7 @@ type API struct {
 	mirror *metamirror.Mirror
 	// matchRuns runs bulk community matching (Health > Not matched).
 	matchRuns *matchrun.Runner
+	autoMatch *automatch.Runner
 	// imports runs listening imports from Audiobookshelf (handlers_import.go).
 	imports *importer.Service
 	// chapterChecks fits community chapter lists onto books in the background
@@ -429,6 +431,12 @@ func New(cfg *config.Config, authSvc *auth.Service, cat *catalog.Catalog, scanne
 	a.coverColors = covercolors.New(cat, a.colorCover, log)
 	cat.OnBookChange(a.coverColors.Kick)
 	a.matchRuns = matchrun.New(cat, matcher, a.saveMatchCover, a.metadataOn, log)
+	a.autoMatch = automatch.New(cat, a.matchRuns, automatch.Options{
+		On: func() bool { return a.config().Metadata.AutoMatch }, Metadata: a.metadataOn,
+		Region: func() string { return a.config().Metadata.PreferredRegion() }, ScansBusy: scanner.Busy,
+		Loaded: a.mirrorLoaded, Log: log,
+	})
+	cat.OnBookChange(a.autoMatch.Kick)
 	a.live.Store(newLiveConfig(cfg, cfg))
 	a.discovery = a.newDiscovery()
 	a.playerSource = web.PlayerSource(cfg.WebDir)
@@ -619,6 +627,14 @@ func (a *API) StartUpcoming(ctx context.Context) {
 	if a.upcoming != nil {
 		go a.upcoming.Run(ctx)
 	}
+}
+
+// StartAutoMatch runs automatic matches under the server lifetime. The launcher
+// joins the scheduler before closing the catalog.
+func (a *API) StartAutoMatch(ctx context.Context) <-chan struct{} {
+	done := make(chan struct{})
+	go func() { defer close(done); a.autoMatch.Run(ctx) }()
+	return done
 }
 
 // StartCoverage starts the daily unknown-ASIN report (coverage.Runner.Run) for

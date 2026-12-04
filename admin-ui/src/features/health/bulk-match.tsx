@@ -11,7 +11,6 @@ import { ArrowRight, Check, ExternalLink, LoaderCircle, Sparkles } from 'lucide-
 import { api } from '@/api/client';
 import {
   invalidateIssues,
-  invalidateMatches,
   keys,
   matchRunActive,
   useAllMatchRunItems,
@@ -70,11 +69,14 @@ import { cn } from '@/lib/utils';
 import {
   NO_PICKS,
   answeredCount,
+  autoRetryText,
   applyRequest,
   bulkPhase,
   canApply,
+  cardRun,
   changeParts,
   firstReviewTab,
+  heldForReview,
   heldLengths,
   holdReasons,
   isChosen,
@@ -82,10 +84,12 @@ import {
   picksForScope,
   isPickable,
   leaveOut,
+  matchingNewBooks,
   runFraction,
   runProgress,
   seesNotFound,
   stoppedEarly,
+  stoppedRunText,
   togglePick,
   togglePickRange,
   withId,
@@ -96,13 +100,13 @@ import {
 
 /**
  * Health > Not matched: match every unmatched book in one pass (STYLEGUIDE.md
- * "Health triage"). A run only looks; the admin reviews what it found, chooses
+ * "Health triage"). For a manual run the admin reviews what it found, chooses
  * how much it may write, and applies it. A repick run switches books matched
  * earlier to the preferred marketplace's ASIN, and a refresh run looks the books
  * that already have an ASIN or ISBN up by it, and books matched to a store listing
  * by their recorded community work, to fill in their details (an identifier alone,
  * from an enrichment or an ids-only apply, brought none). Runs work on the server,
- * so the card follows the newest one by polling, whoever started it. On Health's
+ * so the card follows the working run, then the newest open review. On Health's
  * unknown-ASIN category (`issue`), the card starts the one run that matches those
  * books by their title, never replacing an ASIN an admin set (server#392).
  */
@@ -123,27 +127,19 @@ export function BulkMatch({
   const lang = i18n.resolvedLanguage ?? 'en';
   const qc = useQueryClient();
   const runs = useMatchRuns();
-  const run = runs.data?.runs[0];
+  const run = cardRun(runs.data?.runs ?? []);
+  const autoBusy = matchingNewBooks(runs.data?.auto_match);
+  const autoRetry = runs.data?.auto_match?.on
+    ? autoRetryText(runs.data.auto_match, t, lang)
+    : undefined;
   const region = runs.data?.region ?? '';
   const phase = bulkPhase(run);
   const [libraryId, setLibraryId] = useState(0);
   const [busy, setBusy] = useState(false);
-  const [reviewing, setReviewing] = useState(false);
-
-  // An apply that stops has changed books: they leave "Not matched", and their
-  // pages, lists and covers are stale. Keyed on the run's state, not on having
-  // seen it working (a small apply can finish between two polls); matching
-  // alone changes no book.
-  const active = matchRunActive(run);
-  const stamp = run ? `${run.id}:${run.status}:${run.apply_done}` : '';
-  const applied = (run?.apply_done ?? 0) > 0;
-  const seen = useRef(stamp);
-  useEffect(() => {
-    if (seen.current && stamp !== seen.current && !active && applied) {
-      invalidateMatches(qc);
-    }
-    seen.current = stamp;
-  }, [stamp, active, applied, qc]);
+  const [reviewId, setReviewId] = useState<number>();
+  // A background batch may take over the card while the admin is choosing books.
+  const review = reviewId === undefined ? run : runs.data?.runs.find((r) => r.id === reviewId);
+  const adminReview = run?.auto && runs.data?.runs.find((r) => !r.auto && bulkPhase(r) === 'ready');
 
   // Start over runs the same books again: the run's library, not the select's
   // (hidden while a run waits for review, and reset when the page reloads).
@@ -168,7 +164,7 @@ export function BulkMatch({
     await qc.invalidateQueries({ queryKey: keys.matchRuns });
   };
 
-  if (runs.isError) return null; // the list below still works; the card is extra
+  if (runs.isError && !runs.data) return null; // the list below still works
   return (
     <section
       aria-labelledby="bulk-match-title"
@@ -186,12 +182,19 @@ export function BulkMatch({
             {t('health.bulkMatch.title')}
           </h3>
           <p className="text-[13px] text-muted-foreground">
-            {phase !== 'idle'
-              ? t('health.bulkMatch.bodyRunning')
-              : unknown
-                ? t('health.bulkMatch.unknownBody')
-                : t('health.bulkMatch.body')}
+            {autoBusy
+              ? t('health.bulkMatch.matchingNew')
+              : phase !== 'idle'
+                ? t('health.bulkMatch.bodyRunning')
+                : unknown
+                  ? t('health.bulkMatch.unknownBody')
+                  : t('health.bulkMatch.body')}
           </p>
+          {autoRetry ? (
+            <p role="status" className="text-[12.5px] text-muted-foreground">
+              {autoRetry}
+            </p>
+          ) : null}
         </div>
       </div>
 
@@ -213,7 +216,16 @@ export function BulkMatch({
           ) : null}
           <Summary run={run} lang={lang} />
           <div className="ml-auto flex flex-wrap gap-2">
-            {run.mode === 'unknown_asin' && !reportOn ? null : (
+            {/* The server refuses an unknown_asin run while the report is off. */}
+            {run.auto && unknown && !reportOn ? null : run.auto ? (
+              <Button
+                variant="ghost"
+                disabled={busy || autoBusy}
+                onClick={() => void start(unknown ? 'unknown_asin' : 'match', 0)}
+              >
+                {t(unknown ? 'health.bulkMatch.unknownStart' : 'health.bulkMatch.start')}
+              </Button>
+            ) : run.mode === 'unknown_asin' && !reportOn ? null : (
               <Button
                 variant="ghost"
                 disabled={busy}
@@ -222,17 +234,17 @@ export function BulkMatch({
                 {t('health.bulkMatch.startOver')}
               </Button>
             )}
-            <Button variant="brand" onClick={() => setReviewing(true)}>
+            <Button variant="brand" onClick={() => setReviewId(run.id)}>
               {t('health.bulkMatch.review')}
               <ArrowRight aria-hidden="true" />
             </Button>
           </div>
         </div>
-      ) : (
+      ) : autoBusy ? null : (
         <>
           {run ? <LastRun run={run} lang={lang} /> : null}
-          {seesNotFound(run) ? (
-            <Button variant="link" className="self-start" onClick={() => setReviewing(true)}>
+          {run && seesNotFound(run) ? (
+            <Button variant="link" className="self-start" onClick={() => setReviewId(run.id)}>
               {t('health.bulkMatch.seeNotFound')}
             </Button>
           ) : null}
@@ -289,8 +301,19 @@ export function BulkMatch({
         </>
       )}
 
-      {run && (phase === 'ready' || seesNotFound(run)) ? (
-        <ReviewDialog run={run} open={reviewing} onOpenChange={setReviewing} />
+      {adminReview ? (
+        <Button variant="link" className="self-start" onClick={() => setReviewId(adminReview.id)}>
+          {t('health.bulkMatch.earlierReview')}
+        </Button>
+      ) : null}
+      {review && (bulkPhase(review) === 'ready' || seesNotFound(review)) ? (
+        <ReviewDialog
+          key={review.id}
+          run={review}
+          open={review.id === reviewId}
+          runnerBusy={matchRunActive(run)}
+          onOpenChange={() => setReviewId(undefined)}
+        />
       ) : null}
     </section>
   );
@@ -305,6 +328,7 @@ function Working({ run, lang, onStop }: { run: MatchRun; lang: string; onStop: (
     <div className="flex flex-col gap-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-[13px] font-[550]" role="status">
+          {run.auto ? <span className="mr-2">{t('health.bulkMatch.onAdd')}</span> : null}
           {t(applying ? 'health.bulkMatch.applying' : 'health.bulkMatch.matching', {
             done: formatNumber(done, lang),
             total: formatNumber(total, lang),
@@ -337,14 +361,22 @@ function Summary({ run, lang }: { run: MatchRun; lang: string }) {
   }
   const parts: [MatchOutcome, number][] = [
     ['auto', run.counts.pending],
-    ['review', run.counts.review],
+    ['review', heldForReview(run)],
     ['none', run.counts.none],
     ['error', run.counts.error],
   ];
   return (
     <span className="flex flex-wrap gap-x-3 gap-y-1 text-[13px]">
+      {run.auto ? (
+        <>
+          <b>{t('health.bulkMatch.onAdd')}</b>
+          <span>
+            {t('health.bulkMatch.filled', { formatted: formatNumber(run.counts.applied, lang) })}
+          </span>
+        </>
+      ) : null}
       {parts
-        .filter(([kind, n]) => n > 0 || kind === 'auto')
+        .filter(([kind, n]) => n > 0 || (kind === 'auto' && !run.auto))
         .map(([kind, n]) => (
           <span key={kind} className={cn(kind === 'auto' ? 'font-[550]' : 'text-muted-foreground')}>
             {t(`health.bulkMatch.count.${kind}`, counted(n, lang))}
@@ -376,17 +408,18 @@ function LastRun({ run, lang }: { run: MatchRun; lang: string }) {
       if (early && !none) text += ` ${t('health.bulkMatch.last.stoppedEarlyMore')}`;
       break;
     }
-    case 'failed':
-      text = t(`health.bulkMatch.last.failed.${run.error || 'internal'}`);
-      break;
-    case 'cancelled':
-    case 'interrupted':
-      text = t(`health.bulkMatch.last.${run.status}`);
-      break;
-    default:
-      return null;
+    default: {
+      const stopped = stoppedRunText(run, t, lang);
+      if (stopped === undefined) return null;
+      text = stopped;
+    }
   }
-  return <p className="text-[12.5px] text-muted-foreground">{text}</p>;
+  return (
+    <p className="text-[12.5px] text-muted-foreground">
+      {run.auto ? <b className="mr-2">{t('health.bulkMatch.onAdd')}</b> : null}
+      {text}
+    </p>
+  );
 }
 
 const OUTCOMES: MatchOutcome[] = ['auto', 'review', 'none', 'error'];
@@ -399,10 +432,12 @@ const OUTCOMES: MatchOutcome[] = ['auto', 'review', 'none', 'error'];
 function ReviewDialog({
   run,
   open,
+  runnerBusy,
   onOpenChange,
 }: {
   run: MatchRun;
   open: boolean;
+  runnerBusy: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
   const { t, i18n } = useTranslation();
@@ -525,10 +560,9 @@ function ReviewDialog({
   const request = applyRequest(applyScope, effectivePicks);
   const preview = useMatchRunPreview(run.id, request, open && !readOnly && autoReady);
   const count = preview.data?.apply_count;
-  // Finish an empty refresh through the existing apply endpoint, so another
-  // mode can be started afterwards. The server leaves out the items with
-  // nothing to change, so it sends only the admin's own exclusions.
-  const finishEmpty = run.mode === 'refresh' && autoReady && count === 0;
+  // Done can close an automatic review with no held books chosen, or a refresh
+  // with nothing to change. The server's preview has confirmed the empty apply.
+  const finishEmpty = (run.auto || run.mode === 'refresh') && autoReady && count === 0;
   const country = regionName(run.region, lang);
   const matchHeading = {
     title: t('health.bulkMatch.reviewTitle'),
@@ -589,6 +623,11 @@ function ReviewDialog({
         {open ? (
           <>
             <DialogBody className="flex flex-col gap-4">
+              {runnerBusy && !readOnly ? (
+                <p role="status" className="text-[13px] text-muted-foreground">
+                  {t('errors.matchRunBusy')}
+                </p>
+              ) : null}
               {repick ? null : (
                 <>
                   {readOnly ? null : (
@@ -661,6 +700,7 @@ function ReviewDialog({
                     onClick={() => void apply()}
                     disabled={
                       busy ||
+                      runnerBusy ||
                       !autoReady ||
                       count === undefined ||
                       preview.isFetching ||

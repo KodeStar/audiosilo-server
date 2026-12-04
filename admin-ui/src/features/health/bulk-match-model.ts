@@ -1,20 +1,50 @@
+import type { TFunction } from 'i18next';
+import { matchRunActive } from '@/api/hooks';
 import type {
   MatchChange,
   MatchOutcome,
   MatchRun,
   MatchRunItem,
+  MatchRunList,
   MatchRunMode,
   MatchScope,
 } from '@/api/types';
 import { runtimeOff } from '@/features/book/match-model';
+import { formatHourMinute, formatNumber } from '@/lib/format';
 import { rangeOf } from '@/features/library/books/use-selection';
 
 // Bulk matching on Health > Not matched (STYLEGUIDE.md "Health triage"): what the
-// card shows for the newest run, which books an apply takes, and how a
+// card shows, which books an apply takes, and how a
 // marketplace is named. Kept out of the components so the rules are testable.
 
 /** What the card shows: a way to start, a run working, or one waiting for review. */
 export type BulkPhase = 'idle' | 'matching' | 'ready' | 'applying';
+
+/** How a run that failed or was stopped ended (Health's last run line and
+ * Settings' automatic run line), or undefined for any other status. */
+export function stoppedRunText(run: MatchRun, t: TFunction, lang: string): string | undefined {
+  switch (run.status) {
+    case 'failed':
+      return t(`health.bulkMatch.last.failed.${run.error || 'internal'}`);
+    case 'cancelled':
+    case 'interrupted':
+      return run.auto
+        ? t('health.bulkMatch.autoStopped', { formatted: formatNumber(run.counts.applied, lang) })
+        : t(`health.bulkMatch.last.${run.status}`);
+    default:
+      return undefined;
+  }
+}
+
+/** Only confident and review items can be applied, skipped or failed. When an
+ * admin stops an apply, some of the run's recorded review items are already done. */
+export function heldForReview(run: MatchRun): number {
+  if (run.status !== 'ready') return 0;
+  const c = run.counts;
+  const confidentDone = c.auto - c.pending;
+  const reviewDone = Math.max(0, c.applied + c.skipped + c.failed - confidentDone);
+  return Math.max(0, c.review - reviewDone);
+}
 
 export function bulkPhase(run: MatchRun | undefined): BulkPhase {
   switch (run?.status) {
@@ -23,10 +53,38 @@ export function bulkPhase(run: MatchRun | undefined): BulkPhase {
       return run.status;
     // A ready run with nothing left to apply is as good as done.
     case 'ready':
-      return run.counts.pending + run.counts.review > 0 ? 'ready' : 'idle';
+      return run.counts.pending + heldForReview(run) > 0 ? 'ready' : 'idle';
     default:
       return 'idle';
   }
+}
+
+/** The server lists runs newest first. Keep unfinished reviews ahead of run history. */
+export function cardRun(runs: readonly MatchRun[]): MatchRun | undefined {
+  return runs.find(matchRunActive) ?? runs.find((run) => bulkPhase(run) === 'ready') ?? runs[0];
+}
+
+export function matchingNewBooks(status: MatchRunList['auto_match']): boolean {
+  return status?.state === 'waiting' || status?.state === 'working';
+}
+
+/** The automatic run Health's card picks when it shows one, so Settings' line counts the same run. */
+export function autoCardRun(runs: readonly MatchRun[]): MatchRun | undefined {
+  return cardRun(runs.filter((run) => run.auto));
+}
+
+/** While a failed run holds matching on add back: why, and when it starts again
+ * (Health's card and Settings' row). Undefined while nothing holds. */
+export function autoRetryText(
+  status: MatchRunList['auto_match'],
+  t: TFunction,
+  lang: string,
+): string | undefined {
+  const time = formatHourMinute(status?.retry_at ?? '', lang);
+  if (!time) return undefined;
+  return status?.retry_reason === 'metadata_unavailable'
+    ? t('health.bulkMatch.autoRetry', { time })
+    : t('health.bulkMatch.autoRetryOther', { time });
 }
 
 /**

@@ -15,6 +15,8 @@ import type {
   IssuesSummary,
   ListeningSession,
   MetaMirrorStatus,
+  MatchRun,
+  MatchRunList,
   JobsState,
   ScanProgress,
   ServerInfo,
@@ -581,6 +583,92 @@ export function unmatchedSummary(n: number): IssuesSummary {
   const s = issuesSummary();
   s.categories.push({ kind: 'unmatched', count: n, ignored: 0, samples: [] });
   return s;
+}
+
+export function matchRun(over: Partial<MatchRun> = {}): MatchRun {
+  return {
+    id: 5,
+    library_id: null,
+    mode: 'match',
+    region: 'uk',
+    status: 'ready',
+    started_by: 1,
+    started_at: '2026-10-07T10:00:00Z',
+    finished_at: '2026-10-07T10:05:00Z',
+    total: 4,
+    done: 4,
+    scope: '',
+    apply_total: 0,
+    apply_done: 0,
+    applied_at: null,
+    counts: {
+      auto: 1,
+      pending: 1,
+      review: 1,
+      none: 2,
+      error: 0,
+      applied: 0,
+      skipped: 0,
+      failed: 0,
+    },
+    ...over,
+  };
+}
+
+/**
+ * GET /admin/match-runs after a mixed batch of new books, newest first: the
+ * refresh of the book with its own ASIN (applied, nothing held), then the title
+ * match of the others (one applied, one held for review), and an outage holding
+ * the next automatic run back.
+ */
+export function mixedAutoBatch(): MatchRunList {
+  const refresh = matchRun({
+    id: 3,
+    auto: true,
+    mode: 'refresh',
+    status: 'applied',
+    total: 1,
+    done: 1,
+    applied_at: '2026-12-04T13:10:00Z',
+    counts: {
+      auto: 1,
+      pending: 0,
+      review: 0,
+      none: 0,
+      error: 0,
+      applied: 1,
+      skipped: 0,
+      failed: 0,
+    },
+  });
+  const match = matchRun({
+    id: 2,
+    auto: true,
+    total: 3,
+    done: 3,
+    applied_at: '2026-12-04T13:09:00Z',
+    counts: {
+      auto: 1,
+      pending: 0,
+      review: 1,
+      none: 1,
+      error: 0,
+      applied: 1,
+      skipped: 0,
+      failed: 0,
+    },
+  });
+  return {
+    runs: [refresh, match],
+    region: '',
+    auto_match: {
+      on: true,
+      state: 'idle',
+      pending: 2,
+      retry_at: '2026-12-04T14:20:00Z',
+      retry_reason: 'metadata_unavailable',
+    },
+  };
 }
 
 /** One row of GET /admin/imports: sam's Audiobookshelf history, in review, not planned yet. */

@@ -1,11 +1,12 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { focusManager, onlineManager } from '@tanstack/react-query';
-import { MATCH_RUNS_IDLE_MS } from '@/api/hooks';
+import { keys, MATCH_RUNS_IDLE_MS } from '@/api/hooks';
 import { setToken } from '@/api/token';
 import type { MatchRun, MatchRunItem } from '@/api/types';
+import { formatHourMinute } from '@/lib/format';
 import { mockFetch, type MockRoute } from '@/test/fetch-mock';
-import { issuesSummary } from '@/test/fixtures';
+import { issuesSummary, matchRun as run, mixedAutoBatch } from '@/test/fixtures';
 import { bookDetail, books } from '@/test/library-fixtures';
 import { renderApp } from '@/test/render-app';
 import { signedInRoutes, withPodcastLibrary } from '@/test/routes';
@@ -13,36 +14,6 @@ import { shiftClick } from '@/test/user';
 
 // Health > Not matched: the bulk match card, from starting a run to reviewing
 // and applying it.
-
-function run(over: Partial<MatchRun> = {}): MatchRun {
-  return {
-    id: 5,
-    library_id: null,
-    mode: 'match',
-    region: 'uk',
-    status: 'ready',
-    started_by: 1,
-    started_at: '2026-10-07T10:00:00Z',
-    finished_at: '2026-10-07T10:05:00Z',
-    total: 4,
-    done: 4,
-    scope: '',
-    apply_total: 0,
-    apply_done: 0,
-    applied_at: null,
-    counts: {
-      auto: 1,
-      pending: 1,
-      review: 1,
-      none: 2,
-      error: 0,
-      applied: 0,
-      skipped: 0,
-      failed: 0,
-    },
-    ...over,
-  };
-}
 
 const confident: MatchRunItem = {
   id: 10,
@@ -108,6 +79,137 @@ beforeEach(() => setToken('stored'));
 afterEach(() => vi.unstubAllGlobals());
 
 describe('bulk matching', () => {
+  it('replaces the start prompt while waiting, shows the working run and Stop, then returns to history', async () => {
+    const working = run({ auto: true, status: 'matching', done: 1, total: 4 });
+    let list = {
+      runs: [] as MatchRun[],
+      auto_match: { on: true, state: 'waiting', pending: 4 },
+      region: '',
+    };
+    mockFetch(
+      routes([], {
+        'GET /admin/match-runs': () => ({ body: list }),
+        'GET /admin/match-runs/5': () => ({ body: list.runs[0] }),
+      }),
+    );
+    const { queryClient } = renderApp('/health?issue=unmatched');
+    const poll = () =>
+      act(() => queryClient.invalidateQueries({ queryKey: keys.matchRuns, exact: true }));
+    expect(await screen.findByText('Matching new books...')).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Find matches' })).toBeNull();
+    list = { ...list, runs: [working], auto_match: { on: true, state: 'working', pending: 0 } };
+    await poll();
+    expect(await screen.findByText('Matching 1 of 4 books')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Stop' })).toBeEnabled();
+    expect(screen.getByText('Matched when added')).toBeVisible();
+    list = {
+      ...list,
+      runs: [{ ...working, status: 'applied' }],
+      auto_match: { on: true, state: 'idle', pending: 0 },
+    };
+    await poll();
+    expect(await screen.findByRole('button', { name: 'Find matches' })).toBeEnabled();
+    expect(screen.queryByText('Matching new books...')).toBeNull();
+    expect(screen.getByText('Matched when added')).toBeVisible();
+  });
+
+  it('shows the held review of a mixed batch and when an outage lets matching go on', async () => {
+    const list = mixedAutoBatch();
+    mockFetch(routes([], { 'GET /admin/match-runs': { body: list } }));
+    renderApp('/health?issue=unmatched');
+    expect(await screen.findByText('1 to review')).toBeVisible();
+    expect(screen.getByText('1 filled in')).toBeVisible();
+    const time = formatHourMinute(list.auto_match!.retry_at!, 'en');
+    expect(
+      screen.getByText(
+        `The community metadata service didn't answer. New books will be matched again at ${time}.`,
+      ),
+    ).toBeVisible();
+  });
+
+  it('keeps a manual review and its picks on the same run when an automatic batch intervenes', async () => {
+    const manual = run();
+    const auto = run({ id: 6, auto: true, status: 'matching' });
+    let runs = [manual];
+    const calls = mockFetch(
+      routes([manual], {
+        'GET /admin/match-runs': () => ({ body: { runs, region: '' } }),
+        'GET /admin/match-runs/6': () => ({ body: runs[0] }),
+        'POST /admin/match-runs/5/apply': { body: manual },
+      }),
+    );
+    const { queryClient } = renderApp('/health?issue=unmatched');
+    const poll = () =>
+      act(() => queryClient.invalidateQueries({ queryKey: keys.matchRuns, exact: true }));
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Review and apply' }));
+    const dialog = within(await screen.findByRole('dialog'));
+    await user.click(dialog.getByRole('button', { name: /To review/ }));
+    await user.click(await dialog.findByRole('checkbox', { name: 'Apply to Artemis' }));
+    const apply = await dialog.findByRole('button', { name: 'Apply to 2 books' });
+    runs = [auto, manual];
+    await poll();
+    await waitFor(() => expect(apply).toBeDisabled());
+    expect(dialog.getByText(/A match run is working/)).toBeVisible();
+    runs = [
+      { ...auto, status: 'ready', counts: { ...auto.counts, pending: 0, applied: 1 } },
+      manual,
+    ];
+    await poll();
+    await waitFor(() => expect(apply).toBeEnabled());
+    await user.click(apply);
+    expect(calls.find((c) => c.path.endsWith('/apply'))).toMatchObject({
+      path: '/admin/match-runs/5/apply',
+      body: { scope: 'fill', include: [11], exclude: [] },
+    });
+    expect(await screen.findByText('1 filled in')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Review the earlier manual run' })).toBeVisible();
+  });
+
+  it.each([true, false])(
+    'finishes the automatic review with only the held books chosen (choose: %s)',
+    async (choose) => {
+      const auto = run({
+        auto: true,
+        counts: { ...run().counts, pending: 0, review: 1, applied: 1 },
+      });
+      const calls = mockFetch(
+        routes([auto], {
+          'POST /admin/match-runs/5/apply': { status: 202, body: run({ status: 'applying' }) },
+        }),
+      );
+      const user = userEvent.setup();
+      renderApp('/health?issue=unmatched');
+      await user.click(await screen.findByRole('button', { name: 'Review and apply' }));
+      const dialog = within(await screen.findByRole('dialog'));
+      const held = await dialog.findByRole('checkbox', { name: 'Apply to Artemis' });
+      expect(held).not.toBeChecked();
+      if (choose) await user.click(held);
+      await user.click(
+        await dialog.findByRole('button', { name: choose ? 'Apply to 1 book' : 'Done' }),
+      );
+      expect(calls.find((c) => c.path.endsWith('/apply'))?.body).toEqual({
+        scope: 'fill',
+        include: choose ? [11] : [],
+        exclude: [],
+      });
+    },
+  );
+
+  it('offers a manual search for existing books while an automatic refresh has a held book', async () => {
+    const auto = run({ auto: true, mode: 'refresh', counts: { ...run().counts, pending: 0 } });
+    const calls = mockFetch(
+      routes([auto], {
+        'POST /admin/match-runs': { status: 202, body: run({ status: 'matching' }) },
+      }),
+    );
+    renderApp('/health?issue=unmatched');
+    await userEvent.setup().click(await screen.findByRole('button', { name: 'Find matches' }));
+    expect(calls.find((c) => c.method === 'POST' && c.path === '/admin/match-runs')?.body).toEqual({
+      mode: 'match',
+    });
+  });
+
   it('shows the count returned for the current picks when an earlier preview arrives late', async () => {
     const ready = run({ counts: { ...run().counts, auto: 7, pending: 7 } });
     let release!: () => void;

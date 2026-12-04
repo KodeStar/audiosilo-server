@@ -24,7 +24,8 @@ const (
 )
 
 // handleListMatchRuns serves GET /admin/match-runs: the kept runs, newest first,
-// with the preferred marketplace a new run would use.
+// with the preferred marketplace a new run would use and the automatic
+// matching status (left out when it can't be read: the history still answers).
 func (a *API) handleListMatchRuns(w http.ResponseWriter, r *http.Request) {
 	if a.metadataOff(w) {
 		return
@@ -37,7 +38,13 @@ func (a *API) handleListMatchRuns(w http.ResponseWriter, r *http.Request) {
 	for i := range runs {
 		a.markWaiting(&runs[i])
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"runs": runs, "region": a.config().Metadata.PreferredRegion()})
+	out := map[string]any{"runs": runs, "region": a.config().Metadata.PreferredRegion()}
+	if st, err := a.autoMatch.Status(r.Context()); err == nil {
+		out["auto_match"] = st
+	} else if r.Context().Err() == nil {
+		a.log.Warn("read automatic match state failed", "err", err)
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // handleStartMatchRun serves POST /admin/match-runs {"library_id"?, "mode"?}: match

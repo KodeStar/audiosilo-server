@@ -3009,7 +3009,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   or bracketed notes ("Rise, My Minions! 3" = "Rise, My Minions! Book 3"). `LF_DIAG=1` adds each book's
   diagnostics to `LF_OUT` (`diag`: identifier, `lengthFits`, the query, the run's candidates and the
   copy's top 10 with reasons, series and runtimes, the right work's rank). A
-  repick only touches an ASIN whose override is `source=community`. A **refresh** run
+  repick only touches an ASIN whose override is `source=community`. An admin **refresh** run
   (`mode: "refresh"`, `catalog.MatchedBooks`: every matched book) looks each
   book up by its own identifier first (the ISBN when the ASIN finds nothing) and takes
   that record as confident, subject to the recording's length guard (`lengthFits`, above:
@@ -3093,7 +3093,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   Apply caps manual includes at 20,000 ids; exclusions use the existing 1 MiB
   request-body limit (an older console still sends every unchanged book).
   `InterruptMatchRuns` (launcher, at
-  start) settles runs a stopped server left: matching -> interrupted (ready when it had
+  start) settles admin runs a stopped server left: matching -> interrupted (ready when it had
   recorded every book, done = total: only its finishing write was lost, so its review is kept,
   server#350), applying -> ready (`catalog.SettleMatchRuns(ctx, 0)`, one transaction; a failure is a warning). A run
   whose finishing write failed (`FinishMatching`, `FinishApply` log it) settles itself at once,
@@ -3106,7 +3106,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   true`; 409 `match_run_not_running` only for a run not marked working). Safe only under the
   runner's lock, keeping the active run: `Start` and `Apply` hold it across `StartMatchRun` /
   `BeginApply` and `begin`, and `end` clears the active run only after every worker, cover
-  writes included, has returned, so no settled row has a worker behind it. Newest 10 runs kept. `DELETE /admin/community-matches[?library_id=]` (`matchrun.Runner.Clear`,
+  writes included, has returned, so no settled row has a worker behind it. The newest 10 admin runs and newest 10 automatic runs are kept independently; an older automatic run still ready with an item to apply to a book not matched yet is kept too (the on-add cursor has passed its books). `DELETE /admin/community-matches[?library_id=]` (`matchrun.Runner.Clear`,
   409 `match_run_busy` while a run works; works with metadata off) undoes the community matches so
   books can be matched from fresh: `catalog.ClearCommunityMatches` drops the `source=community`
   overrides and covers and the recorded matches (`book_matches`), rebuilds each book (`refreshEffective`, `refreshCoverArt`) and drops the
@@ -5882,9 +5882,54 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   account card's Sync row says off, on and when it last synced, paused with the account, or stopped since Audible
   refused the account; a scheduled sync's job reads "Syncing places with Audible", scheduled by the server; a title
   on this server has Don't sync / Sync again (`title-actions.tsx`, `canSync`) and a Not synced badge.
+- **Automatic match on add (server#649, `internal/automatch`, `0099`).**
+  `metadata.auto_match` is live and can be set with `AUDIOSILO_METADATA_AUTO_MATCH`.
+  A new install saves it on. An existing config without the key reads it as off.
+  `automatch.Prime` sets the initial cursor to the highest indexed book id before the scanner
+  starts or when the admin switches on. A restart keeps the cursor. Switching off drops it.
+  Health's bulk match can still match books already present. On add skips ignored books,
+  podcasts and recorded matches. New books with an ASIN or ISBN of their own (an Audiobookshelf
+  `metadata.json`'s included) get a refresh by identifier. A confident refresh records an
+  automatic match. A runtime mismatch stays in Health for review. An unknown identifier leaves
+  the book as indexed and the cursor advances past it. Other new books use the usual match
+  search, a file tag's ASIN or ISBN only as its hint (Tag identifiers are hints: confident only
+  while the title and series agree, and an unknown one still leaves the title search).
+  The job waits for 60 seconds without book changes (up to ten minutes), then for queued
+  and running scans to finish (checked every 30 seconds, with a six-hour limit). Mirror
+  mode waits for its first usable copy, up to ten minutes (`pool.WaitReady`, as chaptercheck
+  and upcoming), then runs anyway. Community metadata must be on.
+  `matchrun.StartAuto` owns the same worker slot and pacing as an admin run through both
+  matching and applying. Only confident proposals apply, under `overwrite`. Edited fields,
+  hand matches and existing covers keep their usual protections. Held proposals leave the
+  run ready for review. Unlink, field Revert and Clear remain the undo actions.
+  A finished batch or an admin stop advances the watermark. A mixed batch checkpoints the
+  identified book ids with it for a separate refresh run. Switching off drops those pending ids.
+  A book whose lookup failed without an outage (or whose apply failed) is kept in `auto_match.failed` and taken again
+  by a later automatic run (due 10, 20, then 30 minutes after each failure, a timer kicks a
+  full batch), three retries at most, then it is left to Health. A batch with no new book
+  (retried books, or the identified half's refresh) uses a try of each book that failed, also
+  when all failed (an outage): a lone one holds no new book back, more back off the hour. An
+  outage over new books uses no try. After an admin's Stop no
+  automatic run starts (the identified half's refresh neither) until the next book change or
+  a restart. After shutdown, startup settles automatic runs as admin ones (matching with
+  books left: interrupted; applying, or every book recorded: ready) and the next batch takes
+  again the books the cursor has not passed. A book belongs to at most one automatic run with
+  something to apply: `catalog.StartAutoMatchRun` skips its unapplied items in older ready
+  automatic runs (detail `retaken`), as only a run the cursor never passed (a restart, a
+  switch-off, an outage) has its books taken again. A metadata outage or failed
+  run backs off for one hour. Moving or rejoining an unmatched book can give it a new id.
+  The admin list adds `auto_match {on, state, pending, retry_at?, retry_reason?}` and automatic
+  runs carry `auto: true`; `state` is `waiting` while books wait for a batch, `idle` while it
+  backs off after an outage or failed run (then `retry_at` is when it ends, `retry_reason` the
+  run's error code, `metadata_unavailable` for an outage, `internal` for the in-memory hour
+  after a batch that erred; Health's card and Settings' row say so) or holds after a Stop.
+  Settings' row summarises the run Health's card would pick among automatic runs (`autoCardRun`).
+  The system audit action is `book.match_auto`, with `run`, `mode`, `books`, `applied` and `held`.
 - **Add from LibriVox (LibriVox L6, `librivox.fetch`, `api/handlers_librivox.go`, `bridge/librivox.go`,
   `catalog/librivox.go`, `meta/librivox.go`)**: an admin adds a LibriVox recording to a books library
-  from the community metadata database (never librivox.org); the Bridge downloads and places it. No
+  from the community metadata database (never librivox.org); the Bridge downloads and places it.
+  The fold queues its accepted recording's details durably. An automatic refresh after a five-second
+  settle takes them even while matching on add is off. A length mismatch stays in Health for review. No
   module, no toggle and no `/server` flag: the routes are admin only (`requireAdmin`: a listener's
   session or key 403; no token, bridge, cast and feed tokens 401) and answer 404 `metadata_off`
   while the lookup is off; the console offers it when the Bridge's `features` list `librivox` (the

@@ -12,6 +12,7 @@ import (
 	"github.com/kodestar/audiosilo-server/internal/auth"
 	"github.com/kodestar/audiosilo-server/internal/bridge"
 	"github.com/kodestar/audiosilo-server/internal/catalog"
+	"github.com/kodestar/audiosilo-server/internal/matchrun"
 	"github.com/kodestar/audiosilo-server/internal/notify"
 )
 
@@ -115,7 +116,14 @@ func TestLibrivoxRoutesAuth(t *testing.T) {
 // in_library.
 func TestLibrivoxFetchFlow(t *testing.T) {
 	t.Parallel()
-	b := librivoxEnv(t, nil)
+	// The directory and job still identify the work by its stable id.
+	// Its selected recording supplies the display names.
+	workBody := strings.NewReplacer("The Martian", "The Raven", "Andy Weir", "Edgar Allan Poe", "R. C. Bray", "Chris Goringe").Replace(librivoxWorkBody)
+	b := librivoxEnv(t, &mockMetaserve{work: workBody})
+	if b.api.config().Metadata.AutoMatch {
+		t.Fatal("test requires on-add matching off")
+	}
+	runAutoMatch(t, b.api)
 	ctx := context.Background()
 
 	resp, out := b.do(t, "GET", "/api/v1/admin/librivox/search?q=martian&lang=en&limit=5", b.adminTok, "")
@@ -132,7 +140,7 @@ func TestLibrivoxFetchFlow(t *testing.T) {
 		return out
 	}
 	out = work()
-	for _, want := range []string{`"work":{"id":"the-martian","title":"The Martian"`, `"recording_id":"rec1","librivox_id":47`,
+	for _, want := range []string{`"work":{"id":"the-martian","title":"The Raven"`, `"recording_id":"rec1","librivox_id":47`,
 		`"url":"https://librivox.org/the-martian/"`, `"in_library":[],"job":null`} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("work missing %s: %s", want, out)
@@ -178,6 +186,10 @@ func TestLibrivoxFetchFlow(t *testing.T) {
 	if j.ID != queued.Job.ID {
 		t.Fatalf("claimed %d, want %d", j.ID, queued.Job.ID)
 	}
+	book := &catalog.Book{LibraryID: b.lib.ID, RelPath: mistbornBook, IsFolder: true, Title: "the_raven", Author: "poe_ea", Duration: 634 * 60, AddedAt: "2026-12-01"}
+	if _, err := b.cat.UpsertBook(ctx, book); err != nil {
+		t.Fatal(err)
+	}
 	b.finish(t, j, bridge.StateDone,
 		fmt.Sprintf(`{"library_id":%d,"path":%q,"librivox_id":47,"files":3,"bytes":1000}`, b.lib.ID, mistbornBook), "")
 	m, err := b.cat.BookMatchAt(ctx, b.lib.ID, mistbornBook)
@@ -200,6 +212,12 @@ func TestLibrivoxFetchFlow(t *testing.T) {
 		!strings.Contains(out, fmt.Sprintf(`"library_id":%d`, b.lib.ID)) || !strings.Contains(out, `"path":"`+mistbornBook+`"`) {
 		t.Fatalf("Add again = %d %s, want 409 in_library", resp.StatusCode, out)
 	}
+	run := awaitAutoRun(t, b.testEnv, catalog.MatchModeRefresh)
+	st, err := b.cat.BookMatchState(ctx, b.lib.ID, mistbornBook)
+	if err != nil || run.Counts.Applied != 1 || st.Anchor.How != catalog.MatchHowAccepted || st.Title != "The Raven" || st.Author != "Edgar Allan Poe" || st.Fields["narrator"].Value != "Chris Goringe" {
+		t.Fatalf("automatic refresh %+v, book %+v, err %v", run, st, err)
+	}
+
 }
 
 // TestLibrivoxFetchNotifications (server#379, #380): a done fetch's event says
@@ -365,5 +383,31 @@ func TestLibrivoxRefusals(t *testing.T) {
 		if resp, out := b.do(t, "GET", "/api/v1/admin/librivox/work"+q, b.adminTok, ""); resp.StatusCode != http.StatusBadRequest {
 			t.Errorf("work %q: %d %s, want 400", q, resp.StatusCode, out)
 		}
+	}
+}
+
+func TestLibrivoxFetchLengthHeld(t *testing.T) {
+	t.Parallel()
+	b := librivoxEnv(t, nil)
+	ctx := t.Context()
+	book := &catalog.Book{LibraryID: b.lib.ID, RelPath: "Edgar Allan Poe/The Raven", IsFolder: true, Title: "the_raven", Author: "poe_ea", Duration: 180, AddedAt: "2026-12-01"}
+	if _, err := b.cat.UpsertBook(ctx, book); err != nil {
+		t.Fatal(err)
+	}
+	runAutoMatch(t, b.api)
+	resp, out := b.do(t, "POST", "/api/v1/admin/librivox/fetch", b.adminTok, librivoxBody(b.lib.ID, 47))
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("fetch = %d %s", resp.StatusCode, out)
+	}
+	j := b.claim(t, bridge.KindLibrivoxFetch)
+	b.finish(t, j, bridge.StateDone, fmt.Sprintf(`{"library_id":%d,"path":%q,"librivox_id":47,"files":1,"bytes":200,"adopted":false}`, b.lib.ID, book.RelPath), "")
+	run := awaitAutoRun(t, b.testEnv, catalog.MatchModeRefresh)
+	items, _, err := b.cat.ListMatchRunItems(ctx, run.ID, catalog.OutcomeReview, 0, 5)
+	if err != nil || run.Status != catalog.MatchReady || run.Counts.Applied != 0 || len(items) != 1 || items[0].Detail != matchrun.DetailLengthDiffers {
+		t.Fatalf("held %+v, items %+v %v", run, items, err)
+	}
+	got, err := b.cat.GetBookByPath(ctx, b.lib.ID, book.RelPath)
+	if err != nil || got.Title != book.Title || got.Author != book.Author || got.Narrator != "" {
+		t.Fatalf("tags %+v, %v", got, err)
 	}
 }
