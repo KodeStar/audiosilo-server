@@ -136,7 +136,7 @@ window.asI18nDict = {
     "connect.oidc.rate_limited": "Trop de tentatives de connexion. Réessayez dans quelques minutes.",
     "connect.oidc.back": "Revenir à la connexion",
     "connect.oidc.webPlayer": "Lecteur web",
-    "connect.oidc.adminConsole": "Console d’administration",
+    "connect.oidc.adminConsole": "Console d'administration",
   },
   de: {
     "ui.language": "Sprache",
