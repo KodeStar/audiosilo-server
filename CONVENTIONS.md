@@ -5908,7 +5908,10 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   automatic run starts (the identified half's refresh neither) until the next book change or
   a restart. After shutdown, startup settles automatic runs as admin ones (matching with
   books left: interrupted; applying, or every book recorded: ready) and the next batch takes
-  again the books the cursor has not passed. A metadata outage or failed
+  again the books the cursor has not passed. A book belongs to at most one automatic run with
+  something to apply: `catalog.StartAutoMatchRun` skips its unapplied items in older ready
+  automatic runs (detail `retaken`), as only a run the cursor never passed (a restart, a
+  switch-off, an outage) has its books taken again. A metadata outage or failed
   run backs off for one hour. Moving or rejoining an unmatched book can give it a new id.
   The admin list adds `auto_match {on, state, pending}` and automatic runs carry `auto: true`;
   `state` is `waiting` while books wait for a batch, `idle` while it backs off after an

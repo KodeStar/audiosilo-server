@@ -3,6 +3,7 @@ package matchrun
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -289,5 +290,66 @@ func TestArrivalRefreshResumesCover(t *testing.T) {
 	e.runner.Wait()
 	if e.covers.Load() != 1 || e.provenance(t, "Tagged").runID != run.ID {
 		t.Fatal("cover or automatic match missing after resuming")
+	}
+}
+
+// An automatic run a restart settled ready before its own apply (every book
+// recorded, none applied) gives its books up to the next automatic run over
+// them: a book is never left to apply in two runs. Its item for a book the new
+// run does not take, and an admin run's, stay to apply.
+func TestStartAutoRetakesReadyAutoRun(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := t.Context()
+	e.book(t, "Martian", "The Martian", "", no)
+	e.book(t, "Kept", "Kept", "", no)
+	e.matcher.byTitle["The Martian"] = []meta.MatchCandidate{cand("the-martian", 98, "")}
+	item := func(path string) *catalog.MatchRunItem {
+		return &catalog.MatchRunItem{LibraryID: e.lib, Path: path, Outcome: catalog.OutcomeAuto, Score: 98,
+			Proposal: catalog.MatchProposal{WorkID: "the-martian", Values: map[string]string{"title": "The Martian"}}}
+	}
+	// The killed worker's run, and an admin's run left ready.
+	old, err := e.cat.StartMatchRun(ctx, catalog.MatchRun{Mode: catalog.MatchModeMatch, Auto: true, Total: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin, err := e.cat.StartMatchRun(ctx, catalog.MatchRun{Mode: catalog.MatchModeMatch, Total: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rec := range []struct {
+		run  int64
+		path string
+	}{{old, "Martian"}, {old, "Kept"}, {admin, "Martian"}} {
+		if err := e.cat.RecordMatchItem(ctx, rec.run, item(rec.path)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := e.cat.InterruptMatchRuns(ctx); err != nil {
+		t.Fatal(err)
+	}
+	books, err := e.cat.UnmatchedBooks(ctx, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	books = slices.DeleteFunc(books, func(b catalog.Book) bool { return b.RelPath != "Martian" })
+	done := make(chan AutoResult, 1)
+	if _, err := e.runner.StartAuto(ctx, AutoOptions{Mode: catalog.MatchModeMatch, Region: "uk", Scope: ScopeOverwrite, Books: books,
+		Enabled: e.enabled.Load, Done: func(res AutoResult) { done <- res }}); err != nil {
+		t.Fatal(err)
+	}
+	if res := <-done; res.Applied != 1 {
+		t.Fatalf("new run %+v", res)
+	}
+	run, err := e.cat.GetMatchRun(ctx, old)
+	if err != nil || run.Status != catalog.MatchReady || run.Counts.Pending != 1 || run.Counts.Skipped != 1 {
+		t.Fatalf("old automatic run %+v %v", run, err)
+	}
+	items, err := e.cat.MatchItemsToApply(ctx, old, ScopeOverwrite, nil, nil)
+	if err != nil || len(items) != 1 || items[0].Path != "Kept" {
+		t.Fatalf("old run still to apply %+v %v", items, err)
+	}
+	if run, err := e.cat.GetMatchRun(ctx, admin); err != nil || run.Counts.Pending != 1 {
+		t.Fatalf("admin run %+v %v", run, err)
 	}
 }

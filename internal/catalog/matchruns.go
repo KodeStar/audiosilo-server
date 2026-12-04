@@ -80,6 +80,10 @@ const (
 // It stays applied, as the run's counts are what the apply did.
 const ItemDetailUnlinked = "unlinked"
 
+// ItemDetailRetaken is the detail of an automatic run's item skipped because a
+// newer automatic run took its book again (StartAutoMatchRun).
+const ItemDetailRetaken = "retaken"
+
 // MatchRunCounts are a run's items by outcome, and what applying did. Pending is
 // the confident items not applied yet (what an apply takes unless told otherwise).
 type MatchRunCounts struct {
@@ -184,6 +188,22 @@ type MatchRunItem struct {
 // StartMatchRun records a run that starts matching run.Total books and returns
 // its id, dropping the oldest runs past maxMatchRuns (never an active one).
 func (c *Catalog) StartMatchRun(ctx context.Context, run MatchRun) (int64, error) {
+	return c.startMatchRun(ctx, run, nil)
+}
+
+// StartAutoMatchRun records an automatic run over books as StartMatchRun does,
+// and takes the books over from every older automatic run still ready: their
+// items there still to apply are skipped (ItemDetailRetaken). So a book belongs
+// to at most one automatic run with something to apply. Such an older run is
+// one the on-add cursor never passed (a restart, a switch-off or an outage
+// before its own apply finished), whose books the new run asks for again; a
+// run the cursor passed keeps its review, as no batch takes its books again.
+func (c *Catalog) StartAutoMatchRun(ctx context.Context, run MatchRun, books []Ref) (int64, error) {
+	run.Auto = true
+	return c.startMatchRun(ctx, run, books)
+}
+
+func (c *Catalog) startMatchRun(ctx context.Context, run MatchRun, retake []Ref) (int64, error) {
 	var id int64
 	err := c.db.WithTx(ctx, "StartMatchRun", func(tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx,
@@ -195,6 +215,20 @@ func (c *Catalog) StartMatchRun(ctx context.Context, run MatchRun) (int64, error
 		}
 		if id, err = res.LastInsertId(); err != nil {
 			return err
+		}
+		if len(retake) > 0 {
+			raw, err := json.Marshal(retake)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE match_run_items SET applied = ?, detail = ?
+				  WHERE run_id IN (SELECT id FROM match_runs WHERE auto = 1 AND status = ? AND id <> ?)
+				    AND outcome IN (?, ?) AND applied = ''
+				    AND (library_id, path) IN (SELECT json_extract(value, '$.library_id'), json_extract(value, '$.path') FROM json_each(?))`,
+				ItemSkipped, ItemDetailRetaken, MatchReady, id, OutcomeAuto, OutcomeReview, string(raw)); err != nil {
+				return err
+			}
 		}
 		_, err = tx.ExecContext(ctx,
 			`DELETE FROM match_runs WHERE auto = ?1 AND status NOT IN (?2, ?3) AND id NOT IN

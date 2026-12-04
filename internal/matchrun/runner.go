@@ -216,7 +216,17 @@ func (r *Runner) startLocked(ctx, base context.Context, o StartOptions, books []
 	if o.UserID > 0 {
 		run.StartedBy = &o.UserID
 	}
-	id, err := r.cat.StartMatchRun(ctx, run)
+	var id int64
+	var err error
+	if o.automatic {
+		refs := make([]catalog.Ref, len(books))
+		for i := range books {
+			refs[i] = catalog.Ref{LibraryID: books[i].LibraryID, Path: books[i].RelPath}
+		}
+		id, err = r.cat.StartAutoMatchRun(ctx, run, refs)
+	} else {
+		id, err = r.cat.StartMatchRun(ctx, run)
+	}
 	if err != nil {
 		return nil, err
 	}
