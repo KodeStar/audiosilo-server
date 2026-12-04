@@ -619,9 +619,9 @@ export function matchRun(over: Partial<MatchRun> = {}): MatchRun {
  * GET /admin/match-runs after a mixed batch of new books, newest first: the
  * refresh of the book with its own ASIN (applied, nothing held), then the title
  * match of the others (one applied, one held for review), and an outage holding
- * the next automatic run back until retryAt.
+ * the next automatic run back.
  */
-export function mixedAutoBatch(retryAt = '2026-12-04T14:20:00Z'): MatchRunList {
+export function mixedAutoBatch(): MatchRunList {
   const refresh = matchRun({
     id: 3,
     auto: true,
@@ -665,7 +665,7 @@ export function mixedAutoBatch(retryAt = '2026-12-04T14:20:00Z'): MatchRunList {
       on: true,
       state: 'idle',
       pending: 2,
-      retry_at: retryAt,
+      retry_at: '2026-12-04T14:20:00Z',
       retry_reason: 'metadata_unavailable',
     },
   };

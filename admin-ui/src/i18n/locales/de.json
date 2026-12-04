@@ -1473,6 +1473,7 @@
   "health.bulkMatch.filled": "{{formatted}} ergänzt",
   "health.bulkMatch.autoStopped": "Zuordnung angehalten. Ergänzte Bücher: {{formatted}}.",
   "health.bulkMatch.autoRetry": "Der Community-Metadatendienst hat nicht geantwortet. Neue Bücher werden um {{time}} wieder zugeordnet.",
+  "health.bulkMatch.autoRetryOther": "Beim Zuordnen neuer Bücher ist ein Problem aufgetreten. Neue Bücher werden um {{time}} wieder zugeordnet.",
   "health.bulkMatch.earlierReview": "Früheren manuellen Lauf prüfen",
   "health.bulkMatch.library": "Bibliothek",
   "health.bulkMatch.start": "Treffer suchen",

@@ -2,6 +2,7 @@ import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { keys, REPORT_STATUS_POLL_MS } from '@/api/hooks';
 import { setToken } from '@/api/token';
+import { formatHourMinute } from '@/lib/format';
 import { mockFetch, type MockRoute } from '@/test/fetch-mock';
 import {
   matchRun,
@@ -674,9 +675,7 @@ describe('settings', () => {
     await waitFor(() =>
       expect(toggle).toHaveAccessibleDescription(/1 filled in, 1 for you to review/),
     );
-    const time = new Intl.DateTimeFormat('en', { hour: 'numeric', minute: '2-digit' }).format(
-      Date.parse(list.auto_match!.retry_at!),
-    );
+    const time = formatHourMinute(list.auto_match!.retry_at!, 'en');
     expect(toggle).toHaveAccessibleDescription(
       new RegExp(
         `The community metadata service didn't answer\\. New books will be matched again at ${time}\\.`,

@@ -1575,6 +1575,7 @@
   "health.bulkMatch.filled": "Fichas preenchidas: {{formatted}}",
   "health.bulkMatch.autoStopped": "A associação parou. Fichas preenchidas: {{formatted}}.",
   "health.bulkMatch.autoRetry": "O serviço de metadados da comunidade não respondeu. Os livros novos voltam a ser associados às {{time}}.",
+  "health.bulkMatch.autoRetryOther": "A associação de livros novos teve um problema. Os livros novos voltam a ser associados às {{time}}.",
   "health.bulkMatch.earlierReview": "Rever a pesquisa manual anterior",
   "health.bulkMatch.library": "Biblioteca",
   "health.bulkMatch.start": "Procurar correspondências",

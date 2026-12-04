@@ -315,7 +315,7 @@ func TestBackoffSurvivesRestart(t *testing.T) {
 	// Backing off is no batch about to start: the console keeps its manual run.
 	// The console says when the hold ends, and why.
 	s, err := f.runner().Status(t.Context())
-	if err != nil || s.State != "idle" || s.Pending != 20 || s.RetryReason != RetryUnavailable ||
+	if err != nil || s.State != "idle" || s.Pending != 20 || s.RetryReason != matchrun.ErrCodeUnavailable ||
 		!s.RetryAt.Equal(f.state(t).RetryAfter) || time.Until(s.RetryAt) < 59*time.Minute {
 		t.Fatalf("status while backing off %+v %v", s, err)
 	}

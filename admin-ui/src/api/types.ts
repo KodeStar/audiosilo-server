@@ -2598,11 +2598,12 @@ export interface MatchRunList {
     state: 'idle' | 'waiting' | 'working';
     pending: number;
     /**
-     * While an outage holds automatic runs back: when they start again, and why
-     * (the metadata service didn't answer). Both absent otherwise, and from an older server.
+     * While a failed run holds automatic runs back: when they start again, and that
+     * run's error code (metadata_unavailable: the service didn't answer). Both absent
+     * otherwise, and from an older server.
      */
     retry_at?: string;
-    retry_reason?: 'metadata_unavailable';
+    retry_reason?: string;
   };
 }
 

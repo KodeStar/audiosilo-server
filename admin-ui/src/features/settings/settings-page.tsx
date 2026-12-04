@@ -658,10 +658,10 @@ function AutoMatchRunText({ on }: { on: boolean }) {
   const lang = i18n.resolvedLanguage ?? 'en';
   const runs = useMatchRuns();
   if (!runs.data) return null;
-  // The run Health's card shows, so the two never disagree on what waits for review.
+  // The automatic run Health's card shows, so the two never disagree on what waits for review.
   const run = autoCardRun(runs.data.runs);
   if (!run && !on) return null;
-  const retry = autoRetryText(runs.data.auto_match && { ...runs.data.auto_match, on }, t, lang);
+  const retry = on ? autoRetryText(runs.data.auto_match, t, lang) : undefined;
   let text: string;
   if (!run) text = t('settings.metadata.auto_matchNever');
   else if (matchRunActive(run)) text = t('health.bulkMatch.matchingNew');

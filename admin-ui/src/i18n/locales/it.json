@@ -1575,6 +1575,7 @@
   "health.bulkMatch.filled": "Schede completate: {{formatted}}",
   "health.bulkMatch.autoStopped": "Associazione interrotta. Schede completate: {{formatted}}.",
   "health.bulkMatch.autoRetry": "Il servizio di metadati della community non ha risposto. I nuovi libri verranno associati di nuovo alle {{time}}.",
+  "health.bulkMatch.autoRetryOther": "L’associazione dei nuovi libri ha avuto un problema. I nuovi libri verranno associati di nuovo alle {{time}}.",
   "health.bulkMatch.earlierReview": "Rivedi la ricerca manuale precedente",
   "health.bulkMatch.library": "Libreria",
   "health.bulkMatch.start": "Trova corrispondenze",

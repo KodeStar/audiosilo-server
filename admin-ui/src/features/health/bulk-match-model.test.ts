@@ -493,9 +493,11 @@ describe('autoRetryText', () => {
     retry_reason: 'metadata_unavailable' as const,
   };
 
-  it('says when a backoff ends while matching on add is on', () => {
+  it('says why a backoff holds and when it ends', () => {
     expect(autoRetryText(holding, t, 'en')).toMatch(/^health\.bulkMatch\.autoRetry \d/);
-    expect(autoRetryText({ ...holding, on: false }, t, 'en')).toBeUndefined();
+    expect(autoRetryText({ ...holding, retry_reason: 'internal' }, t, 'en')).toMatch(
+      /^health\.bulkMatch\.autoRetryOther \d/,
+    );
     expect(autoRetryText({ ...holding, retry_at: undefined }, t, 'en')).toBeUndefined();
     expect(autoRetryText(undefined, t, 'en')).toBeUndefined();
   });

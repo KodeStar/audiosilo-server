@@ -4,6 +4,7 @@ import { focusManager, onlineManager } from '@tanstack/react-query';
 import { keys, MATCH_RUNS_IDLE_MS } from '@/api/hooks';
 import { setToken } from '@/api/token';
 import type { MatchRun, MatchRunItem } from '@/api/types';
+import { formatHourMinute } from '@/lib/format';
 import { mockFetch, type MockRoute } from '@/test/fetch-mock';
 import { issuesSummary, matchRun as run, mixedAutoBatch } from '@/test/fixtures';
 import { bookDetail, books } from '@/test/library-fixtures';
@@ -118,9 +119,7 @@ describe('bulk matching', () => {
     renderApp('/health?issue=unmatched');
     expect(await screen.findByText('1 to review')).toBeVisible();
     expect(screen.getByText('1 filled in')).toBeVisible();
-    const time = new Intl.DateTimeFormat('en', { hour: 'numeric', minute: '2-digit' }).format(
-      Date.parse(list.auto_match!.retry_at!),
-    );
+    const time = formatHourMinute(list.auto_match!.retry_at!, 'en');
     expect(
       screen.getByText(
         `The community metadata service didn't answer. New books will be matched again at ${time}.`,

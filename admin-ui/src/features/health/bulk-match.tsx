@@ -129,7 +129,9 @@ export function BulkMatch({
   const runs = useMatchRuns();
   const run = cardRun(runs.data?.runs ?? []);
   const autoBusy = matchingNewBooks(runs.data?.auto_match);
-  const autoRetry = autoRetryText(runs.data?.auto_match, t, lang);
+  const autoRetry = runs.data?.auto_match?.on
+    ? autoRetryText(runs.data.auto_match, t, lang)
+    : undefined;
   const region = runs.data?.region ?? '';
   const phase = bulkPhase(run);
   const [libraryId, setLibraryId] = useState(0);

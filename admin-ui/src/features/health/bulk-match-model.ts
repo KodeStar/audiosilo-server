@@ -10,7 +10,7 @@ import type {
   MatchScope,
 } from '@/api/types';
 import { runtimeOff } from '@/features/book/match-model';
-import { formatNumber } from '@/lib/format';
+import { formatHourMinute, formatNumber } from '@/lib/format';
 import { rangeOf } from '@/features/library/books/use-selection';
 
 // Bulk matching on Health > Not matched (STYLEGUIDE.md "Health triage"): what the
@@ -68,22 +68,23 @@ export function matchingNewBooks(status: MatchRunList['auto_match']): boolean {
   return status?.state === 'waiting' || status?.state === 'working';
 }
 
-/** The automatic run Health's card would show, so Settings' line counts the same run. */
+/** The automatic run Health's card picks when it shows one, so Settings' line counts the same run. */
 export function autoCardRun(runs: readonly MatchRun[]): MatchRun | undefined {
   return cardRun(runs.filter((run) => run.auto));
 }
 
-/** While an outage holds matching on add back: when it starts again (Health's card
- * and Settings' row). Undefined while it is off or nothing holds. */
+/** While a failed run holds matching on add back: why, and when it starts again
+ * (Health's card and Settings' row). Undefined while nothing holds. */
 export function autoRetryText(
   status: MatchRunList['auto_match'],
   t: TFunction,
   lang: string,
 ): string | undefined {
-  const at = Date.parse(status?.retry_at ?? '');
-  if (!status?.on || Number.isNaN(at)) return undefined;
-  const time = new Intl.DateTimeFormat(lang, { hour: 'numeric', minute: '2-digit' }).format(at);
-  return t('health.bulkMatch.autoRetry', { time });
+  const time = formatHourMinute(status?.retry_at ?? '', lang);
+  if (!time) return undefined;
+  return status?.retry_reason === 'metadata_unavailable'
+    ? t('health.bulkMatch.autoRetry', { time })
+    : t('health.bulkMatch.autoRetryOther', { time });
 }
 
 /**

@@ -19,6 +19,8 @@ type AutoMatchState struct {
 	Refresh    []AutoMatchRefresh `json:"refresh,omitempty"`
 	Failed     []AutoMatchFailed  `json:"failed,omitempty"`
 	RetryAfter time.Time          `json:"retry_after,omitzero"`
+	// RetryReason is the failed run's error code (matchrun's) behind RetryAfter.
+	RetryReason string `json:"retry_reason,omitempty"`
 }
 
 // AutoMatchFailed is a new book the cursor passed whose lookup (or apply)

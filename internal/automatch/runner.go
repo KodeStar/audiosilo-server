@@ -114,15 +114,12 @@ type Status struct {
 	On      bool   `json:"on"`
 	State   string `json:"state"`
 	Pending int    `json:"pending"`
-	// RetryAt is when automatic runs start again after an outage held them
-	// back, and RetryReason why (RetryUnavailable); both absent otherwise.
+	// RetryAt is when automatic runs start again after a failed run held them
+	// back, and RetryReason that run's error code (matchrun.ErrCode*); both
+	// absent otherwise.
 	RetryAt     time.Time `json:"retry_at,omitzero"`
 	RetryReason string    `json:"retry_reason,omitempty"`
 }
-
-// RetryUnavailable is Status.RetryReason while runs back off because the
-// metadata service didn't answer: the only reason a backoff is set.
-const RetryUnavailable = matchrun.ErrCodeUnavailable
 
 func (r *Runner) Status(ctx context.Context) (Status, error) {
 	st := Status{On: r.opt.On(), State: "idle"}
@@ -140,7 +137,7 @@ func (r *Runner) Status(ctx context.Context) (Status, error) {
 	}
 	st.Pending += len(s.Refresh)
 	if time.Until(s.RetryAfter) > 0 {
-		st.RetryAt, st.RetryReason = s.RetryAfter, RetryUnavailable
+		st.RetryAt, st.RetryReason = s.RetryAfter, s.RetryReason
 	}
 	// Books backing off after an outage wait up to an hour, and those an
 	// admin's Stop left wait for the next book change: idle, so the console
@@ -372,7 +369,7 @@ func (r *Runner) batch(ctx context.Context, refreshOnly bool) (time.Duration, er
 		}
 		var later []catalog.AutoMatchFailed
 		err := r.cat.UpdateAutoMatch(ctx, func(state *catalog.AutoMatchState) {
-			state.RetryAfter = time.Time{}
+			state.RetryAfter, state.RetryReason = time.Time{}, ""
 			if fold {
 				removeRefresh(state, s.Refresh)
 			} else if sameWindow(state) {
@@ -443,7 +440,7 @@ func (r *Runner) batch(ctx context.Context, refreshOnly bool) (time.Duration, er
 				state.Identified = slices.DeleteFunc(state.Identified, func(id int64) bool { return slices.Contains(failed, id) })
 			}
 			if delay > 0 {
-				state.RetryAfter = now.Add(delay).UTC()
+				state.RetryAfter, state.RetryReason = now.Add(delay).UTC(), retryReason(result)
 			}
 			later = state.Failed
 		})
@@ -454,7 +451,9 @@ func (r *Runner) batch(ctx context.Context, refreshOnly bool) (time.Duration, er
 	}
 	if outage {
 		const delay = time.Hour
-		return delay, r.cat.UpdateAutoMatch(ctx, func(state *catalog.AutoMatchState) { state.RetryAfter = time.Now().Add(delay).UTC() })
+		return delay, r.cat.UpdateAutoMatch(ctx, func(state *catalog.AutoMatchState) {
+			state.RetryAfter, state.RetryReason = time.Now().Add(delay).UTC(), retryReason(result)
+		})
 	}
 	if result.Stopped {
 		// The books are left for the admin, and nothing starts until the
@@ -466,6 +465,14 @@ func (r *Runner) batch(ctx context.Context, refreshOnly bool) (time.Duration, er
 		return 0, checkpoint(failed)
 	}
 	return 0, nil
+}
+
+// retryReason is the error code a backoff after result reports.
+func retryReason(result matchrun.AutoResult) string {
+	if result.Error == "" {
+		return matchrun.ErrCodeInternal
+	}
+	return result.Error
 }
 
 // dueFailed reads the books whose failed lookup is due again, and gone, the

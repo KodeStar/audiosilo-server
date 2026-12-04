@@ -866,7 +866,9 @@ func TestMatchRunsListShowsAutoBackoff(t *testing.T) {
 		t.Fatalf("no hold: %+v", st)
 	}
 	at := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
-	if err := e.cat.UpdateAutoMatch(t.Context(), func(s *catalog.AutoMatchState) { s.RetryAfter = at }); err != nil {
+	if err := e.cat.UpdateAutoMatch(t.Context(), func(s *catalog.AutoMatchState) {
+		s.RetryAfter, s.RetryReason = at, "metadata_unavailable"
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if st := read(); st.RetryAt == nil || !st.RetryAt.Equal(at) || st.RetryReason != "metadata_unavailable" {
