@@ -792,8 +792,8 @@ func TestIdentifiedArrivalOnBookPage(t *testing.T) {
 		t.Fatalf("enable automatic matching: %d %s", resp.StatusCode, body)
 	}
 	for _, b := range []catalog.Book{
-		{RelPath: "Known tag", Title: "File title", TagASIN: "B0US000001"},
-		{RelPath: "Unknown tag", Title: "The Martian by title", TagASIN: "B0UNKNOWN1"},
+		{RelPath: "Known ASIN", Title: "File title", ASIN: "B0US000001"},
+		{RelPath: "Unknown ASIN", Title: "The Martian by title", ASIN: "B0UNKNOWN1"},
 	} {
 		b.LibraryID, b.IsFolder, b.Duration = lib, true, 634*60
 		if _, err := e.cat.UpsertBook(t.Context(), &b); err != nil {
@@ -805,7 +805,7 @@ func TestIdentifiedArrivalOnBookPage(t *testing.T) {
 	if run.Total != 2 || run.Counts.Applied != 1 || run.Counts.None != 1 {
 		t.Fatalf("identifier refresh %+v", run)
 	}
-	for _, path := range []string{"Known tag", "Unknown tag"} {
+	for _, path := range []string{"Known ASIN", "Unknown ASIN"} {
 		resp, body := e.do(t, "GET", bookEditURL(lib, path), admin, "")
 		if resp.StatusCode != http.StatusOK {
 			t.Fatalf("book page: %d %s", resp.StatusCode, body)
@@ -813,12 +813,12 @@ func TestIdentifiedArrivalOnBookPage(t *testing.T) {
 		var detail catalog.AdminBookDetail
 		decodeInto(t, body, &detail)
 		m := detail.CommunityMatch
-		if path == "Known tag" {
+		if path == "Known ASIN" {
 			if m == nil || m.How != catalog.MatchHowAuto || m.MatchedAt == "" || m.RecordingID != "bray" ||
 				detail.Book.Title != "The Martian" || detail.Book.ASIN != "B0US000001" || detail.Fields["narrator"].Value != "R. C. Bray" {
 				t.Fatalf("refreshed book: %s", body)
 			}
-		} else if m != nil || detail.Book.Title != "The Martian by title" || detail.Book.ASIN != "" {
+		} else if m != nil || detail.Book.Title != "The Martian by title" || detail.Book.ASIN != "B0UNKNOWN1" {
 			t.Fatalf("unknown identifier fell back to a title match: %s", body)
 		}
 	}

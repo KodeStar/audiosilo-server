@@ -68,23 +68,18 @@ func (c *Catalog) LastBookID(ctx context.Context) (int64, error) {
 	return id, err
 }
 
-// ArrivalIdentifiers are the identifiers to look up for a newly indexed book.
-// An effective identifier (including one from metadata.json) takes precedence
-// over the file tags. A separate listening-history import is only a match hint.
+// ArrivalIdentifiers are a newly indexed book's own identifiers, an
+// Audiobookshelf metadata.json's included, which an automatic refresh looks up.
+// A file tag's ASIN or ISBN is only a hint (0067): such a book goes through the
+// match run, where a hint is confident only while the title and series agree,
+// and one the community doesn't know still leaves the title search.
 type ArrivalIdentifiers struct {
 	ASIN string `json:"asin,omitempty"`
 	ISBN string `json:"isbn,omitempty"`
 }
 
 func (b *Book) ArrivalIdentifiers() ArrivalIdentifiers {
-	return ArrivalIdentifiers{b.ASIN, b.ISBN}.orTags(ArrivalIdentifiers{b.TagASIN, b.TagISBN})
-}
-
-func (ids ArrivalIdentifiers) orTags(tags ArrivalIdentifiers) ArrivalIdentifiers {
-	if ids == (ArrivalIdentifiers{}) {
-		return tags
-	}
-	return ids
+	return ArrivalIdentifiers{b.ASIN, b.ISBN}
 }
 
 // The two on-add runs share the same window and skip accepted or ignored books.
@@ -120,7 +115,7 @@ func (c *Catalog) IdentifiedArrivals(ctx context.Context, ids []int64) ([]Book, 
 		return nil, err
 	}
 	return queryRows(ctx, c.db, scanMatchSubject, `SELECT `+matchSubjectCols+` FROM books b`+matchSubjectJoin+newBookMatchWhere+`
-		AND b.id IN (SELECT value FROM json_each(?)) AND (b.asin <> '' OR b.isbn <> '' OR b.tag_asin <> '' OR b.tag_isbn <> '')`, IssueUnmatched, string(raw))
+		AND b.id IN (SELECT value FROM json_each(?)) AND (b.asin <> '' OR b.isbn <> '')`, IssueUnmatched, string(raw))
 }
 
 // MatchedBooksAt reads the recorded identities at queued LibriVox paths.

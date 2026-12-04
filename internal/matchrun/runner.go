@@ -649,13 +649,12 @@ func (r *Runner) refreshBook(ctx context.Context, region string, b *catalog.Book
 	// A queued LibriVox fetch names the recording the admin accepted. Other
 	// automatic refreshes are new arrivals and use their own identifier only.
 	recordedOnly := automatic && b.MatchWorkID != ""
-	asin, isbn := b.ASIN, b.ISBN
 	var arrival *catalog.ArrivalIdentifiers
 	if automatic && !recordedOnly {
 		ids := b.ArrivalIdentifiers()
-		asin, isbn, arrival = ids.ASIN, ids.ISBN, &ids
+		arrival = &ids
 	}
-	hasIdentifier := asin != "" || isbn != ""
+	hasIdentifier := b.ASIN != "" || b.ISBN != ""
 	if !hasIdentifier && b.MatchWorkID == "" {
 		return nil, nil // matched by nothing a refresh can look up
 	}
@@ -666,7 +665,7 @@ func (r *Runner) refreshBook(ctx context.Context, region string, b *catalog.Book
 		}
 		return nil, nil // gone meanwhile, or unreadable: nothing to offer now
 	}
-	q := meta.MatchQuery{ASIN: asin, ISBN: isbn, Duration: b.Duration, Region: region, Limit: 1}
+	q := meta.MatchQuery{ASIN: b.ASIN, ISBN: b.ISBN, Duration: b.Duration, Region: region, Limit: 1}
 	var cands []meta.MatchCandidate
 	if hasIdentifier && !recordedOnly {
 		cands, err = r.candidates(ctx, q, item)
@@ -741,11 +740,6 @@ func (r *Runner) refreshBook(ctx context.Context, region string, b *catalog.Book
 		}
 		item.Proposal.FoundBy = identifierFoundBy(field, value)
 		item.Proposal.Arrival = arrival
-		if arrival != nil && b.ASIN == "" && b.ISBN == "" {
-			// Expose only the file tag that the lookup confirmed, even if the
-			// recording offers a different marketplace's identifier.
-			item.Proposal.Values[field] = catalog.CleanOverride(field, value)
-		}
 	}
 	// A book neither scope would change is up to date: nothing to record (most
 	// of a matched library, whose proposals would only fill the review). The

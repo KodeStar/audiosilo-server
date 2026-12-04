@@ -5885,10 +5885,12 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   `automatch.Prime` sets the initial cursor to the highest indexed book id before the scanner
   starts or when the admin switches on. A restart keeps the cursor. Switching off drops it.
   Health's bulk match can still match books already present. On add skips ignored books,
-  podcasts and recorded matches. New books with an ASIN or ISBN from their metadata or file
-  tags get a refresh by identifier. A confident refresh records an automatic match. A runtime
-  mismatch stays in Health for review. An unknown identifier leaves the book as indexed and
-  the cursor advances past it. Other new books use the usual match search.
+  podcasts and recorded matches. New books with an ASIN or ISBN of their own (an Audiobookshelf
+  `metadata.json`'s included) get a refresh by identifier. A confident refresh records an
+  automatic match. A runtime mismatch stays in Health for review. An unknown identifier leaves
+  the book as indexed and the cursor advances past it. Other new books use the usual match
+  search, a file tag's ASIN or ISBN only as its hint (Tag identifiers are hints: confident only
+  while the title and series agree, and an unknown one still leaves the title search).
   The job waits for 60 seconds without book changes (up to ten minutes), then for queued
   and running scans to finish (checked every 30 seconds, with a six-hour limit). Mirror
   mode waits for its first usable copy, up to ten minutes (`pool.WaitReady`, as chaptercheck

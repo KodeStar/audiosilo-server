@@ -386,10 +386,10 @@ func TestIdentifiedArrivals(t *testing.T) {
 	ctx := t.Context()
 	const asin = "B0KNOWN001"
 	const isbn = "9780553418026"
-	add := func(path, tag, absISBN string, duration float64) int64 {
+	add := func(path, own, tag, absISBN string, duration float64) int64 {
 		t.Helper()
 		b := catalog.Book{LibraryID: f.lib, RelPath: path, IsFolder: true, Title: "From file", Author: "Tag author",
-			Narrator: "Tag narrator", Duration: duration, TagASIN: tag}
+			Narrator: "Tag narrator", Duration: duration, ASIN: own, TagASIN: tag}
 		if absISBN != "" {
 			b.ABS = catalog.ABSReading{Sig: "10:1", File: &metadata.ABSFile{ISBN: absISBN}}
 		}
@@ -407,17 +407,19 @@ func TestIdentifiedArrivals(t *testing.T) {
 		}
 	}
 	f.on.Store(false)
-	add("Before marker", asin, "", 600)
+	add("Before marker", asin, "", "", 600)
 	batch(r)
 	if f.m.asked.Load() != 0 {
 		t.Fatal("looked up a book while off")
 	}
 	prime(t, f, true)
 	f.on.Store(true)
-	add("Tag", asin, "", 600)
-	add("ABS", "B0OTHER001", isbn, 600)
-	add("Unknown", "B0UNKNOWN1", "", 600)
-	add("Length differs", asin, "", 6000)
+	add("Own", asin, "", "", 600)
+	add("ABS", "", "B0OTHER001", isbn, 600)
+	add("Unknown", "B0UNKNOWN1", "", "", 600)
+	add("Length differs", asin, "", "", 6000)
+	// A file tag's ASIN is only a hint: the match run asks it beside the title.
+	add("Tag only", "", asin, "", 600)
 	last := f.add(t, "Unidentified")
 	if err := f.cat.EditBook(ctx, f.lib, "ABS", catalog.BookEdit{Set: map[string]string{"author": "My author", "narrator": "Tag narrator"}}); err != nil {
 		t.Fatal(err)
@@ -425,6 +427,8 @@ func TestIdentifiedArrivals(t *testing.T) {
 	f.m.answer = func(q meta.MatchQuery) []meta.MatchCandidate {
 		switch {
 		case q.Title == "Unidentified":
+			return nil
+		case q.Title == "From file" && q.BookASIN == asin && q.ASIN == "":
 			return nil
 		case q.Title != "" || q.Path != "" || q.BookASIN != "" || q.BookISBN != "" || q.WorkID != "":
 			t.Errorf("expected identifier-only lookup: %+v", q)
@@ -446,32 +450,32 @@ func TestIdentifiedArrivals(t *testing.T) {
 	}
 	batch(r)
 	batch(r)
-	if f.m.asked.Load() != 5 || f.cursor(t) != last {
-		t.Fatalf("lookups %d, cursor %d, want 5 and %d", f.m.asked.Load(), f.cursor(t), last)
+	if f.m.asked.Load() != 6 || f.cursor(t) != last {
+		t.Fatalf("lookups %d, cursor %d, want 6 and %d", f.m.asked.Load(), f.cursor(t), last)
 	}
 	runs, err := f.cat.ListMatchRuns(ctx)
 	if err != nil || len(runs) != 2 || !runs[0].Auto || runs[0].Mode != catalog.MatchModeRefresh ||
 		runs[0].Counts.Applied != 2 || runs[0].Counts.Review != 1 || runs[0].Counts.None != 1 {
 		t.Fatalf("runs %+v, %v", runs, err)
 	}
-	for _, path := range []string{"Tag", "ABS", "Unknown", "Length differs", "Before marker"} {
+	for _, path := range []string{"Own", "ABS", "Unknown", "Length differs", "Before marker", "Tag only"} {
 		st, err := f.cat.BookMatchState(ctx, f.lib, path)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if path == "Tag" || path == "ABS" {
+		if path == "Own" || path == "ABS" {
 			m, err := f.cat.BookMatchAt(ctx, f.lib, path)
 			if err != nil || m == nil || m.How != catalog.MatchHowAuto || m.MatchedAt == "" || m.WorkID != "known" || m.RecordingID != "reader" ||
 				st.Title != "Community title" || st.Fields["title"].Source != catalog.SourceCommunity {
 				t.Fatalf("%s: match %+v state %+v, %v", path, m, st, err)
 			}
-			if path == "Tag" && (st.Fields["asin"].Value != asin || st.Fields["narrator"].Value != "Community narrator" || st.Author != "Community author") {
-				t.Fatalf("tag refresh %+v", st.Fields)
+			if path == "Own" && (st.Fields["asin"].Value != asin || st.Fields["narrator"].Value != "Community narrator" || st.Author != "Community author") {
+				t.Fatalf("own ASIN refresh %+v", st.Fields)
 			}
 			if path == "ABS" && (st.Fields["isbn"].Source != catalog.SourceABS || st.Fields["asin"].Value != "" || st.Author != "My author" || st.Fields["narrator"].Source != catalog.SourceEdited || st.Fields["narrator"].Value != "Tag narrator") {
 				t.Fatalf("ABS refresh %+v", st.Fields)
 			}
-		} else if st.Title != "From file" || st.Author != "Tag author" || st.Fields["narrator"].Value != "Tag narrator" || st.Anchor.WorkID != "" || st.Fields["asin"].Value != "" {
+		} else if st.Title != "From file" || st.Author != "Tag author" || st.Fields["narrator"].Value != "Tag narrator" || st.Anchor.WorkID != "" {
 			t.Fatalf("%s changed: %+v", path, st)
 		}
 	}
@@ -482,7 +486,7 @@ func TestSwitchOffDuringIdentifierRefresh(t *testing.T) {
 	f := setup(t)
 	ctx := t.Context()
 	prime(t, f, true)
-	id, err := f.cat.UpsertBook(ctx, &catalog.Book{LibraryID: f.lib, RelPath: "Tagged", Title: "From tags", TagISBN: "9780553418026"})
+	id, err := f.cat.UpsertBook(ctx, &catalog.Book{LibraryID: f.lib, RelPath: "Tagged", Title: "From tags", ISBN: "9780553418026"})
 	if err != nil {
 		t.Fatal(err)
 	}

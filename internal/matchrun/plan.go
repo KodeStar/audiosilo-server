@@ -515,8 +515,7 @@ func planFor(mode, scope string, st *catalog.MatchState, it *catalog.MatchRunIte
 		if p.Arrival != nil {
 			if it.Detail == DetailCoverPending {
 				// The first apply recorded this match before its cover stopped.
-				confirmed := catalog.ArrivalIdentifiers{ASIN: p.Values[catalog.FieldASIN], ISBN: p.Values[catalog.FieldISBN]}
-				sameIDs := st.ArrivalIdentifiers == *p.Arrival || (confirmed != (catalog.ArrivalIdentifiers{}) && st.ArrivalIdentifiers == confirmed)
+				sameIDs := st.ArrivalIdentifiers == *p.Arrival
 				sameMatch := st.Anchor.WorkID == p.WorkID && st.Anchor.RecordingID == p.RecordingID
 				return Writes{Cover: sameIDs && sameMatch && st.CoverMissing && p.CoverURL != ""}
 			}

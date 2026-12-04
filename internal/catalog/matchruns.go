@@ -684,18 +684,17 @@ type MatchState struct {
 // the path).
 func (c *Catalog) BookMatchState(ctx context.Context, libraryID int64, relPath string) (*MatchState, error) {
 	var (
-		id        int64
-		st        MatchState
-		ids, tags ArrivalIdentifiers
-		coverArt  string
+		id       int64
+		st       MatchState
+		coverArt string
 	)
 	err := c.db.QueryRowContext(ctx,
-		`SELECT b.id, b.title, b.author, b.duration, b.asin, b.isbn, b.tag_asin, b.tag_isbn, `+issuePredicates[IssueNoCover]+`, b.cover_art,
+		`SELECT b.id, b.title, b.author, b.duration, b.asin, b.isbn, `+issuePredicates[IssueNoCover]+`, b.cover_art,
 		        COALESCE(bm.work_id, ''), COALESCE(bm.recording_id, ''), COALESCE(bm.how, ''),
 		        COALESCE(bm.offered_asin, ''), COALESCE(bm.offered_isbn, ''), `+asinHeldUnknownExpr+`
 		   FROM books b`+bookMatchJoin+`
 		  WHERE b.library_id = ? AND b.rel_path = ?`, libraryID, CleanRelPath(relPath)).
-		Scan(&id, &st.Title, &st.Author, &st.Duration, &ids.ASIN, &ids.ISBN, &tags.ASIN, &tags.ISBN, &st.CoverMissing, &coverArt,
+		Scan(&id, &st.Title, &st.Author, &st.Duration, &st.ArrivalIdentifiers.ASIN, &st.ArrivalIdentifiers.ISBN, &st.CoverMissing, &coverArt,
 			&st.Anchor.WorkID, &st.Anchor.RecordingID, &st.Anchor.How,
 			&st.Anchor.OfferedASIN, &st.Anchor.OfferedISBN, &st.ASINUnknown)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -704,7 +703,6 @@ func (c *Catalog) BookMatchState(ctx context.Context, libraryID int64, relPath s
 	if err != nil {
 		return nil, err
 	}
-	st.ArrivalIdentifiers = ids.orTags(tags)
 	st.CoverVersion = CoverVersion(coverArt)
 	l, err := loadLayers(ctx, c.db, id)
 	if err != nil {
