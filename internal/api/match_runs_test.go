@@ -823,3 +823,20 @@ func TestIdentifiedArrivalOnBookPage(t *testing.T) {
 		}
 	}
 }
+
+// The run history still answers when the automatic matching status can't be
+// read: the console treats auto_match as optional, not the whole list.
+func TestMatchRunsListWithoutAutoStatus(t *testing.T) {
+	t.Parallel()
+	e, admin, _, _ := newMatchRunEnv(t, "uk")
+	// The status reads its state from server_state, the history does not.
+	if _, err := e.db.ExecContext(t.Context(), `DROP TABLE server_state`); err != nil {
+		t.Fatal(err)
+	}
+	resp, body := e.do(t, "GET", "/api/v1/admin/match-runs", admin, "")
+	var list map[string]json.RawMessage
+	decodeInto(t, body, &list)
+	if resp.StatusCode != http.StatusOK || list["runs"] == nil || list["auto_match"] != nil {
+		t.Fatalf("list = %d %s", resp.StatusCode, body)
+	}
+}
