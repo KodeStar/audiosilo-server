@@ -407,27 +407,30 @@ func (r *Runner) batch(ctx context.Context, refreshOnly bool) (time.Duration, er
 	complete := result.Done == result.Total && (result.Status == catalog.MatchApplied || result.Status == catalog.MatchReady)
 	// The books whose lookup failed are kept for a later run. After an outage
 	// the cursor stays, and a batch with new books uses no try. One of retried
-	// books alone still uses one: a lone book that always fails reads as an
-	// outage and would come back for good.
+	// books alone reads as an outage too (a lone book that always fails), yet
+	// uses a try and holds no new book back for the hour.
 	var failed []int64
 	if !fold && !result.Stopped && (outage && retried || !outage && complete) {
 		if failed, err = r.cat.MatchRunFailedBooks(ctx, run.ID); err != nil {
 			return 0, err
 		}
 	}
-	if outage {
-		known := make(map[int64]bool, len(s.Failed))
-		for _, f := range s.Failed {
-			known[f.ID] = true
-		}
-		again := slices.DeleteFunc(failed, func(id int64) bool { return !known[id] })
-		const delay = time.Hour
-		return delay, r.cat.UpdateAutoMatch(ctx, func(state *catalog.AutoMatchState) {
-			state.RetryAfter = time.Now().Add(delay).UTC()
-			if len(again) > 0 && sameWindow(state) {
-				state.Failed = r.retryFailed(state.Failed, again, again, time.Now())
+	if outage && retried {
+		var later []catalog.AutoMatchFailed
+		err := r.cat.UpdateAutoMatch(ctx, func(state *catalog.AutoMatchState) {
+			if sameWindow(state) {
+				state.Failed = r.retryFailed(state.Failed, failed, failed, time.Now())
 			}
+			later = state.Failed
 		})
+		if err == nil {
+			r.wakeFor(later)
+		}
+		return 0, err
+	}
+	if outage {
+		const delay = time.Hour
+		return delay, r.cat.UpdateAutoMatch(ctx, func(state *catalog.AutoMatchState) { state.RetryAfter = time.Now().Add(delay).UTC() })
 	}
 	if result.Stopped {
 		// The books are left for the admin, and nothing starts until the

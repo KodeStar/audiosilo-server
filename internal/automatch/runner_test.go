@@ -621,13 +621,11 @@ func TestFailedLookupRetried(t *testing.T) {
 	if got := failedTries(f.state(t)); len(got) != 1 || got[bad] != 2 || f.m.askedFor("Flaky") != 2 {
 		t.Fatalf("second batch %+v, Flaky asked %d", got, f.m.askedFor("Flaky"))
 	}
-	// Bad alone reads as an outage: a backoff, still one try used.
+	// Bad alone reads as an outage, yet only uses a try: no new book is
+	// held back for the hour.
 	for tries := 3; tries <= retryLimit+1; tries++ {
-		if wait := batch(); wait != time.Hour {
-			t.Fatalf("lone retry wait %v", wait)
-		}
-		if err := f.cat.UpdateAutoMatch(ctx, func(s *catalog.AutoMatchState) { s.RetryAfter = time.Time{} }); err != nil {
-			t.Fatal(err)
+		if wait := batch(); wait != 0 || !f.state(t).RetryAfter.IsZero() {
+			t.Fatalf("lone retry wait %v, retry after %v", wait, f.state(t).RetryAfter)
 		}
 		if got := failedTries(f.state(t)); tries <= retryLimit && got[bad] != tries || tries > retryLimit && len(got) != 0 {
 			t.Fatalf("try %d: %+v", tries, got)
