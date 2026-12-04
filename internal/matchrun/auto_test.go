@@ -26,7 +26,7 @@ func (e *env) startAuto(t *testing.T, mode string, on func() bool) (*catalog.Mat
 		t.Fatal(err)
 	}
 	done := make(chan AutoResult, 1)
-	run, err := e.runner.StartAuto(ctx, ctx, AutoOptions{Mode: mode, Region: "uk", Scope: ScopeOverwrite, Books: books, Enabled: on, Done: func(res AutoResult) { done <- res }})
+	run, err := e.runner.StartAuto(ctx, AutoOptions{Mode: mode, Region: "uk", Scope: ScopeOverwrite, Books: books, Enabled: on, Done: func(res AutoResult) { done <- res }})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -11,7 +11,6 @@ import (
 
 	"github.com/kodestar/audiosilo-server/internal/catalog"
 	"github.com/kodestar/audiosilo-server/internal/matchrun"
-	"github.com/kodestar/audiosilo-server/internal/pool"
 )
 
 type Options struct {
@@ -123,14 +122,11 @@ func (r *Runner) MetadataChanged(on bool) {
 func (r *Runner) Run(ctx context.Context) {
 	// The first pass in mirror mode waits for the local copy. Book changes
 	// during that wait are included in the startup kick.
-	loaded := r.opt.Loaded()
-	for {
-		ready, live := pool.WaitReady(ctx, loaded, 10*time.Minute)
-		if !live {
+	if loaded := r.opt.Loaded(); loaded != nil {
+		select {
+		case <-loaded:
+		case <-ctx.Done():
 			return
-		}
-		if ready {
-			break
 		}
 	}
 	r.Kick()
@@ -156,6 +152,11 @@ func (r *Runner) Run(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-r.kick:
+				// A book change only matters while on-add matching is on. Switching
+				// on primes the cursor at the last book, so a dropped kick loses none.
+				if !r.opt.On() {
+					continue
+				}
 				short = false
 			case <-r.refresh:
 				short = true
@@ -193,6 +194,24 @@ func (r *Runner) settle(ctx context.Context, delay time.Duration, short bool) bo
 	giveUp := now.Add(6 * time.Hour)
 	timer := time.NewTimer(delay)
 	defer timer.Stop()
+	// extend restarts the quiet interval for a kick (a full one, unless a refresh
+	// already asked for the short one) or a refresh (the short one), until latest.
+	extend := func(refresh bool) bool {
+		if refresh {
+			short = true
+		} else if short {
+			return false
+		}
+		if !time.Now().Before(latest) {
+			return false
+		}
+		wait := r.quiet
+		if short {
+			wait = r.short
+		}
+		timer.Reset(min(wait, time.Until(latest)))
+		return true
+	}
 	for {
 		select {
 		case <-ctx.Done():
@@ -207,12 +226,11 @@ func (r *Runner) settle(ctx context.Context, delay time.Duration, short bool) bo
 			if time.Now().Before(latest) {
 				select {
 				case <-r.refresh:
-					short = true
-					timer.Reset(min(r.short, time.Until(latest)))
-					continue
+					if extend(true) {
+						continue
+					}
 				case <-r.kick:
-					if !short {
-						timer.Reset(min(r.quiet, time.Until(latest)))
+					if extend(false) {
 						continue
 					}
 				default:
@@ -220,14 +238,9 @@ func (r *Runner) settle(ctx context.Context, delay time.Duration, short bool) bo
 			}
 			return short
 		case <-r.kick:
-			if !short && time.Now().Before(latest) {
-				timer.Reset(min(r.quiet, time.Until(latest)))
-			}
+			extend(false)
 		case <-r.refresh:
-			short = true
-			if time.Now().Before(latest) {
-				timer.Reset(min(r.short, time.Until(latest)))
-			}
+			extend(true)
 		}
 	}
 }
@@ -309,7 +322,7 @@ func (r *Runner) batch(ctx context.Context, refreshOnly bool) (time.Duration, er
 		return 0, nil
 	}
 	done := make(chan matchrun.AutoResult, 1)
-	_, err = r.runs.StartAuto(ctx, ctx, matchrun.AutoOptions{Mode: mode, Region: r.opt.Region(), Books: books, Scope: matchrun.ScopeOverwrite, Enabled: enabled,
+	_, err = r.runs.StartAuto(ctx, matchrun.AutoOptions{Mode: mode, Region: r.opt.Region(), Books: books, Scope: matchrun.ScopeOverwrite, Enabled: enabled,
 		Done: func(result matchrun.AutoResult) { done <- result }})
 	if err != nil {
 		return 0, err

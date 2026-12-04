@@ -21,33 +21,33 @@ type AutoOptions struct {
 }
 
 type AutoResult struct {
-	RunID                      int64
 	Status, Error              string
 	Total, Done, Applied, Held int
 	Stopped, Disabled          bool
 }
 
-func (r *Runner) StartAuto(ctx, base context.Context, o AutoOptions) (*catalog.MatchRun, error) {
+// StartAuto runs under ctx, the server's lifetime: the run outlives no request.
+func (r *Runner) StartAuto(ctx context.Context, o AutoOptions) (*catalog.MatchRun, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.active != 0 {
 		return nil, ErrBusy
 	}
 	r.settleBeforeStart(ctx)
-	return r.startLocked(ctx, base, StartOptions{Mode: o.Mode, Region: o.Region}, o.Books, &o)
+	return r.startLocked(ctx, ctx, StartOptions{automatic: true, Mode: o.Mode, Region: o.Region}, o.Books, &o)
 }
 
 func (r *Runner) runAuto(ctx context.Context, run *catalog.MatchRun, start StartOptions, o *AutoOptions, languages map[int64]string) AutoResult {
 	on := func() bool { return r.enabled() && o.Enabled() }
 	work, stop := pool.WhileOn(ctx, time.Second, on, errAutoDisabled)
 	defer stop()
-	start.automatic = true
 	status, code := r.match(work, run.ID, start, o.Books, languages, on)
-	result := AutoResult{RunID: run.ID, Total: run.Total}
+	disabled := func() bool { return !on() || errors.Is(context.Cause(work), errAutoDisabled) }
+	result := AutoResult{Total: run.Total}
 	switch {
 	case ctx.Err() != nil && !r.stoppedByAdmin():
 		// Leave matching/applying for startup to interrupt.
-	case !on() || errors.Is(context.Cause(work), errAutoDisabled):
+	case disabled():
 		r.finishMatching(ctx, run.ID, catalog.MatchCancelled, "")
 	case status == catalog.MatchReady && code == "":
 		items, err := r.cat.MatchItemsToApply(work, run.ID, o.Scope, nil, nil)
@@ -66,7 +66,7 @@ func (r *Runner) runAuto(ctx context.Context, run *catalog.MatchRun, start Start
 	case status != "":
 		r.finishMatching(ctx, run.ID, status, code)
 	}
-	result.Disabled = !on() || errors.Is(context.Cause(work), errAutoDisabled)
+	result.Disabled = disabled()
 	result.Stopped = r.stoppedByAdmin()
 	ended, err := r.cat.GetMatchRun(context.WithoutCancel(ctx), run.ID)
 	if err != nil {

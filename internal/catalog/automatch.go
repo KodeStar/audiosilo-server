@@ -8,6 +8,9 @@ import (
 	"time"
 )
 
+// autoMatchKey is the server_state row holding AutoMatchState.
+const autoMatchKey = "auto_match"
+
 // AutoMatchState survives restarts. A nil cursor means matching on add was off.
 // LibriVox refreshes are queued independently of that switch.
 type AutoMatchState struct {
@@ -26,7 +29,7 @@ type AutoMatchRefresh struct {
 }
 
 func (c *Catalog) AutoMatchState(ctx context.Context) (AutoMatchState, error) {
-	return getServerState[AutoMatchState](ctx, c.db, "auto_match")
+	return getServerState[AutoMatchState](ctx, c.db, autoMatchKey)
 }
 
 // UpdateAutoMatch merges a change with the current queue, cursor and retry time.
@@ -38,12 +41,12 @@ func (c *Catalog) UpdateAutoMatch(ctx context.Context, change func(*AutoMatchSta
 }
 
 func (c *Catalog) updateAutoMatch(ctx context.Context, tx *sql.Tx, change func(*AutoMatchState)) error {
-	s, err := getServerState[AutoMatchState](ctx, tx, "auto_match")
+	s, err := getServerState[AutoMatchState](ctx, tx, autoMatchKey)
 	if err != nil {
 		return err
 	}
 	change(&s)
-	return putServerState(ctx, tx, "auto_match", s, c.stamp())
+	return putServerState(ctx, tx, autoMatchKey, s, c.stamp())
 }
 
 // queueAutoRefresh is part of the transaction accepting the recording. Replacing

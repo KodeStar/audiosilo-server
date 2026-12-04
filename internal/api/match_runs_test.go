@@ -679,32 +679,25 @@ func runAutoMatch(t *testing.T, a *API) {
 
 func awaitAutoRun(t *testing.T, e *testEnv, mode string) catalog.MatchRun {
 	t.Helper()
-	timeout := time.NewTimer(testwait.Scaled(90 * time.Second))
-	defer timeout.Stop()
-	ticker := time.NewTicker(100 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-timeout.C:
-			t.Fatal("timed out waiting for automatic " + mode)
-		case <-ticker.C:
-			runs, err := e.cat.ListMatchRuns(t.Context())
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, run := range runs {
-				if run.Auto && run.Mode == mode && (run.Status == catalog.MatchReady || run.Status == catalog.MatchApplied) {
-					st, err := e.api.autoMatch.Status(t.Context())
-					if err != nil {
-						t.Fatal(err)
-					}
-					if st.State == "idle" {
-						return run
-					}
+	var found catalog.MatchRun
+	testwait.Eventually(t, "automatic "+mode, 90*time.Second, func() bool {
+		runs, err := e.cat.ListMatchRuns(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, run := range runs {
+			if run.Auto && run.Mode == mode && (run.Status == catalog.MatchReady || run.Status == catalog.MatchApplied) {
+				st, err := e.api.autoMatch.Status(t.Context())
+				if err != nil {
+					t.Fatal(err)
 				}
+				found = run
+				return st.State == "idle"
 			}
 		}
-	}
+		return false
+	})
+	return found
 }
 
 func TestAutoMatchOnAdd(t *testing.T) {

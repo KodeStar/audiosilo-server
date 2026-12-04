@@ -631,13 +631,10 @@ func (c *Catalog) UnknownASINBooks(ctx context.Context, libraryID int64) ([]Book
 // issueBooks lists the books of one library (0 = every library) Health lists
 // under kind, less the ones an admin ignored for it, with the facts a match reads.
 func (c *Catalog) issueBooks(ctx context.Context, libraryID int64, kind string) ([]Book, error) {
-	return queryRows(ctx, c.db, scanMatchSubject, `SELECT `+matchSubjectCols+` FROM books b`+matchSubjectJoin+
-		issueBookWhere(kind)+` ORDER BY b.library_id, b.rel_path`, libraryID, kind)
-}
-
-func issueBookWhere(kind string) string {
-	return ` WHERE ` + inBookLibrary + ` AND (?1 = 0 OR b.library_id = ?1) AND ` + issuePredicates[kind] + `
- AND NOT ` + ignoredExpr
+	return queryRows(ctx, c.db, scanMatchSubject, `SELECT `+matchSubjectCols+` FROM books b`+matchSubjectJoin+`
+	     WHERE `+inBookLibrary+` AND (?1 = 0 OR b.library_id = ?1) AND `+issuePredicates[kind]+`
+	       AND NOT `+ignoredExpr+`
+	     ORDER BY b.library_id, b.rel_path`, libraryID, kind)
 }
 
 // MatchedBooks lists the matched books in one library (0 = every library): an

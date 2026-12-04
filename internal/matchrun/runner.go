@@ -209,7 +209,7 @@ func (r *Runner) startLocked(ctx, base context.Context, o StartOptions, books []
 			return nil, err
 		}
 	}
-	run := catalog.MatchRun{Auto: auto != nil, Mode: o.Mode, Region: o.Region, Total: len(books)}
+	run := catalog.MatchRun{Auto: o.automatic, Mode: o.Mode, Region: o.Region, Total: len(books)}
 	if o.LibraryID != 0 {
 		run.LibraryID = &o.LibraryID
 	}
