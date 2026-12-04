@@ -50,7 +50,12 @@ import { DEFAULT_SERVER_NAME } from '@/lib/server-label';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import { activeMirror, mirrorLook } from '@/features/health/system-model';
-import { autoRetryText, heldForReview, stoppedRunText } from '@/features/health/bulk-match-model';
+import {
+  autoCardRun,
+  autoRetryText,
+  heldForReview,
+  stoppedRunText,
+} from '@/features/health/bulk-match-model';
 import { AudibleTopic } from '@/features/audible/audible-topic';
 import { BridgeTopic } from '@/features/bridge/bridge-topic';
 import { ImportTopic } from '@/features/imports/import-topic';
@@ -653,7 +658,8 @@ function AutoMatchRunText({ on }: { on: boolean }) {
   const lang = i18n.resolvedLanguage ?? 'en';
   const runs = useMatchRuns();
   if (!runs.data) return null;
-  const run = runs.data.runs.find((r) => r.auto);
+  // The run Health's card shows, so the two never disagree on what waits for review.
+  const run = autoCardRun(runs.data.runs);
   if (!run && !on) return null;
   const retry = autoRetryText(runs.data.auto_match && { ...runs.data.auto_match, on }, t, lang);
   let text: string;

@@ -68,6 +68,11 @@ export function matchingNewBooks(status: MatchRunList['auto_match']): boolean {
   return status?.state === 'waiting' || status?.state === 'working';
 }
 
+/** The automatic run Health's card would show, so Settings' line counts the same run. */
+export function autoCardRun(runs: readonly MatchRun[]): MatchRun | undefined {
+  return cardRun(runs.filter((run) => run.auto));
+}
+
 /** While an outage holds matching on add back: when it starts again (Health's card
  * and Settings' row). Undefined while it is off or nothing holds. */
 export function autoRetryText(

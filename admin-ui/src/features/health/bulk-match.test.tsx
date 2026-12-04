@@ -5,7 +5,7 @@ import { keys, MATCH_RUNS_IDLE_MS } from '@/api/hooks';
 import { setToken } from '@/api/token';
 import type { MatchRun, MatchRunItem } from '@/api/types';
 import { mockFetch, type MockRoute } from '@/test/fetch-mock';
-import { issuesSummary, matchRun as run } from '@/test/fixtures';
+import { issuesSummary, matchRun as run, mixedAutoBatch } from '@/test/fixtures';
 import { bookDetail, books } from '@/test/library-fixtures';
 import { renderApp } from '@/test/render-app';
 import { signedInRoutes, withPodcastLibrary } from '@/test/routes';
@@ -110,6 +110,22 @@ describe('bulk matching', () => {
     expect(await screen.findByRole('button', { name: 'Find matches' })).toBeEnabled();
     expect(screen.queryByText('Matching new books...')).toBeNull();
     expect(screen.getByText('Matched when added')).toBeVisible();
+  });
+
+  it('shows the held review of a mixed batch and when an outage lets matching go on', async () => {
+    const list = mixedAutoBatch();
+    mockFetch(routes([], { 'GET /admin/match-runs': { body: list } }));
+    renderApp('/health?issue=unmatched');
+    expect(await screen.findByText('1 to review')).toBeVisible();
+    expect(screen.getByText('1 filled in')).toBeVisible();
+    const time = new Intl.DateTimeFormat('en', { hour: 'numeric', minute: '2-digit' }).format(
+      Date.parse(list.auto_match!.retry_at!),
+    );
+    expect(
+      screen.getByText(
+        `The community metadata service didn't answer. New books will be matched again at ${time}.`,
+      ),
+    ).toBeVisible();
   });
 
   it('keeps a manual review and its picks on the same run when an automatic batch intervenes', async () => {

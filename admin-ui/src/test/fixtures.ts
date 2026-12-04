@@ -16,6 +16,7 @@ import type {
   ListeningSession,
   MetaMirrorStatus,
   MatchRun,
+  MatchRunList,
   JobsState,
   ScanProgress,
   ServerInfo,
@@ -611,6 +612,62 @@ export function matchRun(over: Partial<MatchRun> = {}): MatchRun {
       failed: 0,
     },
     ...over,
+  };
+}
+
+/**
+ * GET /admin/match-runs after a mixed batch of new books, newest first: the
+ * refresh of the book with its own ASIN (applied, nothing held), then the title
+ * match of the others (one applied, one held for review), and an outage holding
+ * the next automatic run back until retryAt.
+ */
+export function mixedAutoBatch(retryAt = '2026-12-04T14:20:00Z'): MatchRunList {
+  const refresh = matchRun({
+    id: 3,
+    auto: true,
+    mode: 'refresh',
+    status: 'applied',
+    total: 1,
+    done: 1,
+    applied_at: '2026-12-04T13:10:00Z',
+    counts: {
+      auto: 1,
+      pending: 0,
+      review: 0,
+      none: 0,
+      error: 0,
+      applied: 1,
+      skipped: 0,
+      failed: 0,
+    },
+  });
+  const match = matchRun({
+    id: 2,
+    auto: true,
+    total: 3,
+    done: 3,
+    applied_at: '2026-12-04T13:09:00Z',
+    counts: {
+      auto: 1,
+      pending: 0,
+      review: 1,
+      none: 1,
+      error: 0,
+      applied: 1,
+      skipped: 0,
+      failed: 0,
+    },
+  });
+  return {
+    runs: [refresh, match],
+    region: '',
+    auto_match: {
+      on: true,
+      state: 'idle',
+      pending: 2,
+      retry_at: retryAt,
+      retry_reason: 'metadata_unavailable',
+    },
   };
 }
 

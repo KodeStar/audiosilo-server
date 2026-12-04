@@ -5919,6 +5919,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   runs carry `auto: true`; `state` is `waiting` while books wait for a batch, `idle` while it
   backs off after an outage (then `retry_at` is when it ends, `retry_reason`
   `metadata_unavailable`; Health's card and Settings' row say so) or holds after a Stop.
+  Settings' row summarises the automatic run Health's card picks (`autoCardRun`).
   The system audit action is `book.match_auto`, with `run`, `mode`, `books`, `applied` and `held`.
 - **Add from LibriVox (LibriVox L6, `librivox.fetch`, `api/handlers_librivox.go`, `bridge/librivox.go`,
   `catalog/librivox.go`, `meta/librivox.go`)**: an admin adds a LibriVox recording to a books library

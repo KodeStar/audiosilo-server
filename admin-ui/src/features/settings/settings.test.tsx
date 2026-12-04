@@ -6,6 +6,7 @@ import { mockFetch, type MockRoute } from '@/test/fetch-mock';
 import {
   matchRun,
   mirrorStatus,
+  mixedAutoBatch,
   mirrorSystem,
   settingsWith,
   settingsWithMetadata,
@@ -655,6 +656,32 @@ describe('settings', () => {
       { metadata: { auto_match: true } },
       { metadata: { auto_match: false } },
     ]);
+  });
+
+  it('counts what Health shows after a mixed batch, and says when an outage lets matching go on', async () => {
+    const list = mixedAutoBatch();
+    mockFetch(
+      routes({
+        'GET /admin/settings': { body: settingsWithMetadata({ auto_match: true }) },
+        'GET /admin/match-runs': { body: list },
+      }),
+    );
+    renderApp('/server?topic=metadata');
+    const toggle = await screen.findByRole('switch', {
+      name: 'Match new books when they are added',
+    });
+    // The newer refresh held nothing; the match run Health shows holds one.
+    await waitFor(() =>
+      expect(toggle).toHaveAccessibleDescription(/1 filled in, 1 for you to review/),
+    );
+    const time = new Intl.DateTimeFormat('en', { hour: 'numeric', minute: '2-digit' }).format(
+      Date.parse(list.auto_match!.retry_at!),
+    );
+    expect(toggle).toHaveAccessibleDescription(
+      new RegExp(
+        `The community metadata service didn't answer\\. New books will be matched again at ${time}\\.`,
+      ),
+    );
   });
 
   it.each([true, false])(
