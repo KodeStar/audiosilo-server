@@ -658,3 +658,37 @@ func TestReportUnknownSetting(t *testing.T) {
 		t.Fatalf("config.yaml must keep its own value under the variable: %+v %v", c.Metadata, err)
 	}
 }
+
+func TestAutoMatchSetting(t *testing.T) {
+	dir := t.TempDir()
+	if Default(dir).Metadata.AutoMatch || slices.Contains(RestartSettings(), "metadata.auto_match") {
+		t.Fatal("unexpected upgrade or restart default")
+	}
+	cfg, first, err := Load(dir)
+	if err != nil || !first || !cfg.Metadata.AutoMatch {
+		t.Fatalf("new config: first %t, config %+v, err %v", first, cfg, err)
+	}
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+	cfg, first, err = Load(dir)
+	if err != nil || first || cfg.Settings()["metadata"]["auto_match"] != true {
+		t.Fatalf("saved config: %+v %v", cfg, err)
+	}
+	next, err := cfg.WithSettings(patch(map[string]string{"metadata.auto_match": "false"}), Checks{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := next.Save(); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _, err = Load(dir)
+	if err != nil || cfg.Metadata.AutoMatch {
+		t.Fatalf("off after reload: %+v %v", cfg, err)
+	}
+	t.Setenv("AUDIOSILO_METADATA_AUTO_MATCH", "false")
+	cfg, first, err = Load(t.TempDir())
+	if err != nil || !first || cfg.Metadata.AutoMatch || cfg.Locked()["metadata.auto_match"] != "AUDIOSILO_METADATA_AUTO_MATCH" {
+		t.Fatalf("env on first run: %+v %v", cfg, err)
+	}
+}

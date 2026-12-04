@@ -559,3 +559,129 @@ func TestUnlinkSetsMatchedSeriesDue(t *testing.T) {
 		t.Fatalf("resolved_at = %v, want %v", got, want)
 	}
 }
+
+func TestUnmatchedBooksAfter(t *testing.T) {
+	t.Parallel()
+	c, ctx := newTestCatalog(t)
+	lib, _ := c.CreateLibrary(ctx, Library{Name: "Books", Root: "/books"})
+	pods, _ := c.CreateLibrary(ctx, Library{Name: "Pods", Root: "/pods", Kind: KindPodcasts})
+	add := func(b *Book) int64 {
+		t.Helper()
+		id, err := c.UpsertBook(ctx, b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	after := add(scannedBook(lib.ID, "Old"))
+	want := add(scannedBook(lib.ID, "New"))
+	add(scannedBook(pods.ID, "Episode"))
+	for _, field := range []string{FieldASIN, FieldISBN, "tag_asin", "tag_isbn"} {
+		b := scannedBook(lib.ID, field)
+		switch field {
+		case FieldASIN:
+			b.ASIN = "B0MATCH001"
+		case FieldISBN:
+			b.ISBN = "9780553418026"
+		case "tag_asin":
+			b.TagASIN = "B0MATCH001"
+		case "tag_isbn":
+			b.TagISBN = "9780553418026"
+		}
+		add(b)
+	}
+	add(scannedBook(lib.ID, "Recorded"))
+	if err := c.EditBook(ctx, lib.ID, "Recorded", BookEdit{Match: &MatchAnchor{WorkID: "known", How: MatchHowAccepted}, Source: SourceCommunity}); err != nil {
+		t.Fatal(err)
+	}
+	add(scannedBook(lib.ID, "Ignored"))
+	if err := c.IgnoreIssue(ctx, IssueUnmatched, []Ref{{LibraryID: lib.ID, Path: "Ignored"}}, seedUser(t, c, ctx)); err != nil {
+		t.Fatal(err)
+	}
+	books, maxID, err := c.UnmatchedBooksAfter(ctx, after)
+	if err != nil || len(books) != 1 || maxID != want || books[0].ID != want {
+		t.Fatalf("after %d got %+v, max %d, err %v", after, books, maxID, err)
+	}
+	if n, err := c.CountUnmatchedAfter(ctx, after); err != nil || n != 1 {
+		t.Fatalf("pending %d, %v", n, err)
+	}
+}
+
+func TestAutoMatchHistory(t *testing.T) {
+	t.Parallel()
+	c, ctx := newTestCatalog(t)
+	for _, auto := range []bool{false, true} {
+		for range maxMatchRuns + 2 {
+			id, err := c.StartMatchRun(ctx, MatchRun{Mode: MatchModeMatch, Auto: auto})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := c.FinishMatching(ctx, id, MatchReady, ""); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	runs, err := c.ListMatchRuns(ctx)
+	if err != nil || len(runs) != 2*maxMatchRuns {
+		t.Fatalf("kept %d: %v", len(runs), err)
+	}
+	for i, run := range runs {
+		if run.Auto != (i < maxMatchRuns) {
+			t.Fatalf("run %d: %+v", i, run)
+		}
+	}
+	for _, applying := range []bool{false, true} {
+		id, err := c.StartMatchRun(ctx, MatchRun{Mode: MatchModeMatch, Auto: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if applying {
+			if err := c.BeginAutoApply(ctx, id, "overwrite", 0); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := c.InterruptMatchRuns(ctx); err != nil {
+			t.Fatal(err)
+		}
+		got, err := c.GetMatchRun(ctx, id)
+		if err != nil || got.Status != MatchInterrupted {
+			t.Fatalf("settle: %+v %v", got, err)
+		}
+		if err := c.InterruptMatchRuns(ctx); err != nil {
+			t.Fatal(err)
+		}
+		var audits int
+		if err := c.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_events WHERE action='book.match_auto' AND via='system' AND json_extract(details,'$.run')=?`, id).Scan(&audits); err != nil || audits != 1 {
+			t.Fatalf("recovered run has %d audit events: %v", audits, err)
+		}
+	}
+}
+
+func TestFinishAutoApply(t *testing.T) {
+	t.Parallel()
+	c, ctx := newTestCatalog(t)
+	lib, _ := c.CreateLibrary(ctx, Library{Name: "Books", Root: "/books"})
+	for _, held := range []bool{false, true} {
+		id, err := c.StartMatchRun(ctx, MatchRun{Mode: MatchModeMatch, Auto: true, Total: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		outcome, want := OutcomeNone, MatchApplied
+		if held {
+			outcome, want = OutcomeReview, MatchReady
+		}
+		if err := c.RecordMatchItem(ctx, id, &MatchRunItem{LibraryID: lib.ID, Path: "Book", Outcome: outcome}); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.BeginAutoApply(ctx, id, "overwrite", 0); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.FinishAutoApply(ctx, id, false); err != nil {
+			t.Fatal(err)
+		}
+		got, err := c.GetMatchRun(ctx, id)
+		if err != nil || got.Status != want || got.AppliedAt == nil || got.StartedBy != nil {
+			t.Fatalf("finished %+v %v", got, err)
+		}
+	}
+}

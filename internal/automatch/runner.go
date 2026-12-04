@@ -1,0 +1,321 @@
+// Package automatch schedules community match runs after indexing settles.
+package automatch
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"slices"
+	"sync/atomic"
+	"time"
+
+	"github.com/kodestar/audiosilo-server/internal/catalog"
+	"github.com/kodestar/audiosilo-server/internal/matchrun"
+	"github.com/kodestar/audiosilo-server/internal/pool"
+)
+
+type Options struct {
+	On, Metadata, ScansBusy func() bool
+	Region                  func() string
+	Loaded                  func() <-chan struct{}
+	Log                     *slog.Logger
+}
+
+type Runner struct {
+	cat                            *catalog.Catalog
+	runs                           *matchrun.Runner
+	opt                            Options
+	kick, refresh                  chan struct{}
+	generation, metadataGeneration atomic.Uint64
+	working                        atomic.Int64
+	quiet, short, poll, busyRetry  time.Duration
+}
+
+func New(cat *catalog.Catalog, runs *matchrun.Runner, opt Options) *Runner {
+	if opt.Log == nil {
+		opt.Log = slog.Default()
+	}
+	return &Runner{cat: cat, runs: runs, opt: opt, kick: make(chan struct{}, 1), refresh: make(chan struct{}, 1),
+		quiet: time.Minute, short: 5 * time.Second, poll: 30 * time.Second, busyRetry: time.Minute}
+}
+
+// Prime defines what switching on means: start at the last book already here.
+// On a restart keep the existing cursor. Switching off releases only the cursor.
+func Prime(ctx context.Context, cat *catalog.Catalog, on bool) error {
+	state, err := cat.AutoMatchState(ctx)
+	if err != nil || (state.AfterID != nil) == on {
+		return err
+	}
+	var id int64
+	if on {
+		id, err = cat.LastBookID(ctx)
+		if err != nil {
+			return err
+		}
+	}
+	return cat.UpdateAutoMatch(ctx, func(s *catalog.AutoMatchState) {
+		if !on {
+			s.AfterID = nil
+		} else if s.AfterID == nil {
+			s.AfterID = &id
+		}
+	})
+}
+
+func (r *Runner) SwitchedOn(ctx context.Context) error { return Prime(ctx, r.cat, true) }
+func (r *Runner) SwitchedOff(ctx context.Context) error {
+	if err := Prime(ctx, r.cat, false); err != nil {
+		return err
+	}
+	r.generation.Add(1)
+	return nil
+}
+
+func signal(ch chan struct{}) {
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
+}
+func (r *Runner) Kick() { signal(r.kick) }
+
+// QueueRefresh wakes the short settle after the Bridge fold committed its queue entry.
+func (r *Runner) QueueRefresh() { signal(r.refresh) }
+
+type Status struct {
+	On      bool   `json:"on"`
+	State   string `json:"state"`
+	Pending int    `json:"pending"`
+}
+
+func (r *Runner) Status(ctx context.Context) (Status, error) {
+	st := Status{On: r.opt.On(), State: "idle"}
+	if n := r.working.Load(); n > 0 {
+		st.State, st.Pending = "working", int(n)
+		return st, nil
+	}
+	s, err := r.cat.AutoMatchState(ctx)
+	if err != nil {
+		return st, err
+	}
+	if st.On && s.AfterID != nil {
+		st.Pending, err = r.cat.CountUnmatchedAfter(ctx, *s.AfterID)
+	}
+	st.Pending += len(s.Refresh)
+	if st.Pending > 0 {
+		st.State = "waiting"
+	}
+	return st, err
+}
+
+func (r *Runner) MetadataChanged(on bool) {
+	if !on {
+		r.metadataGeneration.Add(1)
+	}
+	r.Kick()
+	if on {
+		r.QueueRefresh()
+	}
+}
+
+func (r *Runner) Run(ctx context.Context) {
+	// The first pass in mirror mode waits for the local copy. Book changes
+	// during that wait are included in the startup kick.
+	loaded := r.opt.Loaded()
+	for {
+		ready, live := pool.WaitReady(ctx, loaded, 10*time.Minute)
+		if !live {
+			return
+		}
+		if ready {
+			break
+		}
+	}
+	r.Kick()
+	if s, err := r.cat.AutoMatchState(ctx); err == nil && len(s.Refresh) > 0 {
+		r.QueueRefresh()
+	}
+
+	var retry time.Duration
+	var short bool
+	for ctx.Err() == nil {
+		delay := r.quiet
+		if retry > 0 {
+			timer := time.NewTimer(retry)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+			delay = 0
+		} else {
+			select {
+			case <-ctx.Done():
+				return
+			case <-r.kick:
+				short = false
+			case <-r.refresh:
+				short = true
+				delay = r.short
+			}
+		}
+		short = r.settle(ctx, delay, short)
+		retry = 0
+		if !r.opt.Metadata() || ctx.Err() != nil {
+			continue
+		}
+		wait, err := r.batch(ctx, short)
+		switch {
+		case errors.Is(err, matchrun.ErrBusy):
+			retry = r.busyRetry
+		case err != nil && ctx.Err() == nil:
+			r.opt.Log.Warn("automatic match batch failed", "err", err)
+			retry = time.Hour
+		default:
+			retry = wait
+		}
+		// A short settle can consume ordinary kicks. New books still get their
+		// own full quiet interval after the recording refresh.
+		if short && r.opt.On() && retry == 0 {
+			r.Kick()
+		}
+	}
+}
+
+// settle keeps listening to book changes even while the scanner is busy.
+// After ten minutes of kicks only the scan gate can hold the batch back.
+func (r *Runner) settle(ctx context.Context, delay time.Duration, short bool) bool {
+	now := time.Now()
+	latest := now.Add(10 * time.Minute)
+	giveUp := now.Add(6 * time.Hour)
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return short
+		case <-timer.C:
+			if r.opt.ScansBusy() && time.Now().Before(giveUp) {
+				timer.Reset(r.poll)
+				continue
+			}
+			// A scan's last book can wake us at the same instant as the idle poll.
+			// Consume that kick before deciding the quiet interval is over.
+			if time.Now().Before(latest) {
+				select {
+				case <-r.refresh:
+					short = true
+					timer.Reset(min(r.short, time.Until(latest)))
+					continue
+				case <-r.kick:
+					if !short {
+						timer.Reset(min(r.quiet, time.Until(latest)))
+						continue
+					}
+				default:
+				}
+			}
+			return short
+		case <-r.kick:
+			if !short && time.Now().Before(latest) {
+				timer.Reset(min(r.quiet, time.Until(latest)))
+			}
+		case <-r.refresh:
+			short = true
+			if time.Now().Before(latest) {
+				timer.Reset(min(r.short, time.Until(latest)))
+			}
+		}
+	}
+}
+
+func (r *Runner) batch(ctx context.Context, refreshOnly bool) (time.Duration, error) {
+	generation := r.generation.Load()
+	metadataGeneration := r.metadataGeneration.Load()
+	s, err := r.cat.AutoMatchState(ctx)
+	if err != nil {
+		return 0, err
+	}
+	if wait := time.Until(s.RetryAfter); wait > 0 {
+		return wait, nil
+	}
+	mode := catalog.MatchModeMatch
+	var books []catalog.Book
+	var last int64
+	switch {
+	case len(s.Refresh) > 0:
+		mode = catalog.MatchModeRefresh
+		books, err = r.cat.MatchedBooksAt(ctx, s.Refresh)
+	case !refreshOnly && r.opt.On() && s.AfterID != nil:
+		books, last, err = r.cat.UnmatchedBooksAfter(ctx, *s.AfterID)
+	default:
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	if len(books) == 0 {
+		if mode == catalog.MatchModeRefresh {
+			r.Kick()
+			return 0, r.cat.UpdateAutoMatch(ctx, func(state *catalog.AutoMatchState) { removeRefresh(state, s.Refresh) })
+		}
+		if last > *s.AfterID && r.opt.On() && r.opt.Metadata() {
+			return 0, r.cat.UpdateAutoMatch(ctx, func(state *catalog.AutoMatchState) { advance(state, *s.AfterID, last) })
+		}
+		return 0, nil
+	}
+	enabled := func() bool {
+		return r.opt.Metadata() && r.metadataGeneration.Load() == metadataGeneration && (mode == catalog.MatchModeRefresh || (r.opt.On() && r.generation.Load() == generation))
+	}
+	if !enabled() {
+		return 0, nil
+	}
+	done := make(chan matchrun.AutoResult, 1)
+	_, err = r.runs.StartAuto(ctx, ctx, matchrun.AutoOptions{Mode: mode, Region: r.opt.Region(), Books: books, Scope: matchrun.ScopeOverwrite, Enabled: enabled,
+		Done: func(result matchrun.AutoResult) { done <- result }})
+	if err != nil {
+		return 0, err
+	}
+	r.working.Store(int64(len(books)))
+	defer r.working.Store(0)
+	// The worker owns an in-flight write until it finishes, including on shutdown.
+	result := <-done
+	if ctx.Err() != nil || result.Disabled {
+		return 0, nil
+	}
+	if result.Error == matchrun.ErrCodeUnavailable || result.Status == catalog.MatchFailed || result.Status == catalog.MatchInterrupted {
+		const delay = time.Hour
+		return delay, r.cat.UpdateAutoMatch(ctx, func(state *catalog.AutoMatchState) { state.RetryAfter = time.Now().Add(delay).UTC() })
+	}
+	if result.Stopped || (result.Done == result.Total && (result.Status == catalog.MatchApplied || result.Status == catalog.MatchReady)) {
+		err = r.cat.UpdateAutoMatch(ctx, func(state *catalog.AutoMatchState) {
+			state.RetryAfter = time.Time{}
+			if mode == catalog.MatchModeRefresh {
+				removeRefresh(state, s.Refresh)
+			} else if generation == r.generation.Load() {
+				advance(state, *s.AfterID, result.MaxID)
+			}
+		})
+		if mode == catalog.MatchModeRefresh {
+			r.Kick()
+		}
+	}
+	return 0, err
+}
+
+func removeRefresh(state *catalog.AutoMatchState, done []catalog.AutoMatchRefresh) {
+	removed := make(map[catalog.AutoMatchRefresh]bool, len(done))
+	for _, q := range done {
+		removed[q] = true
+	}
+	state.Refresh = slices.DeleteFunc(state.Refresh, func(q catalog.AutoMatchRefresh) bool { return removed[q] })
+}
+
+// advance compares the cursor the batch started from. A settings change may
+// have removed or re-primed it while the run was working.
+func advance(s *catalog.AutoMatchState, from, to int64) {
+	if s.AfterID != nil && *s.AfterID == from {
+		*s.AfterID = to
+	}
+}

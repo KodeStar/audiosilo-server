@@ -162,6 +162,7 @@ func New(cat *catalog.Catalog, matcher Matcher, saveCover CoverSaver, enabled fu
 // library), in mode (catalog.MatchModeMatch, MatchModeRepick, MatchModeRefresh
 // or MatchModeUnknownASIN), preferring region's ASINs, for the admin userID.
 type StartOptions struct {
+	automatic bool // server-started match or refresh
 	LibraryID int64
 	Mode      string
 	Region    string
@@ -180,9 +181,8 @@ func (r *Runner) Start(ctx, base context.Context, o StartOptions) (*catalog.Matc
 	}
 	r.settleBeforeStart(ctx)
 	var (
-		books     []catalog.Book
-		languages map[int64]string // a match's and an unknown_asin run's only (newMatches)
-		err       error
+		books []catalog.Book
+		err   error
 	)
 	switch o.Mode {
 	case catalog.MatchModeRepick:
@@ -194,13 +194,22 @@ func (r *Runner) Start(ctx, base context.Context, o StartOptions) (*catalog.Matc
 	default:
 		books, err = r.cat.UnmatchedBooks(ctx, o.LibraryID)
 	}
-	if err == nil && newMatches(o.Mode) {
-		languages, err = r.libraryLanguages(ctx, books)
-	}
 	if err != nil {
 		return nil, err
 	}
-	run := catalog.MatchRun{Mode: o.Mode, Region: o.Region, Total: len(books)}
+	return r.startLocked(ctx, base, o, books, nil)
+}
+
+func (r *Runner) startLocked(ctx, base context.Context, o StartOptions, books []catalog.Book, auto *AutoOptions) (*catalog.MatchRun, error) {
+	var languages map[int64]string
+	if newMatches(o.Mode) {
+		var err error
+		languages, err = r.libraryLanguages(ctx, books)
+		if err != nil {
+			return nil, err
+		}
+	}
+	run := catalog.MatchRun{Auto: auto != nil, Mode: o.Mode, Region: o.Region, Total: len(books)}
 	if o.LibraryID != 0 {
 		run.LibraryID = &o.LibraryID
 	}
@@ -212,11 +221,26 @@ func (r *Runner) Start(ctx, base context.Context, o StartOptions) (*catalog.Matc
 		return nil, err
 	}
 	work := r.begin(base, id)
+	run.ID, run.Status = id, catalog.MatchMatching
+	if auto != nil {
+		r.wg.Go(func() {
+			result := r.runAuto(work, &run, o, auto, languages)
+			r.end()
+			auto.Done(result)
+		})
+		// The callback owns completion from here.
+		snapshot := run
+		return &snapshot, nil
+	}
+	started, err := r.cat.GetMatchRun(ctx, id)
 	r.wg.Go(func() {
 		defer r.end()
-		r.match(work, id, o, books, languages)
+		status, code := r.match(work, id, o, books, languages, r.enabled)
+		if status != "" {
+			r.finishMatching(work, id, status, code)
+		}
 	})
-	return r.cat.GetMatchRun(ctx, id)
+	return started, err
 }
 
 // libraryLanguages is the language of each library books are in (LibraryLanguage, ""
@@ -377,7 +401,7 @@ func (r *Runner) Wait() { r.wg.Wait() }
 // match matches each book, a few at a time, recording an item per book, then
 // settles the run. languages holds each library's language (libraryLanguages; a
 // match run's and an unknown_asin run's only).
-func (r *Runner) match(ctx context.Context, runID int64, o StartOptions, books []catalog.Book, languages map[int64]string) {
+func (r *Runner) match(ctx context.Context, runID int64, o StartOptions, books []catalog.Book, languages map[int64]string, on func() bool) (string, string) {
 	pacer := meta.NewPacer(maxRequestsPerSecond, r.log.With("run", runID))
 	r.mu.Lock()
 	r.pacer = pacer
@@ -396,7 +420,7 @@ func (r *Runner) match(ctx context.Context, runID int64, o StartOptions, books [
 		halt()
 	}
 	enabled := func() bool {
-		if r.enabled() {
+		if on() {
 			return true
 		}
 		stop(ErrCodeMetadataOff, nil)
@@ -426,6 +450,11 @@ func (r *Runner) match(ctx context.Context, runID int64, o StartOptions, books [
 		r.log.Info("match run: the community service asked it to wait", "run", runID, "waits", waits, "waited", waited)
 	}
 
+	// A one-book automatic batch cannot reach the failure streak. If every
+	// lookup failed it still needs the outage backoff and an intact cursor.
+	if o.automatic && stopCode == "" && ctx.Err() == nil && len(books) > 0 && int(streak.Load()) == len(books) {
+		stopCode = ErrCodeUnavailable
+	}
 	status := catalog.MatchReady
 	switch {
 	case stopCode == ErrCodeUnavailable: // each has returned: every worker is done with it
@@ -437,11 +466,15 @@ func (r *Runner) match(ctx context.Context, runID int64, o StartOptions, books [
 		status = catalog.MatchFailed
 		r.log.Warn("match run stopped", "run", runID, "code", stopCode, "err", stopErr)
 	case ctx.Err() != nil && !r.stoppedByAdmin():
-		return // the server is stopping: the next start settles it (InterruptMatchRuns, settleLocked)
+		return "", "" // the server is stopping: the next start settles it (InterruptMatchRuns, settleLocked)
 	case ctx.Err() != nil:
 		status = catalog.MatchCancelled
 	}
-	if err := r.cat.FinishMatching(context.WithoutCancel(ctx), runID, status, stopCode); err != nil {
+	return status, stopCode
+}
+
+func (r *Runner) finishMatching(ctx context.Context, runID int64, status, code string) {
+	if err := r.cat.FinishMatching(context.WithoutCancel(ctx), runID, status, code); err != nil {
 		r.log.Error("finish match run failed", "run", runID, "err", err)
 		r.settleOwn(ctx, runID)
 	}
@@ -459,7 +492,7 @@ func (r *Runner) matchBook(ctx context.Context, o StartOptions, b *catalog.Book,
 	case catalog.MatchModeRepick:
 		return r.repickBook(ctx, o.Region, b, item)
 	case catalog.MatchModeRefresh:
-		return r.refreshBook(ctx, o.Region, b, item)
+		return r.refreshBook(ctx, o.Region, b, item, o.automatic)
 	case catalog.MatchModeUnknownASIN:
 		// Found by the title, for a book with this ASIN: an apply writes only
 		// while it still has it (matchedSince). Set last (the proposal is
@@ -612,7 +645,7 @@ func (r *Runner) repickBook(ctx context.Context, region string, b *catalog.Book,
 // (meta.MatchQuery.WorkID) follows a retired id's
 // redirect, its recording the recorded one while the work still lists it; a work
 // the community no longer knows is no match (DetailWorkUnknown).
-func (r *Runner) refreshBook(ctx context.Context, region string, b *catalog.Book, item *catalog.MatchRunItem) (*catalog.MatchRunItem, error) {
+func (r *Runner) refreshBook(ctx context.Context, region string, b *catalog.Book, item *catalog.MatchRunItem, recordedOnly bool) (*catalog.MatchRunItem, error) {
 	hasIdentifier := b.ASIN != "" || b.ISBN != ""
 	if !hasIdentifier && b.MatchWorkID == "" {
 		return nil, nil // matched by nothing a refresh can look up
@@ -626,14 +659,14 @@ func (r *Runner) refreshBook(ctx context.Context, region string, b *catalog.Book
 	}
 	q := meta.MatchQuery{ASIN: b.ASIN, ISBN: b.ISBN, Duration: b.Duration, Region: region, Limit: 1}
 	var cands []meta.MatchCandidate
-	if hasIdentifier {
+	if hasIdentifier && !recordedOnly {
 		cands, err = r.candidates(ctx, q, item)
 		if err == nil && len(cands) == 0 && q.ASIN != "" && q.ISBN != "" {
 			q.ASIN = ""
 			cands, err = r.candidates(ctx, q, item)
 		}
 	}
-	byWork := err == nil && len(cands) == 0 && b.MatchWorkID != "" && (!hasIdentifier || !hasEditedIdentifier(st))
+	byWork := err == nil && len(cands) == 0 && b.MatchWorkID != "" && (recordedOnly || !hasIdentifier || !hasEditedIdentifier(st))
 	if byWork {
 		q.ASIN, q.ISBN = "", ""
 		q.WorkID, q.RecordingID = b.MatchWorkID, b.MatchRecordingID
@@ -651,7 +684,14 @@ func (r *Runner) refreshBook(ctx context.Context, region string, b *catalog.Book
 	}
 	c := &cands[0]
 	item.Outcome, item.Score = catalog.OutcomeAuto, c.Score
-	item.Proposal = Propose(c, meta.DefaultRecording(c, b.Duration, region, nil))
+	rec := meta.DefaultRecording(c, b.Duration, region, nil)
+	if recordedOnly && (rec == nil || rec.ID != b.MatchRecordingID) {
+		// The chosen recording disappeared. Another reader of the same work
+		// would give this LibriVox book the wrong credit and identifiers.
+		item.Outcome, item.Score = catalog.OutcomeNone, 0
+		return item, nil
+	}
+	item.Proposal = Propose(c, rec)
 	// The record the book's own identifier names, but another edition by length
 	// (an unabridged book holding its dramatization's ASIN): its details are not
 	// written unasked. The lookup sends no narrator, so metaserve judges none: the
@@ -670,7 +710,7 @@ func (r *Runner) refreshBook(ctx context.Context, region string, b *catalog.Book
 		// apply (planRefresh); a fallback keeps its own, and records them, as the
 		// apply needs them as they were when their lookups missed (splitFallback).
 		item.Proposal.FoundBy = workFoundBy(b.MatchWorkID, b.MatchRecordingID)
-		if hasIdentifier {
+		if hasIdentifier && !recordedOnly {
 			item.Proposal.FoundBy += ";" + fallbackIdentifiers(b.ASIN, b.ISBN)
 		}
 	} else {
@@ -769,7 +809,7 @@ func (r *Runner) Apply(ctx, base context.Context, runID int64, o ApplyOptions) (
 	work := r.begin(base, runID)
 	r.wg.Go(func() {
 		defer r.end()
-		r.apply(work, run, items, o)
+		r.apply(work, run, items, o, r.enabled, r.cat.FinishApply)
 	})
 	return started, err
 }
@@ -799,10 +839,10 @@ func (r *Runner) PreviewApply(ctx context.Context, runID int64, o ApplyOptions) 
 // community metadata off stops it as a cancel does (taking a community cover is
 // an outbound fetch, and every match run endpoint, Stop included, answers
 // metadata_off then): back to ready, the rest still to apply.
-func (r *Runner) apply(ctx context.Context, run *catalog.MatchRun, items []catalog.MatchRunItem, o ApplyOptions) {
+func (r *Runner) apply(ctx context.Context, run *catalog.MatchRun, items []catalog.MatchRunItem, o ApplyOptions, on func() bool, finish func(context.Context, int64, bool) error) {
 	off := false // only the feeding goroutine (this one) reads and writes it
 	enabled := func() bool {
-		off = off || !r.enabled()
+		off = off || !on()
 		return !off
 	}
 	pool.Each(ctx, applyWorkers, items, enabled, func(it *catalog.MatchRunItem) {
@@ -824,13 +864,13 @@ func (r *Runner) apply(ctx context.Context, run *catalog.MatchRun, items []catal
 			r.log.Error("mark match item failed", "run", run.ID, "item", it.ID, "err", err)
 		}
 	})
-	if ctx.Err() != nil && !r.stoppedByAdmin() {
+	if ctx.Err() != nil && !r.stoppedByAdmin() && !errors.Is(context.Cause(ctx), errAutoDisabled) {
 		return // the server is stopping: the next start puts it back to ready (InterruptMatchRuns, settleLocked)
 	}
 	if off {
 		r.log.Info("match apply stopped: community metadata is off", "run", run.ID)
 	}
-	if err := r.cat.FinishApply(context.WithoutCancel(ctx), run.ID, ctx.Err() != nil || off); err != nil {
+	if err := finish(context.WithoutCancel(ctx), run.ID, ctx.Err() != nil || off); err != nil {
 		r.log.Error("finish match apply failed", "run", run.ID, "err", err)
 		r.settleOwn(ctx, run.ID)
 	}
@@ -873,6 +913,10 @@ func (r *Runner) applyItem(ctx context.Context, run *catalog.MatchRun, it *catal
 	if edits {
 		edit := catalog.BookEdit{Set: w.Set, Revert: w.Revert, Source: catalog.SourceCommunity, UserID: o.UserID,
 			KeepEdited: true}
+		if run.Auto && mode == catalog.MatchModeRefresh && w.Anchor == nil && st.Anchor.WorkID != "" {
+			anchor := st.Anchor
+			w.Anchor = &anchor
+		}
 		if w.Anchor != nil {
 			how := catalog.MatchHowAccepted
 			if it.Outcome == catalog.OutcomeAuto {

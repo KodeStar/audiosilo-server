@@ -257,6 +257,9 @@ metadata:
   # no reports (an older one, or intake off) is left alone for a week. Never on
   # a demo server. [AUDIOSILO_METADATA_REPORT_UNKNOWN]
   report_unknown: false
+  # Match new books after a scan. On for a new install, off after upgrading.
+  # [AUDIOSILO_METADATA_AUTO_MATCH]
+  # auto_match: true
 
 # Upcoming releases: once a day the server reads the community metadata for the
 # series it holds and works out, for each listener, the preorders, recent

@@ -27,6 +27,7 @@ import (
 
 	"github.com/kodestar/audiosilo-server/internal/api"
 	"github.com/kodestar/audiosilo-server/internal/auth"
+	"github.com/kodestar/audiosilo-server/internal/automatch"
 	"github.com/kodestar/audiosilo-server/internal/backup"
 	"github.com/kodestar/audiosilo-server/internal/bridge"
 	"github.com/kodestar/audiosilo-server/internal/catalog"
@@ -329,6 +330,9 @@ func Run(ctx context.Context, opts Options) (err error) {
 	// once per key version, before the scanner starts; a library whose folder
 	// doesn't answer now (the scanner's root check) is left for the next start.
 	rekeyAtStart(ctx, cat, rootAnswers(ctx, cat, scanner, log), log)
+	if err := automatch.Prime(ctx, cat, cfg.Metadata.AutoMatch); err != nil {
+		return fmt.Errorf("prime automatic matching: %w", err)
+	}
 	scanner.Start(ctx)
 	if _, err := scanner.EnqueueAll(ctx, library.TriggerStartup, nil); err != nil {
 		log.Warn("startup scan: list libraries failed", "err", err)
@@ -428,6 +432,8 @@ func Run(ctx context.Context, opts Options) (err error) {
 	// The opt-in unknown-ASIN report, after SetMetaMirror (its lookups go to
 	// the local copy in mirror mode).
 	a.StartCoverage(ctx)
+	autoDone := a.StartAutoMatch(baseCtx)
+	defer func() { stopBase(); <-autoDone }()
 	ntf.Run(ctx)
 	if setupToken != "" {
 		a.EnableSetup(setupToken)

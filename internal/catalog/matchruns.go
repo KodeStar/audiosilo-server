@@ -12,9 +12,9 @@ import (
 // Bulk community matching (internal/matchrun runs it): a match_runs row per run
 // and a match_run_items row per book it matched, holding what the best community
 // candidate offers so the admin can review it before anything changes. Records of
-// the index, not durable user state, kept to the newest maxMatchRuns.
+// the index, not durable user state, kept to the newest maxMatchRuns of each kind.
 
-// maxMatchRuns bounds how many runs (with their items) are kept.
+// maxMatchRuns bounds each of the automatic and admin histories.
 const maxMatchRuns = 10
 
 // ErrRunNotReady marks an apply asked of a run that isn't waiting for one (still
@@ -95,6 +95,7 @@ type MatchRunCounts struct {
 
 // MatchRun is one bulk match run.
 type MatchRun struct {
+	Auto          bool           `json:"auto,omitempty"`
 	ID            int64          `json:"id"`
 	LibraryID     *int64         `json:"library_id"` // nil = every library
 	LibraryName   string         `json:"library_name,omitempty"`
@@ -183,9 +184,9 @@ func (c *Catalog) StartMatchRun(ctx context.Context, run MatchRun) (int64, error
 	var id int64
 	err := c.db.WithTx(ctx, "StartMatchRun", func(tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx,
-			`INSERT INTO match_runs(library_id, mode, region, status, started_by, started_at, total)
-			 VALUES(?,?,?,?,?,?,?)`,
-			run.LibraryID, run.Mode, run.Region, MatchMatching, run.StartedBy, c.ts(), run.Total)
+			`INSERT INTO match_runs(library_id, mode, region, status, started_by, started_at, total, auto)
+			 VALUES(?,?,?,?,?,?,?,?)`,
+			run.LibraryID, run.Mode, run.Region, MatchMatching, run.StartedBy, c.ts(), run.Total, run.Auto)
 		if err != nil {
 			return err
 		}
@@ -193,9 +194,9 @@ func (c *Catalog) StartMatchRun(ctx context.Context, run MatchRun) (int64, error
 			return err
 		}
 		_, err = tx.ExecContext(ctx,
-			`DELETE FROM match_runs WHERE status NOT IN (?, ?) AND id NOT IN
-			   (SELECT id FROM match_runs ORDER BY id DESC LIMIT ?)`,
-			MatchMatching, MatchApplying, maxMatchRuns)
+			`DELETE FROM match_runs WHERE auto = ?1 AND status NOT IN (?2, ?3) AND id NOT IN
+			   (SELECT id FROM match_runs WHERE auto = ?1 ORDER BY id DESC LIMIT ?4)`,
+			run.Auto, MatchMatching, MatchApplying, maxMatchRuns)
 		return err
 	})
 	return id, err
@@ -242,10 +243,13 @@ func (c *Catalog) RecordMatchItem(ctx context.Context, runID int64, item *MatchR
 // FinishMatching ends a run's matching: ready, cancelled or failed (with a code;
 // a ready run an outage stopped early carries one too).
 func (c *Catalog) FinishMatching(ctx context.Context, runID int64, status, errCode string) error {
-	_, err := c.db.ExecContext(ctx,
-		`UPDATE match_runs SET status = ?, error = ?, finished_at = ? WHERE id = ?`,
-		status, errCode, c.ts(), runID)
-	return err
+	return c.db.WithTx(ctx, "FinishMatching", func(tx *sql.Tx) error {
+		if err := c.auditWorkingAutoRuns(ctx, tx, runID, true); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `UPDATE match_runs SET status = ?, error = ?, finished_at = ? WHERE id = ?`, status, errCode, c.ts(), runID)
+		return err
+	})
 }
 
 // BeginApply moves a ready run to applying total items with scope.
@@ -256,10 +260,20 @@ func (c *Catalog) FinishMatching(ctx context.Context, runID int64, status, errCo
 // finish it (and every Unlink refused, ErrMatchRunBusy); a transaction reports
 // a failure only for a write it rolled back.
 func (c *Catalog) BeginApply(ctx context.Context, runID int64, scope string, total int) error {
+	return c.beginApply(ctx, runID, scope, total, MatchReady)
+}
+
+// BeginAutoApply takes the run straight from matching to applying. If the
+// process exits between phases the run still settles as interrupted on startup.
+func (c *Catalog) BeginAutoApply(ctx context.Context, runID int64, scope string, total int) error {
+	return c.beginApply(ctx, runID, scope, total, MatchMatching)
+}
+
+func (c *Catalog) beginApply(ctx context.Context, runID int64, scope string, total int, from string) error {
 	return c.db.WithTx(ctx, "BeginApply", func(tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx,
-			`UPDATE match_runs SET status = ?, scope = ?, apply_total = ?, apply_done = 0
-			  WHERE id = ? AND status = ?`, MatchApplying, scope, total, runID, MatchReady)
+			`UPDATE match_runs SET status = ?, scope = ?, apply_total = ?, apply_done = 0, finished_at = COALESCE(finished_at, ?)
+			  WHERE id = ? AND status = ?`, MatchApplying, scope, total, c.ts(), runID, from)
 		if err != nil {
 			return err
 		}
@@ -337,9 +351,26 @@ func (c *Catalog) FinishApply(ctx context.Context, runID int64, cancelled bool) 
 	return err
 }
 
+// FinishAutoApply leaves held proposals available to the admin after the
+// confident items have been applied. A stopped apply keeps its remaining items.
+func (c *Catalog) FinishAutoApply(ctx context.Context, runID int64, cancelled bool) error {
+	return c.db.WithTx(ctx, "FinishAutoApply", func(tx *sql.Tx) error {
+		if err := c.auditWorkingAutoRuns(ctx, tx, runID, true); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `UPDATE match_runs SET
+   applied_at = CASE WHEN ?1 THEN applied_at ELSE ?2 END,
+   status = CASE WHEN ?1 OR EXISTS (
+    SELECT 1 FROM match_run_items WHERE run_id = ?3 AND outcome = ?4 AND applied = ''
+   ) THEN ?5 ELSE ?6 END WHERE id = ?3`, cancelled, c.ts(), runID, OutcomeReview, MatchReady, MatchApplied)
+		return err
+	})
+}
+
 // InterruptMatchRuns settles runs a previous server left working: one matching
 // is interrupted (ready when it had recorded every book: settleMatchRuns); one
 // applying goes back to ready (what it applied is marked).
+// An automatic run in either working phase is interrupted and retried.
 // Called once at startup, before any run can start (SettleMatchRuns of every
 // run).
 func (c *Catalog) InterruptMatchRuns(ctx context.Context) error {
@@ -377,9 +408,14 @@ func (c *Catalog) SettleMatchRun(ctx context.Context, id int64) (bool, error) {
 func (c *Catalog) settleMatchRuns(ctx context.Context, op string, id int64, only bool) (int, error) {
 	var settled int64
 	err := c.db.WithTx(ctx, op, func(tx *sql.Tx) error {
+		// A killed automatic worker could not report its result. Record what
+		// it actually wrote before releasing its row, just as a live finish does.
+		if err := c.auditWorkingAutoRuns(ctx, tx, id, only); err != nil {
+			return err
+		}
 		res, err := tx.ExecContext(ctx,
 			`UPDATE match_runs
-			    SET status = CASE WHEN status = ?1 AND done < total THEN ?2 ELSE ?3 END,
+			    SET status = CASE WHEN auto = 1 OR (status = ?1 AND done < total) THEN ?2 ELSE ?3 END,
 			        finished_at = CASE status WHEN ?1 THEN COALESCE(finished_at, started_at) ELSE finished_at END
 			  WHERE status IN (?1, ?4) AND (id = ?5) = ?6`,
 			MatchMatching, MatchInterrupted, MatchReady, MatchApplying, id, only)
@@ -400,7 +436,7 @@ func (c *Catalog) settleMatchRuns(ctx context.Context, op string, id int64, only
 // "WHERE run_id = ?", the console's poll each second while a run works, reads one
 // run's items, not every kept run's).
 func matchRunSelect(itemsWhere string) string {
-	return `SELECT r.id, r.library_id, COALESCE(l.name, ''), r.mode, r.region, r.status, r.started_by,
+	return `SELECT r.auto, r.id, r.library_id, COALESCE(l.name, ''), r.mode, r.region, r.status, r.started_by,
 	COALESCE(u.username, ''), r.started_at, r.finished_at, r.total, r.done, r.scope, r.apply_total,
 	r.apply_done, r.applied_at, r.error, COALESCE(n.auto, 0), COALESCE(n.pending, 0),
 	COALESCE(n.review, 0), COALESCE(n.none, 0), COALESCE(n.error, 0), COALESCE(n.applied, 0),
@@ -420,7 +456,7 @@ func matchRunSelect(itemsWhere string) string {
 
 func scanMatchRun(row interface{ Scan(...any) error }, r *MatchRun) error {
 	n := &r.Counts
-	return row.Scan(&r.ID, &r.LibraryID, &r.LibraryName, &r.Mode, &r.Region, &r.Status, &r.StartedBy,
+	return row.Scan(&r.Auto, &r.ID, &r.LibraryID, &r.LibraryName, &r.Mode, &r.Region, &r.Status, &r.StartedBy,
 		&r.StartedByName, &r.StartedAt, &r.FinishedAt, &r.Total, &r.Done, &r.Scope, &r.ApplyTotal,
 		&r.ApplyDone, &r.AppliedAt, &r.Error,
 		&n.Auto, &n.Pending, &n.Review, &n.None, &n.Error, &n.Applied, &n.Skipped, &n.Failed)
@@ -430,7 +466,7 @@ func scanMatchRun(row interface{ Scan(...any) error }, r *MatchRun) error {
 func (c *Catalog) ListMatchRuns(ctx context.Context) ([]MatchRun, error) {
 	return queryRows(ctx, c.db, func(rows *sql.Rows, r *MatchRun) error {
 		return scanMatchRun(rows, r)
-	}, matchRunSelect("")+` ORDER BY r.id DESC LIMIT ?`, maxMatchRuns)
+	}, matchRunSelect("")+` ORDER BY r.id DESC`)
 }
 
 // GetMatchRun returns one run (ErrNotFound when there is none).
@@ -592,10 +628,13 @@ func (c *Catalog) UnknownASINBooks(ctx context.Context, libraryID int64) ([]Book
 // issueBooks lists the books of one library (0 = every library) Health lists
 // under kind, less the ones an admin ignored for it, with the facts a match reads.
 func (c *Catalog) issueBooks(ctx context.Context, libraryID int64, kind string) ([]Book, error) {
-	return queryRows(ctx, c.db, scanMatchSubject, `SELECT `+matchSubjectCols+` FROM books b`+matchSubjectJoin+`
-	     WHERE `+inBookLibrary+` AND (?1 = 0 OR b.library_id = ?1) AND `+issuePredicates[kind]+`
-	       AND NOT `+ignoredExpr+`
-	     ORDER BY b.library_id, b.rel_path`, libraryID, kind)
+	return queryRows(ctx, c.db, scanMatchSubject, `SELECT `+matchSubjectCols+` FROM books b`+matchSubjectJoin+
+		issueBookWhere(kind)+` ORDER BY b.library_id, b.rel_path`, libraryID, kind)
+}
+
+func issueBookWhere(kind string) string {
+	return ` WHERE ` + inBookLibrary + ` AND (?1 = 0 OR b.library_id = ?1) AND ` + issuePredicates[kind] + `
+ AND NOT ` + ignoredExpr
 }
 
 // MatchedBooks lists the matched books in one library (0 = every library): an

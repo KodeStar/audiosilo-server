@@ -37,7 +37,12 @@ func (a *API) handleListMatchRuns(w http.ResponseWriter, r *http.Request) {
 	for i := range runs {
 		a.markWaiting(&runs[i])
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"runs": runs, "region": a.config().Metadata.PreferredRegion()})
+	st, err := a.autoMatch.Status(r.Context())
+	if err != nil {
+		a.writeCatalogError(w, err, "read automatic match state", "could not read match runs")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"runs": runs, "auto_match": st, "region": a.config().Metadata.PreferredRegion()})
 }
 
 // handleStartMatchRun serves POST /admin/match-runs {"library_id"?, "mode"?}: match
