@@ -88,6 +88,7 @@ import {
   runProgress,
   seesNotFound,
   stoppedEarly,
+  stoppedRunText,
   togglePick,
   togglePickRange,
   withId,
@@ -397,17 +398,11 @@ function LastRun({ run, lang }: { run: MatchRun; lang: string }) {
       if (early && !none) text += ` ${t('health.bulkMatch.last.stoppedEarlyMore')}`;
       break;
     }
-    case 'failed':
-      text = t(`health.bulkMatch.last.failed.${run.error || 'internal'}`);
-      break;
-    case 'cancelled':
-    case 'interrupted':
-      text = run.auto
-        ? t('health.bulkMatch.autoStopped', { formatted: formatNumber(run.counts.applied, lang) })
-        : t(`health.bulkMatch.last.${run.status}`);
-      break;
-    default:
-      return null;
+    default: {
+      const stopped = stoppedRunText(run, t, lang);
+      if (stopped === undefined) return null;
+      text = stopped;
+    }
   }
   return (
     <p className="text-[12.5px] text-muted-foreground">

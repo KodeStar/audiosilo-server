@@ -1,3 +1,4 @@
+import type { TFunction } from 'i18next';
 import { matchRunActive } from '@/api/hooks';
 import type {
   MatchChange,
@@ -9,6 +10,7 @@ import type {
   MatchScope,
 } from '@/api/types';
 import { runtimeOff } from '@/features/book/match-model';
+import { formatNumber } from '@/lib/format';
 import { rangeOf } from '@/features/library/books/use-selection';
 
 // Bulk matching on Health > Not matched (STYLEGUIDE.md "Health triage"): what the
@@ -17,6 +19,22 @@ import { rangeOf } from '@/features/library/books/use-selection';
 
 /** What the card shows: a way to start, a run working, or one waiting for review. */
 export type BulkPhase = 'idle' | 'matching' | 'ready' | 'applying';
+
+/** How a run that failed or was stopped ended (Health's last run line and
+ * Settings' automatic run line), or undefined for any other status. */
+export function stoppedRunText(run: MatchRun, t: TFunction, lang: string): string | undefined {
+  switch (run.status) {
+    case 'failed':
+      return t(`health.bulkMatch.last.failed.${run.error || 'internal'}`);
+    case 'cancelled':
+    case 'interrupted':
+      return run.auto
+        ? t('health.bulkMatch.autoStopped', { formatted: formatNumber(run.counts.applied, lang) })
+        : t(`health.bulkMatch.last.${run.status}`);
+    default:
+      return undefined;
+  }
+}
 
 /** Only confident and review items can be applied, skipped or failed. When an
  * admin stops an apply, some of the run's recorded review items are already done. */

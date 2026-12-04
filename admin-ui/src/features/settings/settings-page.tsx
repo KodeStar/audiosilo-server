@@ -50,7 +50,7 @@ import { DEFAULT_SERVER_NAME } from '@/lib/server-label';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import { activeMirror, mirrorLook } from '@/features/health/system-model';
-import { heldForReview } from '@/features/health/bulk-match-model';
+import { heldForReview, stoppedRunText } from '@/features/health/bulk-match-model';
 import { AudibleTopic } from '@/features/audible/audible-topic';
 import { BridgeTopic } from '@/features/bridge/bridge-topic';
 import { ImportTopic } from '@/features/imports/import-topic';
@@ -507,6 +507,8 @@ function MetadataTopic({ settings }: { settings: AdminSettings }) {
               field="auto_match"
               name="auto_match"
               runText={<AutoMatchRunText on={m.auto_match} />}
+              runTextWhenOff
+              turnedOnBody={t('settings.metadata.auto_matchOnBody')}
             />
           ) : null}
           {m.report_unknown !== undefined && m.available ? (
@@ -587,6 +589,8 @@ function JobRow({
   field,
   name,
   runText,
+  runTextWhenOff,
+  turnedOnBody,
   onTurnedOn,
 }: {
   settings: AdminSettings;
@@ -594,6 +598,10 @@ function JobRow({
   /** The i18n key and element id stem: settings.metadata.<name>, <name>-switch. */
   name: 'upcoming' | 'auto_match' | 'report';
   runText: ReactNode;
+  /** Show runText while metadata is on even with the job off (runs it starts regardless). */
+  runTextWhenOff?: boolean;
+  /** The turned-on toast's description. */
+  turnedOnBody?: string;
   /** Called once a save has turned the job on. */
   onTurnedOn?: () => void;
 }) {
@@ -611,7 +619,7 @@ function JobRow({
           {!m.enabled ? (
             <span className="mt-1 block">{t('settings.metadata.needsMetadata')}</span>
           ) : null}
-          {on || (field === 'auto_match' && m.enabled) ? runText : null}
+          {on || (runTextWhenOff && m.enabled) ? runText : null}
         </>
       }
       descriptionId={`${name}-switch-desc`}
@@ -630,8 +638,7 @@ function JobRow({
           if (v) onTurnedOn?.();
           toast.add({
             title: v ? t(`settings.metadata.${name}On`) : t(`settings.metadata.${name}Off`),
-            description:
-              v && field === 'auto_match' ? t('settings.metadata.auto_matchOnBody') : undefined,
+            description: v ? turnedOnBody : undefined,
             type: 'success',
           });
         }}
@@ -651,17 +658,14 @@ function AutoMatchRunText({ on }: { on: boolean }) {
   let text: string;
   if (!run) text = t('settings.metadata.auto_matchNever');
   else if (matchRunActive(run)) text = t('health.bulkMatch.matchingNew');
-  else if (run.status === 'failed')
-    text = t(`health.bulkMatch.last.failed.${run.error || 'internal'}`);
-  else if (run.status === 'cancelled' || run.status === 'interrupted') {
-    text = t('health.bulkMatch.autoStopped', { formatted: formatNumber(run.counts.applied, lang) });
-  } else {
-    text = t('settings.metadata.auto_matchLast', {
-      applied: formatNumber(run.counts.applied, lang),
-      held: formatNumber(heldForReview(run), lang),
-      when: formatRecent(run.applied_at ?? run.finished_at ?? run.started_at, lang, t),
-    });
-  }
+  else
+    text =
+      stoppedRunText(run, t, lang) ??
+      t('settings.metadata.auto_matchLast', {
+        applied: formatNumber(run.counts.applied, lang),
+        held: formatNumber(heldForReview(run), lang),
+        when: formatRecent(run.applied_at ?? run.finished_at ?? run.started_at, lang, t),
+      });
   return (
     <span className="mt-1 block">
       {text}{' '}
