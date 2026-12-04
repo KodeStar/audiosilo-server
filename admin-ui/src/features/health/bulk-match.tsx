@@ -207,7 +207,8 @@ export function BulkMatch({
           ) : null}
           <Summary run={run} lang={lang} />
           <div className="ml-auto flex flex-wrap gap-2">
-            {run.auto ? (
+            {/* The server refuses an unknown_asin run while the report is off. */}
+            {run.auto && unknown && !reportOn ? null : run.auto ? (
               <Button
                 variant="ghost"
                 disabled={busy || autoBusy}

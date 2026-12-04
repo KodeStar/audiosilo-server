@@ -5891,7 +5891,8 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   the cursor advances past it. Other new books use the usual match search.
   The job waits for 60 seconds without book changes (up to ten minutes), then for queued
   and running scans to finish (checked every 30 seconds, with a six-hour limit). Mirror
-  mode waits for its first usable copy. Community metadata must be on.
+  mode waits for its first usable copy, up to ten minutes (`pool.WaitReady`, as chaptercheck
+  and upcoming), then runs anyway. Community metadata must be on.
   `matchrun.StartAuto` owns the same worker slot and pacing as an admin run through both
   matching and applying. Only confident proposals apply, under `overwrite`. Edited fields,
   hand matches and existing covers keep their usual protections. Held proposals leave the
@@ -5900,7 +5901,8 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   identified book ids with it for a separate refresh run. Switching off drops those pending ids.
   After shutdown, startup marks either working phase as interrupted and retries its books. A metadata outage or failed
   run backs off for one hour. Moving or rejoining an unmatched book can give it a new id.
-  The admin list adds `auto_match {on, state, pending}` and automatic runs carry `auto: true`.
+  The admin list adds `auto_match {on, state, pending}` and automatic runs carry `auto: true`;
+  `state` is `waiting` while books wait for a batch, `idle` while it backs off after an outage.
   The system audit action is `book.match_auto`, with `run`, `mode`, `books`, `applied` and `held`.
 - **Add from LibriVox (LibriVox L6, `librivox.fetch`, `api/handlers_librivox.go`, `bridge/librivox.go`,
   `catalog/librivox.go`, `meta/librivox.go`)**: an admin adds a LibriVox recording to a books library

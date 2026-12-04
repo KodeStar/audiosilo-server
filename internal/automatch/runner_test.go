@@ -279,6 +279,22 @@ func TestBackoffSurvivesRestart(t *testing.T) {
 	if err != nil || wait < 59*time.Minute || f.m.asked.Load() != asked {
 		t.Fatalf("restart backoff %v %v", wait, err)
 	}
+	// Backing off is no batch about to start: the console keeps its manual run.
+	if s, err := f.runner().Status(t.Context()); err != nil || s.State != "idle" || s.Pending != 20 {
+		t.Fatalf("status while backing off %+v %v", s, err)
+	}
+}
+
+func TestMirrorWaitIsBounded(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	prime(t, f, true)
+	f.loaded = make(chan struct{}) // a local copy that never loads
+	id := f.add(t, "Book")
+	r := f.runner()
+	r.readyWait = 10 * time.Millisecond
+	runLoop(t, r)
+	testwait.Eventually(t, "batch without the copy", 5*time.Second, func() bool { return f.cursor(t) == id })
 }
 
 func TestBusyRunnerRetried(t *testing.T) {

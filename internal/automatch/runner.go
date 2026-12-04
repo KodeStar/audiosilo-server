@@ -11,7 +11,13 @@ import (
 
 	"github.com/kodestar/audiosilo-server/internal/catalog"
 	"github.com/kodestar/audiosilo-server/internal/matchrun"
+	"github.com/kodestar/audiosilo-server/internal/pool"
 )
+
+// readyWait bounds the first batch's wait for mirror mode's local copy, as
+// chaptercheck's and upcoming's: a copy that never loads must not hold every
+// on-add match and LibriVox refresh back for good.
+const readyWait = 10 * time.Minute
 
 type Options struct {
 	On, Metadata, ScansBusy func() bool
@@ -28,6 +34,7 @@ type Runner struct {
 	generation, metadataGeneration atomic.Uint64
 	working                        atomic.Int64
 	quiet, short, poll, busyRetry  time.Duration
+	readyWait                      time.Duration
 }
 
 func New(cat *catalog.Catalog, runs *matchrun.Runner, opt Options) *Runner {
@@ -35,7 +42,7 @@ func New(cat *catalog.Catalog, runs *matchrun.Runner, opt Options) *Runner {
 		opt.Log = slog.Default()
 	}
 	return &Runner{cat: cat, runs: runs, opt: opt, kick: make(chan struct{}, 1), refresh: make(chan struct{}, 1),
-		quiet: time.Minute, short: 5 * time.Second, poll: 30 * time.Second, busyRetry: time.Minute}
+		quiet: time.Minute, short: 5 * time.Second, poll: 30 * time.Second, busyRetry: time.Minute, readyWait: readyWait}
 }
 
 // Prime defines what switching on means: start at the last book already here.
@@ -103,7 +110,9 @@ func (r *Runner) Status(ctx context.Context) (Status, error) {
 		st.Pending += len(s.Identified)
 	}
 	st.Pending += len(s.Refresh)
-	if st.Pending > 0 {
+	// Books backing off after an outage wait up to an hour: idle, so the
+	// console keeps offering a manual run rather than "matching" them.
+	if st.Pending > 0 && time.Until(s.RetryAfter) <= 0 {
 		st.State = "waiting"
 	}
 	return st, err
@@ -120,14 +129,15 @@ func (r *Runner) MetadataChanged(on bool) {
 }
 
 func (r *Runner) Run(ctx context.Context) {
-	// The first pass in mirror mode waits for the local copy. Book changes
-	// during that wait are included in the startup kick.
-	if loaded := r.opt.Loaded(); loaded != nil {
-		select {
-		case <-loaded:
-		case <-ctx.Done():
-			return
-		}
+	// The first pass in mirror mode waits for the local copy, at most
+	// readyWait, then runs anyway. Book changes during that wait are included
+	// in the startup kick.
+	isReady, live := pool.WaitReady(ctx, r.opt.Loaded(), r.readyWait)
+	if !live {
+		return
+	}
+	if !isReady {
+		r.opt.Log.Info("automatic matching: the local copy of the metadata is not ready; running anyway", "waited", r.readyWait)
 	}
 	r.Kick()
 	if s, err := r.cat.AutoMatchState(ctx); err == nil && (len(s.Refresh) > 0 || len(s.Identified) > 0) {
