@@ -374,7 +374,8 @@ func (c *Catalog) FinishAutoApply(ctx context.Context, runID int64, cancelled bo
 // is interrupted (ready when it had recorded every book: settleMatchRuns); one
 // applying goes back to ready (what it applied is marked). An automatic run
 // settles the same way: the automatic cursor has not passed its books, so the
-// next automatic batch takes again those its worker had not finished.
+// next automatic batch takes again every one still unmatched (its held ones
+// too, and all of a matching run's, whose confident ones it never applied).
 // Called once at startup, before any run can start (SettleMatchRuns of every
 // run).
 func (c *Catalog) InterruptMatchRuns(ctx context.Context) error {

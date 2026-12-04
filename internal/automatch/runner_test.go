@@ -698,3 +698,29 @@ func TestStopHoldsUntilBookChange(t *testing.T) {
 		return err == nil && len(runs) == 2 && runs[0].Mode == catalog.MatchModeRefresh
 	})
 }
+
+// An outage over a batch with new books uses no retried book's try: only a
+// batch of retried books alone counts its failures.
+func TestOutageWithNewBooksKeepsTries(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	ctx := t.Context()
+	prime(t, f, true)
+	f.add(t, "Good")
+	bad := f.add(t, "Bad")
+	f.m.failTitle("Bad", 1)
+	r := f.runner()
+	r.retryDelay = 0
+	if _, err := r.batch(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	cursor := f.cursor(t)
+	f.add(t, "New")
+	f.m.fail.Store(true)
+	if wait, err := r.batch(ctx, false); err != nil || wait != time.Hour {
+		t.Fatalf("outage: wait %v, %v", wait, err)
+	}
+	if got := failedTries(f.state(t)); len(got) != 1 || got[bad] != 1 || f.cursor(t) != cursor {
+		t.Fatalf("after an outage with a new book %+v, cursor %d", got, f.cursor(t))
+	}
+}

@@ -317,7 +317,6 @@ func (r *Runner) batch(ctx context.Context, refreshOnly bool) (time.Duration, er
 		if err != nil {
 			break
 		}
-		retried = len(books) > 0
 		var added []catalog.Book
 		added, last, err = r.cat.NewBooksAfter(ctx, *s.AfterID)
 		books = append(books, added...)
@@ -336,6 +335,9 @@ func (r *Runner) batch(ctx context.Context, refreshOnly bool) (time.Duration, er
 		} else {
 			mode, identified = catalog.MatchModeRefresh, nil
 		}
+		// Retried books alone (the due ones sit at or before the cursor, the new
+		// ones after it, both in id order): all failing reads as an outage.
+		retried = len(books) > 0 && books[len(books)-1].ID <= *s.AfterID
 	}
 	if err != nil {
 		return 0, err
@@ -404,8 +406,9 @@ func (r *Runner) batch(ctx context.Context, refreshOnly bool) (time.Duration, er
 	outage := result.Error == matchrun.ErrCodeUnavailable || result.Status == catalog.MatchFailed || result.Status == catalog.MatchInterrupted
 	complete := result.Done == result.Total && (result.Status == catalog.MatchApplied || result.Status == catalog.MatchReady)
 	// The books whose lookup failed are kept for a later run. After an outage
-	// the cursor stays, but a retried book failing again uses a try: a lone
-	// book that always fails reads as an outage and would come back for good.
+	// the cursor stays, and a batch with new books uses no try. One of retried
+	// books alone still uses one: a lone book that always fails reads as an
+	// outage and would come back for good.
 	var failed []int64
 	if !fold && !result.Stopped && (outage && retried || !outage && complete) {
 		if failed, err = r.cat.MatchRunFailedBooks(ctx, run.ID); err != nil {
