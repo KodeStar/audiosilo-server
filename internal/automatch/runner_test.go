@@ -722,3 +722,71 @@ func TestOutageWithNewBooksKeepsTries(t *testing.T) {
 		t.Fatalf("after an outage with a new book %+v, cursor %d", got, f.cursor(t))
 	}
 }
+
+// The identified half of a mixed batch whose refresh always fails uses its
+// tries as a retried book does, then is left to Health: it neither backs every
+// new book off for the hour nor comes back for good.
+func TestIdentifiedRefreshFailureBounded(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	ctx := t.Context()
+	prime(t, f, true)
+	f.add(t, "Plain")
+	bad, err := f.cat.UpsertBook(ctx, &catalog.Book{LibraryID: f.lib, RelPath: "Bad", Title: "Bad", ASIN: "B0BROKEN01", IsFolder: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.m.failTitle("", 100) // the identifier lookups carry no title
+	batch := func() time.Duration {
+		t.Helper()
+		r := f.runner()
+		r.retryDelay = 0
+		wait, err := r.batch(ctx, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return wait
+	}
+	if batch(); len(f.state(t).Identified) != 1 {
+		t.Fatalf("mixed batch %+v", f.state(t))
+	}
+	for tries := 1; tries <= retryLimit+1; tries++ {
+		if wait := batch(); wait != 0 || !f.state(t).RetryAfter.IsZero() || len(f.state(t).Identified) != 0 {
+			t.Fatalf("try %d: wait %v, state %+v", tries, wait, f.state(t))
+		}
+		if got := failedTries(f.state(t)); tries <= retryLimit && got[bad] != tries || tries > retryLimit && len(got) != 0 {
+			t.Fatalf("try %d: %+v", tries, got)
+		}
+	}
+	asked := f.m.askedFor("")
+	batch()
+	if f.m.askedFor("") != asked {
+		t.Fatal("asked again after the last try")
+	}
+}
+
+// Several retried books failing together is an outage: they use a try and the
+// batch backs off the hour, so the books the run never reached wait too.
+func TestRetriedOutageBacksOff(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	ctx := t.Context()
+	prime(t, f, true)
+	f.add(t, "Good")
+	a := f.add(t, "A")
+	b := f.add(t, "B")
+	f.m.failTitle("A", 1)
+	f.m.failTitle("B", 1)
+	r := f.runner()
+	r.retryDelay = 0
+	if _, err := r.batch(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	f.m.fail.Store(true)
+	if wait, err := r.batch(ctx, false); err != nil || wait != time.Hour || f.state(t).RetryAfter.IsZero() {
+		t.Fatalf("retried outage: wait %v, %v", wait, err)
+	}
+	if got := failedTries(f.state(t)); len(got) != 2 || got[a] != 2 || got[b] != 2 {
+		t.Fatalf("tries %+v", got)
+	}
+}

@@ -307,7 +307,9 @@ func (r *Runner) batch(ctx context.Context, refreshOnly bool) (time.Duration, er
 	case !r.opt.On() || s.AfterID == nil:
 		return 0, nil
 	case len(s.Identified) > 0:
-		mode, last = catalog.MatchModeRefresh, *s.AfterID
+		// Checkpointed with the cursor: none is a new book, so their failures
+		// use tries as retried books' do.
+		mode, last, retried = catalog.MatchModeRefresh, *s.AfterID, true
 		books, err = r.cat.IdentifiedArrivals(ctx, s.Identified)
 	case refreshOnly:
 		return 0, nil
@@ -406,9 +408,11 @@ func (r *Runner) batch(ctx context.Context, refreshOnly bool) (time.Duration, er
 	outage := result.Error == matchrun.ErrCodeUnavailable || result.Status == catalog.MatchFailed || result.Status == catalog.MatchInterrupted
 	complete := result.Done == result.Total && (result.Status == catalog.MatchApplied || result.Status == catalog.MatchReady)
 	// The books whose lookup failed are kept for a later run. After an outage
-	// the cursor stays, and a batch with new books uses no try. One of retried
-	// books alone reads as an outage too (a lone book that always fails), yet
-	// uses a try and holds no new book back for the hour.
+	// the cursor stays, and a batch with new books uses no try. A batch with no
+	// new book (retried books, or the identified half of a mixed batch) uses a
+	// try of each that failed, so a book that always fails is left to Health
+	// after retryLimit. A lone one failing reads as an outage too, yet holds no
+	// new book back; more (or a run that failed outright) back off the hour.
 	var failed []int64
 	if !fold && !result.Stopped && (outage && retried || !outage && complete) {
 		if failed, err = r.cat.MatchRunFailedBooks(ctx, run.ID); err != nil {
@@ -416,17 +420,26 @@ func (r *Runner) batch(ctx context.Context, refreshOnly bool) (time.Duration, er
 		}
 	}
 	if outage && retried {
+		var delay time.Duration
+		if len(failed) != 1 {
+			delay = time.Hour
+		}
+		now := time.Now()
 		var later []catalog.AutoMatchFailed
 		err := r.cat.UpdateAutoMatch(ctx, func(state *catalog.AutoMatchState) {
 			if sameWindow(state) {
-				state.Failed = r.retryFailed(state.Failed, failed, failed, time.Now())
+				state.Failed = r.retryFailed(state.Failed, failed, failed, now)
+				state.Identified = slices.DeleteFunc(state.Identified, func(id int64) bool { return slices.Contains(failed, id) })
+			}
+			if delay > 0 {
+				state.RetryAfter = now.Add(delay).UTC()
 			}
 			later = state.Failed
 		})
 		if err == nil {
 			r.wakeFor(later)
 		}
-		return 0, err
+		return delay, err
 	}
 	if outage {
 		const delay = time.Hour

@@ -5903,8 +5903,10 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   identified book ids with it for a separate refresh run. Switching off drops those pending ids.
   A book whose lookup failed without an outage is kept in `auto_match.failed` and taken again
   by a later automatic run (due 10, 20, then 30 minutes after each failure, a timer kicks a
-  full batch), three retries at most (retried books alone failing again read as an outage, yet
-  only use one with no backoff for new books; an outage over new books uses none), then it is left to Health. After an admin's Stop no
+  full batch), three retries at most, then it is left to Health. A batch with no new book
+  (retried books, or the identified half's refresh) uses a try of each book that failed, also
+  when all failed (an outage): a lone one holds no new book back, more back off the hour. An
+  outage over new books uses no try. After an admin's Stop no
   automatic run starts (the identified half's refresh neither) until the next book change or
   a restart. After shutdown, startup settles automatic runs as admin ones (matching with
   books left: interrupted; applying, or every book recorded: ready) and the next batch takes
