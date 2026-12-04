@@ -1,8 +1,10 @@
+import type { TFunction } from 'i18next';
 import type { MatchRun, MatchRunItem } from '@/api/types';
 import { regionName, regionOptions, regionTag } from '@/lib/regions';
 import {
   NO_PICKS,
   answeredCount,
+  autoRetryText,
   picksForScope,
   hasCloseScore,
   applyRequest,
@@ -478,5 +480,23 @@ describe('changeParts', () => {
     ]);
     expect(changeParts({ fields: [], cover: false })).toEqual([]);
     expect(changeParts(undefined)).toEqual([]);
+  });
+});
+
+describe('autoRetryText', () => {
+  const t = ((key: string, o: { time: string }) => `${key} ${o.time}`) as unknown as TFunction;
+  const holding = {
+    on: true,
+    state: 'idle' as const,
+    pending: 2,
+    retry_at: '2026-12-04T14:20:00Z',
+    retry_reason: 'metadata_unavailable' as const,
+  };
+
+  it('says when a backoff ends while matching on add is on', () => {
+    expect(autoRetryText(holding, t, 'en')).toMatch(/^health\.bulkMatch\.autoRetry \d/);
+    expect(autoRetryText({ ...holding, on: false }, t, 'en')).toBeUndefined();
+    expect(autoRetryText({ ...holding, retry_at: undefined }, t, 'en')).toBeUndefined();
+    expect(autoRetryText(undefined, t, 'en')).toBeUndefined();
   });
 });

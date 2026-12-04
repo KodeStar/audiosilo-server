@@ -68,6 +68,19 @@ export function matchingNewBooks(status: MatchRunList['auto_match']): boolean {
   return status?.state === 'waiting' || status?.state === 'working';
 }
 
+/** While an outage holds matching on add back: when it starts again (Health's card
+ * and Settings' row). Undefined while it is off or nothing holds. */
+export function autoRetryText(
+  status: MatchRunList['auto_match'],
+  t: TFunction,
+  lang: string,
+): string | undefined {
+  const at = Date.parse(status?.retry_at ?? '');
+  if (!status?.on || Number.isNaN(at)) return undefined;
+  const time = new Intl.DateTimeFormat(lang, { hour: 'numeric', minute: '2-digit' }).format(at);
+  return t('health.bulkMatch.autoRetry', { time });
+}
+
 /**
  * Whether the card offers the review of a run with nothing left to apply, to see
  * the books it didn't find and their best scores (server#307): a run that

@@ -2593,7 +2593,17 @@ export interface MatchRun {
 export interface MatchRunList {
   runs: MatchRun[];
   region: string;
-  auto_match?: { on: boolean; state: 'idle' | 'waiting' | 'working'; pending: number };
+  auto_match?: {
+    on: boolean;
+    state: 'idle' | 'waiting' | 'working';
+    pending: number;
+    /**
+     * While an outage holds automatic runs back: when they start again, and why
+     * (the metadata service didn't answer). Both absent otherwise, and from an older server.
+     */
+    retry_at?: string;
+    retry_reason?: 'metadata_unavailable';
+  };
 }
 
 /** catalog.ClearedMatches (DELETE /admin/community-matches): what a clear removed. */

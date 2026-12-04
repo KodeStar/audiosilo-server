@@ -1472,6 +1472,7 @@
   "health.bulkMatch.matchingNew": "Matching new books...",
   "health.bulkMatch.filled": "{{formatted}} filled in",
   "health.bulkMatch.autoStopped": "Matching stopped. Books filled in: {{formatted}}.",
+  "health.bulkMatch.autoRetry": "The community metadata service didn't answer. New books will be matched again at {{time}}.",
   "health.bulkMatch.earlierReview": "Review the earlier manual run",
   "health.bulkMatch.library": "Library",
   "health.bulkMatch.start": "Find matches",

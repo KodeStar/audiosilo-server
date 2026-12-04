@@ -1574,6 +1574,7 @@
   "health.bulkMatch.matchingNew": "Asociando libros nuevos...",
   "health.bulkMatch.filled": "Fichas completadas: {{formatted}}",
   "health.bulkMatch.autoStopped": "Se detuvo la asociación. Fichas completadas: {{formatted}}.",
+  "health.bulkMatch.autoRetry": "El servicio de metadatos de la comunidad no respondió. Los libros nuevos se volverán a asociar a las {{time}}.",
   "health.bulkMatch.earlierReview": "Revisar la búsqueda manual anterior",
   "health.bulkMatch.library": "Biblioteca",
   "health.bulkMatch.start": "Buscar coincidencias",

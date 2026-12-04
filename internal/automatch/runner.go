@@ -114,7 +114,15 @@ type Status struct {
 	On      bool   `json:"on"`
 	State   string `json:"state"`
 	Pending int    `json:"pending"`
+	// RetryAt is when automatic runs start again after an outage held them
+	// back, and RetryReason why (RetryUnavailable); both absent otherwise.
+	RetryAt     time.Time `json:"retry_at,omitzero"`
+	RetryReason string    `json:"retry_reason,omitempty"`
 }
+
+// RetryUnavailable is Status.RetryReason while runs back off because the
+// metadata service didn't answer: the only reason a backoff is set.
+const RetryUnavailable = matchrun.ErrCodeUnavailable
 
 func (r *Runner) Status(ctx context.Context) (Status, error) {
 	st := Status{On: r.opt.On(), State: "idle"}
@@ -131,10 +139,13 @@ func (r *Runner) Status(ctx context.Context) (Status, error) {
 		st.Pending += len(s.Identified)
 	}
 	st.Pending += len(s.Refresh)
+	if time.Until(s.RetryAfter) > 0 {
+		st.RetryAt, st.RetryReason = s.RetryAfter, RetryUnavailable
+	}
 	// Books backing off after an outage wait up to an hour, and those an
 	// admin's Stop left wait for the next book change: idle, so the console
 	// keeps offering a manual run rather than "matching" them.
-	if st.Pending > 0 && time.Until(s.RetryAfter) <= 0 && !r.stopped.Load() {
+	if st.Pending > 0 && st.RetryAt.IsZero() && !r.stopped.Load() {
 		st.State = "waiting"
 	}
 	return st, err

@@ -1574,6 +1574,7 @@
   "health.bulkMatch.matchingNew": "Association des nouveaux livres en cours...",
   "health.bulkMatch.filled": "Fiches complétées : {{formatted}}",
   "health.bulkMatch.autoStopped": "L’association s’est arrêtée. Fiches complétées : {{formatted}}.",
+  "health.bulkMatch.autoRetry": "Le service de métadonnées communautaires n’a pas répondu. Les nouveaux livres seront de nouveau associés à {{time}}.",
   "health.bulkMatch.earlierReview": "Vérifier la recherche manuelle précédente",
   "health.bulkMatch.library": "Bibliothèque",
   "health.bulkMatch.start": "Chercher les correspondances",

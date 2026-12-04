@@ -840,3 +840,36 @@ func TestMatchRunsListWithoutAutoStatus(t *testing.T) {
 		t.Fatalf("list = %d %s", resp.StatusCode, body)
 	}
 }
+
+// While an outage holds automatic runs back, the list says until when and
+// why, for the console's line; nothing while none holds.
+func TestMatchRunsListShowsAutoBackoff(t *testing.T) {
+	t.Parallel()
+	e, admin, _, _ := newMatchRunEnv(t, "uk")
+	type status struct {
+		RetryAt     *time.Time `json:"retry_at"`
+		RetryReason string     `json:"retry_reason"`
+	}
+	read := func() status {
+		t.Helper()
+		resp, body := e.do(t, "GET", "/api/v1/admin/match-runs", admin, "")
+		var list struct {
+			AutoMatch *status `json:"auto_match"`
+		}
+		decodeInto(t, body, &list)
+		if resp.StatusCode != http.StatusOK || list.AutoMatch == nil {
+			t.Fatalf("list = %d %s", resp.StatusCode, body)
+		}
+		return *list.AutoMatch
+	}
+	if st := read(); st.RetryAt != nil || st.RetryReason != "" {
+		t.Fatalf("no hold: %+v", st)
+	}
+	at := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+	if err := e.cat.UpdateAutoMatch(t.Context(), func(s *catalog.AutoMatchState) { s.RetryAfter = at }); err != nil {
+		t.Fatal(err)
+	}
+	if st := read(); st.RetryAt == nil || !st.RetryAt.Equal(at) || st.RetryReason != "metadata_unavailable" {
+		t.Fatalf("hold: %+v", st)
+	}
+}

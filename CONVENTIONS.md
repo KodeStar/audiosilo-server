@@ -5915,9 +5915,10 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   automatic runs (detail `retaken`), as only a run the cursor never passed (a restart, a
   switch-off, an outage) has its books taken again. A metadata outage or failed
   run backs off for one hour. Moving or rejoining an unmatched book can give it a new id.
-  The admin list adds `auto_match {on, state, pending}` and automatic runs carry `auto: true`;
-  `state` is `waiting` while books wait for a batch, `idle` while it backs off after an
-  outage or holds after a Stop.
+  The admin list adds `auto_match {on, state, pending, retry_at?, retry_reason?}` and automatic
+  runs carry `auto: true`; `state` is `waiting` while books wait for a batch, `idle` while it
+  backs off after an outage (then `retry_at` is when it ends, `retry_reason`
+  `metadata_unavailable`; Health's card and Settings' row say so) or holds after a Stop.
   The system audit action is `book.match_auto`, with `run`, `mode`, `books`, `applied` and `held`.
 - **Add from LibriVox (LibriVox L6, `librivox.fetch`, `api/handlers_librivox.go`, `bridge/librivox.go`,
   `catalog/librivox.go`, `meta/librivox.go`)**: an admin adds a LibriVox recording to a books library

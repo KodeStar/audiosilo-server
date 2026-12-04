@@ -69,6 +69,7 @@ import { cn } from '@/lib/utils';
 import {
   NO_PICKS,
   answeredCount,
+  autoRetryText,
   applyRequest,
   bulkPhase,
   canApply,
@@ -128,6 +129,7 @@ export function BulkMatch({
   const runs = useMatchRuns();
   const run = cardRun(runs.data?.runs ?? []);
   const autoBusy = matchingNewBooks(runs.data?.auto_match);
+  const autoRetry = autoRetryText(runs.data?.auto_match, t, lang);
   const region = runs.data?.region ?? '';
   const phase = bulkPhase(run);
   const [libraryId, setLibraryId] = useState(0);
@@ -186,6 +188,11 @@ export function BulkMatch({
                   ? t('health.bulkMatch.unknownBody')
                   : t('health.bulkMatch.body')}
           </p>
+          {autoRetry ? (
+            <p role="status" className="text-[12.5px] text-muted-foreground">
+              {autoRetry}
+            </p>
+          ) : null}
         </div>
       </div>
 

@@ -313,8 +313,18 @@ func TestBackoffSurvivesRestart(t *testing.T) {
 		t.Fatalf("restart backoff %v %v", wait, err)
 	}
 	// Backing off is no batch about to start: the console keeps its manual run.
-	if s, err := f.runner().Status(t.Context()); err != nil || s.State != "idle" || s.Pending != 20 {
+	// The console says when the hold ends, and why.
+	s, err := f.runner().Status(t.Context())
+	if err != nil || s.State != "idle" || s.Pending != 20 || s.RetryReason != RetryUnavailable ||
+		!s.RetryAt.Equal(f.state(t).RetryAfter) || time.Until(s.RetryAt) < 59*time.Minute {
 		t.Fatalf("status while backing off %+v %v", s, err)
+	}
+	// A hold that has run out is no longer reported.
+	if err := f.cat.UpdateAutoMatch(t.Context(), func(s *catalog.AutoMatchState) { s.RetryAfter = time.Now().Add(-time.Minute) }); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := f.runner().Status(t.Context()); err != nil || !s.RetryAt.IsZero() || s.RetryReason != "" || s.State != "waiting" {
+		t.Fatalf("status after the hold %+v %v", s, err)
 	}
 }
 

@@ -50,7 +50,7 @@ import { DEFAULT_SERVER_NAME } from '@/lib/server-label';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import { activeMirror, mirrorLook } from '@/features/health/system-model';
-import { heldForReview, stoppedRunText } from '@/features/health/bulk-match-model';
+import { autoRetryText, heldForReview, stoppedRunText } from '@/features/health/bulk-match-model';
 import { AudibleTopic } from '@/features/audible/audible-topic';
 import { BridgeTopic } from '@/features/bridge/bridge-topic';
 import { ImportTopic } from '@/features/imports/import-topic';
@@ -655,6 +655,7 @@ function AutoMatchRunText({ on }: { on: boolean }) {
   if (!runs.data) return null;
   const run = runs.data.runs.find((r) => r.auto);
   if (!run && !on) return null;
+  const retry = autoRetryText(runs.data.auto_match && { ...runs.data.auto_match, on }, t, lang);
   let text: string;
   if (!run) text = t('settings.metadata.auto_matchNever');
   else if (matchRunActive(run)) text = t('health.bulkMatch.matchingNew');
@@ -667,17 +668,20 @@ function AutoMatchRunText({ on }: { on: boolean }) {
         when: formatRecent(run.applied_at ?? run.finished_at ?? run.started_at, lang, t),
       });
   return (
-    <span className="mt-1 block">
-      {text}{' '}
-      <Link
-        to="/health/{-$section}"
-        params={{ section: undefined }}
-        search={{ issue: 'unmatched' }}
-        className="font-semibold text-brand-ink hover:underline"
-      >
-        {t('health.kind.unmatched')}
-      </Link>
-    </span>
+    <>
+      {retry ? <span className="mt-1 block">{retry}</span> : null}
+      <span className="mt-1 block">
+        {text}{' '}
+        <Link
+          to="/health/{-$section}"
+          params={{ section: undefined }}
+          search={{ issue: 'unmatched' }}
+          className="font-semibold text-brand-ink hover:underline"
+        >
+          {t('health.kind.unmatched')}
+        </Link>
+      </span>
+    </>
   );
 }
 
