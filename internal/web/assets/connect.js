@@ -150,15 +150,23 @@ function oidcMessage(reason) {
   return "";
 }
 
-// The result of a single sign-on (/api/v1/auth/oidc/callback sends the browser
-// here with #oidc=<reason> when it signed no one in): say why, then drop the
-// fragment so a reload doesn't say it again. The web player's intent held in
-// this tab for the trip (its sessionStorage, same origin) goes too: the trip
-// ended here, so its tag must not be left for the start URL sent again from
-// the history to complete and have echoed (audiosilo#202).
+function addSignInLink(links, href, key) {
+  const link = document.createElement("a");
+  link.className = "button secondary block";
+  link.href = href;
+  link.setAttribute("data-i18n", key);
+  link.textContent = asI18n.t(key);
+  links.appendChild(link);
+}
+
+// A single sign-on that ends here carries #oidc=<reason> and, for a known
+// flow, &from=web or &from=admin. Drop the fragment so a reload clears the
+// result. The trip ended here, so also clear the player's intent in this tab.
+// Reopening the start URL from history must not reuse that tag (audiosilo#202).
 (function () {
-  const m = /(?:^|[#&])oidc=([a-z_]+)/.exec(location.hash);
-  if (!m) return;
+  const params = new URLSearchParams(location.hash.slice(1));
+  const reason = params.get("oidc");
+  if (!reason) return;
   try {
     sessionStorage.removeItem("audiosilo.oidcIntent");
   } catch (_) {
@@ -166,6 +174,19 @@ function oidcMessage(reason) {
     // keep to syntax every browser that runs the rest of them parses.)
   }
   history.replaceState(null, "", location.pathname + location.search);
-  const text = oidcMessage(m[1]);
-  if (text) showError(text);
+  const text = oidcMessage(reason);
+  if (!text) return;
+  showError(text);
+  const links = document.createElement("div");
+  links.className = "links";
+  const from = params.get("from");
+  if (from === "web") {
+    addSignInLink(links, "/web/connect", "connect.oidc.back");
+  } else if (from === "admin") {
+    addSignInLink(links, "/admin/", "connect.oidc.back");
+  } else {
+    addSignInLink(links, "/web/connect", "connect.oidc.webPlayer");
+    addSignInLink(links, "/admin/", "connect.oidc.adminConsole");
+  }
+  msg.appendChild(links);
 })();

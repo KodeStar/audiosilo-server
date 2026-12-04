@@ -5352,7 +5352,10 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   `#oidc=done&flow=<key>` (`main.tsx` strips it before the router, `parseOIDCReturn`; the key goes in the finish), signs a non-admin straight back out, and
   keeps a stored session when the finish signs no admin in; anything else
   lands on `/connect#oidc=<reason>` (off, unavailable, pending, disabled, not_allowed, failed, expired,
-  rate_limited; `connect.js` words each in the six languages). An admin's sign-in calls
+  rate_limited; `connect.js` words each in the six languages), with `&from=web` or `&from=admin` once
+  the flow cookie opened (its sealed `Flow.Return` through `oidcResult`'s enum, never the request's
+  own value; none before that), for the page's sign-in link: `/web/connect` or `/admin/`, and both
+  when `from` is absent or unknown (hrefs are literals, never read from the fragment). An admin's sign-in calls
   `NoteAdminSignIn` like a password one. Audit: `user.oidc_link`, `user.oidc_create`,
   `user.role_sync` (`via` system), `user.oidc_unlink`, `oidc.pending_dismiss`. Admin routes
   (`requireAdmin`): `GET /admin/oidc/status`,
