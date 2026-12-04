@@ -2176,7 +2176,7 @@
   "settings.metadata.upcomingBody": "Once a day, checks the series your libraries hold for preorders, new releases and missing books, so players can list them. The metadata service is asked only about series and books, never who is listening.",
   "settings.metadata.upcomingFailed": "Couldn't change the upcoming releases check",
   "settings.metadata.auto_match": "Match new books when they are added",
-  "settings.metadata.auto_matchBody": "After a scan, look up new books without an ASIN or ISBN in the community database. Confident matches use the community’s details and keep your edits. You can review uncertain matches in Health.",
+  "settings.metadata.auto_matchBody": "After a scan, look up new books in the community database, using their ASIN or ISBN when available. Confident matches use the community’s details and keep your edits. You can review uncertain matches in Health.",
   "settings.metadata.auto_matchFailed": "Couldn't change matching for new books",
   "settings.metadata.auto_matchOn": "Matching new books is on",
   "settings.metadata.auto_matchOnBody": "From now on. To match the books already here, use Match automatically in Health.",

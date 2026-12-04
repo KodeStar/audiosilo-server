@@ -2176,7 +2176,7 @@
   "settings.metadata.upcomingBody": "Prüft einmal am Tag die Reihen deiner Bibliotheken auf Vorbestellungen, Neuerscheinungen und fehlende Bücher, damit Player sie anzeigen können. Der Metadatendienst erfährt nur Reihen und Bücher, nie, wer zuhört.",
   "settings.metadata.upcomingFailed": "Die Suche nach Neuerscheinungen konnte nicht geändert werden",
   "settings.metadata.auto_match": "Neue Bücher beim Hinzufügen zuordnen",
-  "settings.metadata.auto_matchBody": "Nach einem Scan werden neue Bücher ohne ASIN oder ISBN in der Community-Datenbank gesucht. Bei sicheren Treffern werden die Community-Angaben übernommen. Deine Änderungen bleiben erhalten. Unsichere Treffer kannst du unter „Zustand“ prüfen.",
+  "settings.metadata.auto_matchBody": "Nach einem Scan werden neue Bücher in der Community-Datenbank gesucht. Hat ein Buch eine ASIN oder ISBN, wird diese für die Suche verwendet. Bei sicheren Treffern werden die Community-Angaben übernommen. Deine Änderungen bleiben erhalten. Unsichere Treffer kannst du unter „Zustand“ prüfen.",
   "settings.metadata.auto_matchFailed": "Die Zuordnung neuer Bücher konnte nicht geändert werden",
   "settings.metadata.auto_matchOn": "Zuordnung neuer Bücher aktiviert",
   "settings.metadata.auto_matchOnBody": "Das gilt ab jetzt. Für bereits vorhandene Bücher nutze „Automatisch zuordnen“ unter „Zustand“.",

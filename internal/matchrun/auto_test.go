@@ -164,10 +164,12 @@ func TestAutoRefreshMissingRecording(t *testing.T) {
 	if err := e.cat.EditBook(t.Context(), e.lib, "Fetched", catalog.BookEdit{Source: catalog.SourceCommunity, Match: &catalog.MatchAnchor{WorkID: "the-martian", RecordingID: "removed-reader", How: catalog.MatchHowAccepted}}); err != nil {
 		t.Fatal(err)
 	}
+	e.book(t, "Identified", "tag title", "B0KNOWN001", nil)
 	e.matcher.byWork["the-martian"] = []meta.MatchCandidate{workAnswer("the-martian", "bray")}
+	e.matcher.byASIN["B0KNOWN001"] = []meta.MatchCandidate{workAnswer("the-martian", "removed-reader")}
 	_, done := e.startAuto(t, catalog.MatchModeRefresh, e.enabled.Load)
 	res := <-done
-	if res.Applied != 0 || e.field(t, "Fetched", "title").Value != "original tags" {
+	if res.Applied != 0 || res.Done != 2 || e.field(t, "Fetched", "title").Value != "original tags" || e.field(t, "Identified", "title").Value != "tag title" {
 		t.Fatalf("another reader was applied: %+v", res)
 	}
 }
@@ -194,5 +196,98 @@ func TestStopAutoApply(t *testing.T) {
 	result := <-done
 	if !result.Stopped || result.Status != catalog.MatchReady {
 		t.Fatalf("stopped apply: %+v", result)
+	}
+}
+
+// The identifier and the absence of a hand match must still hold in the
+// transaction that records the arrival's first automatic match.
+func TestIdentifiedArrivalEditRace(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := t.Context()
+	const asin = "B0KNOWN001"
+	for _, path := range []string{"New identifier", "Hand match", "Edited title"} {
+		e.book(t, path, "Original title", asin, nil)
+	}
+	e.book(t, "Already current", "From tags", asin, nil)
+	e.matcher.byASIN[asin] = []meta.MatchCandidate{{WorkID: "the-martian", Title: "From tags", Authors: []meta.MetaPersonRef{{Name: "Andy Weir"}}}}
+	e.runner.beforeEdit = func(it *catalog.MatchRunItem) {
+		var edit catalog.BookEdit
+		switch it.Path {
+		case "New identifier":
+			edit.Set = map[string]string{"asin": "B0OTHER001"}
+		case "Hand match":
+			edit.Source = catalog.SourceCommunity
+			edit.Match = &catalog.MatchAnchor{WorkID: "another-work", How: catalog.MatchHowAccepted}
+		case "Edited title":
+			edit.Set = map[string]string{"title": "My title"}
+		default:
+			return
+		}
+		if err := e.cat.EditBook(ctx, e.lib, it.Path, edit); err != nil {
+			t.Error(err)
+		}
+	}
+	run, done := e.startAuto(t, catalog.MatchModeRefresh, e.enabled.Load)
+	if result := <-done; result.Applied != 2 || result.Done != 4 {
+		t.Fatalf("result %+v", result)
+	}
+	for _, it := range e.items(t, run, "") {
+		st, err := e.cat.BookMatchState(ctx, e.lib, it.Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch it.Path {
+		case "New identifier":
+			if st.Fields["asin"].Value != "B0OTHER001" || st.Anchor.WorkID != "" || it.Detail != "matched_since" {
+				t.Fatalf("new identifier %+v, item %+v", st, it)
+			}
+		case "Hand match":
+			if st.Anchor.How != catalog.MatchHowAccepted || st.Anchor.WorkID != "another-work" || it.Detail != "matched_since" {
+				t.Fatalf("hand match %+v, item %+v", st.Anchor, it)
+			}
+		case "Edited title":
+			if st.Title != "My title" || st.Fields["title"].Source != catalog.SourceEdited || st.Anchor.How != catalog.MatchHowAuto {
+				t.Fatalf("late edit %+v", st)
+			}
+		case "Already current":
+			if st.Anchor.How != catalog.MatchHowAuto || st.Fields["title"].Source == catalog.SourceCommunity {
+				t.Fatalf("anchor-only refresh %+v", st)
+			}
+		}
+	}
+}
+
+func TestArrivalRefreshResumesCover(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := t.Context()
+	const asin = "B0KNOWN001"
+	e.book(t, "Tagged", "From tags", asin, no)
+	e.matcher.byASIN[asin] = []meta.MatchCandidate{cand("the-martian", 100, "https://c/cover.jpg")}
+	save := e.runner.saveCover
+	saving := make(chan struct{})
+	e.runner.saveCover = func(ctx context.Context, _ int64, _, _ string, _ int64, _ catalog.CoverExpect) error {
+		close(saving)
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	run, done := e.startAuto(t, catalog.MatchModeRefresh, e.enabled.Load)
+	<-saving
+	if _, err := e.runner.Cancel(ctx, run.ID); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	item := e.items(t, run, catalog.OutcomeAuto)[0]
+	if item.Detail != DetailCoverPending || !item.Changes[ScopeOverwrite].Cover || item.Changes[ScopeOverwrite].Match {
+		t.Fatalf("resume should only take the cover: %+v", item)
+	}
+	e.runner.saveCover = save
+	if _, err := e.runner.Apply(ctx, ctx, run.ID, ApplyOptions{Scope: ScopeOverwrite, UserID: e.admin}); err != nil {
+		t.Fatal(err)
+	}
+	e.runner.Wait()
+	if e.covers.Load() != 1 || e.provenance(t, "Tagged").runID != run.ID {
+		t.Fatal("cover or automatic match missing after resuming")
 	}
 }

@@ -12,6 +12,7 @@ import (
 // LibriVox refreshes are queued independently of that switch.
 type AutoMatchState struct {
 	AfterID    *int64             `json:"after_id,omitempty"`
+	Identified []int64            `json:"identified,omitempty"` // new books awaiting the identifier refresh after a mixed batch
 	Refresh    []AutoMatchRefresh `json:"refresh,omitempty"`
 	RetryAfter time.Time          `json:"retry_after,omitzero"`
 }
@@ -64,38 +65,59 @@ func (c *Catalog) LastBookID(ctx context.Context) (int64, error) {
 	return id, err
 }
 
-// newBookMatchWhere defines the on-add selection policy. Health excludes
-// effective identifiers and accepted matches. A file's own ASIN/ISBN is
-// stored as a hint, so leave those books to the admin as well.
-func newBookMatchWhere() string {
-	return issueBookWhere(IssueUnmatched) + ` AND b.id > ?3 AND b.tag_asin = '' AND b.tag_isbn = ''`
+// ArrivalIdentifiers are the identifiers to look up for a newly indexed book.
+// An effective identifier (including one from metadata.json) takes precedence
+// over the file tags. A separate listening-history import is only a match hint.
+type ArrivalIdentifiers struct {
+	ASIN string `json:"asin,omitempty"`
+	ISBN string `json:"isbn,omitempty"`
 }
 
-func (c *Catalog) CountUnmatchedAfter(ctx context.Context, afterID int64) (int, error) {
+func (b *Book) ArrivalIdentifiers() ArrivalIdentifiers {
+	return ArrivalIdentifiers{b.ASIN, b.ISBN}.orTags(ArrivalIdentifiers{b.TagASIN, b.TagISBN})
+}
+
+func (ids ArrivalIdentifiers) orTags(tags ArrivalIdentifiers) ArrivalIdentifiers {
+	if ids == (ArrivalIdentifiers{}) {
+		return tags
+	}
+	return ids
+}
+
+// The two on-add runs share the same window and skip accepted or ignored books.
+const newBookMatchWhere = ` WHERE ` + inBookLibrary + ` AND bm.work_id IS NULL AND NOT ` + ignoredExpr
+
+func (c *Catalog) CountNewBooksAfter(ctx context.Context, afterID int64) (int, error) {
 	var n int
-	err := c.db.QueryRowContext(ctx, `SELECT count(*) FROM books b`+newBookMatchWhere(), 0, IssueUnmatched, afterID).Scan(&n)
+	err := c.db.QueryRowContext(ctx, `SELECT count(*) FROM books b`+bookMatchJoin+newBookMatchWhere+` AND b.id > ?`, IssueUnmatched, afterID).Scan(&n)
 	return n, err
 }
 
-// UnmatchedBooksAfter returns the candidates and the highest id listed. When
-// only excluded rows arrived, return the end of that snapshot so a later
-// Unlink or identifier edit cannot make those rows newly added books.
-func (c *Catalog) UnmatchedBooksAfter(ctx context.Context, afterID int64) ([]Book, int64, error) {
+// NewBooksAfter reads the books and the end of their snapshot together, so
+// excluded rows also leave the window once the batch has been handled.
+func (c *Catalog) NewBooksAfter(ctx context.Context, afterID int64) ([]Book, int64, error) {
 	var books []Book
-	last := afterID
+	var last int64
 	err := c.db.WithReadTx(ctx, func(tx *sql.Tx) error {
 		var err error
-		books, err = queryRows(ctx, tx, scanMatchSubject, `SELECT `+matchSubjectCols+` FROM books b`+matchSubjectJoin+newBookMatchWhere()+` ORDER BY b.id`, 0, IssueUnmatched, afterID)
+		books, err = queryRows(ctx, tx, scanMatchSubject, `SELECT `+matchSubjectCols+` FROM books b`+matchSubjectJoin+newBookMatchWhere+` AND b.id > ? ORDER BY b.id`, IssueUnmatched, afterID)
 		if err != nil {
 			return err
-		}
-		if len(books) > 0 {
-			last = books[len(books)-1].ID
-			return nil
 		}
 		return tx.QueryRowContext(ctx, `SELECT MAX(?, COALESCE(MAX(id),0)) FROM books`, afterID).Scan(&last)
 	})
 	return books, last, err
+}
+
+// IdentifiedArrivals rechecks the unprocessed half of a mixed batch. A book
+// removed, ignored, matched by hand or stripped of its identifier drops out.
+func (c *Catalog) IdentifiedArrivals(ctx context.Context, ids []int64) ([]Book, error) {
+	raw, err := json.Marshal(ids)
+	if err != nil {
+		return nil, err
+	}
+	return queryRows(ctx, c.db, scanMatchSubject, `SELECT `+matchSubjectCols+` FROM books b`+matchSubjectJoin+newBookMatchWhere+`
+		AND b.id IN (SELECT value FROM json_each(?)) AND (b.asin <> '' OR b.isbn <> '' OR b.tag_asin <> '' OR b.tag_isbn <> '')`, IssueUnmatched, string(raw))
 }
 
 // MatchedBooksAt reads the recorded identities at queued LibriVox paths.

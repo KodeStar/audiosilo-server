@@ -2336,7 +2336,7 @@
   "settings.metadata.upcomingBody": "Uma vez por dia verifica as séries das suas bibliotecas em busca de pré-vendas, novidades e livros em falta, para que os leitores os possam mostrar. Ao serviço de metadados só se pergunta por séries e livros, nunca por quem ouve.",
   "settings.metadata.upcomingFailed": "Não foi possível alterar a procura de lançamentos",
   "settings.metadata.auto_match": "Associar os livros novos ao adicioná-los",
-  "settings.metadata.auto_matchBody": "Após uma análise, procura os livros novos sem ASIN nem ISBN na base de dados da comunidade. Se a correspondência for segura, usa os dados da comunidade e mantém as suas alterações. Pode rever as correspondências duvidosas em Saúde.",
+  "settings.metadata.auto_matchBody": "Após uma análise, procura os livros novos na base de dados da comunidade. Se um livro tiver ASIN ou ISBN, usa esse identificador na pesquisa. Se a correspondência for segura, usa os dados da comunidade e mantém as suas alterações. Pode rever as correspondências duvidosas em Saúde.",
   "settings.metadata.auto_matchFailed": "Não foi possível alterar a associação de livros novos",
   "settings.metadata.auto_matchOn": "Associação de livros novos ativada",
   "settings.metadata.auto_matchOnBody": "A partir de agora. Para os livros que já tem, use «Associar automaticamente» em Saúde.",

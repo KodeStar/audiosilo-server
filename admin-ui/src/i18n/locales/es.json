@@ -2336,7 +2336,7 @@
   "settings.metadata.upcomingBody": "Una vez al día revisa las series de tus bibliotecas en busca de preventas, novedades y libros que faltan, para que los reproductores puedan mostrarlos. Al servicio de metadatos solo se le pregunta por series y libros, nunca por quién escucha.",
   "settings.metadata.upcomingFailed": "No se pudo cambiar la búsqueda de lanzamientos",
   "settings.metadata.auto_match": "Asociar los libros nuevos al añadirlos",
-  "settings.metadata.auto_matchBody": "Después de cada escaneo, busca en la base de datos de la comunidad los libros nuevos sin ASIN ni ISBN. Si la coincidencia es segura, usa los datos de la comunidad y conserva tus cambios. Puedes revisar las coincidencias dudosas en Estado.",
+  "settings.metadata.auto_matchBody": "Después de cada escaneo, busca los libros nuevos en la base de datos de la comunidad. Si un libro tiene ASIN o ISBN, usa ese identificador para buscarlo. Si la coincidencia es segura, usa los datos de la comunidad y conserva tus cambios. Puedes revisar las coincidencias dudosas en Estado.",
   "settings.metadata.auto_matchFailed": "No se pudo cambiar la asociación de libros nuevos",
   "settings.metadata.auto_matchOn": "Se ha activado la asociación de libros nuevos",
   "settings.metadata.auto_matchOnBody": "A partir de ahora. Para los libros que ya tienes, usa «Asociar automáticamente» en Estado.",

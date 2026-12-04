@@ -2336,7 +2336,7 @@
   "settings.metadata.upcomingBody": "Una volta al giorno controlla le serie delle tue librerie per preordini, novità e libri mancanti, così i player possono mostrarli. Al servizio di metadati si chiede solo di serie e libri, mai di chi ascolta.",
   "settings.metadata.upcomingFailed": "Impossibile modificare la ricerca delle uscite",
   "settings.metadata.auto_match": "Associa i nuovi libri quando vengono aggiunti",
-  "settings.metadata.auto_matchBody": "Dopo una scansione, cerca i nuovi libri senza ASIN o ISBN nel database della community. Per le corrispondenze sicure usa i dati della community e conserva le tue modifiche. Puoi verificare le corrispondenze incerte in Stato.",
+  "settings.metadata.auto_matchBody": "Dopo una scansione, cerca i nuovi libri nel database della community usando il loro ASIN o ISBN, se disponibile. Per le corrispondenze sicure usa i dati della community e conserva le tue modifiche. Puoi verificare le corrispondenze incerte in Stato.",
   "settings.metadata.auto_matchFailed": "Impossibile modificare l’associazione dei nuovi libri",
   "settings.metadata.auto_matchOn": "Associazione dei nuovi libri attivata",
   "settings.metadata.auto_matchOnBody": "Da ora in poi. Per i libri già presenti, usa «Associa automaticamente» in Stato.",

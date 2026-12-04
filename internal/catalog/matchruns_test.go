@@ -560,7 +560,7 @@ func TestUnlinkSetsMatchedSeriesDue(t *testing.T) {
 	}
 }
 
-func TestUnmatchedBooksAfter(t *testing.T) {
+func TestNewBooksAfter(t *testing.T) {
 	t.Parallel()
 	c, ctx := newTestCatalog(t)
 	lib, _ := c.CreateLibrary(ctx, Library{Name: "Books", Root: "/books"})
@@ -574,7 +574,7 @@ func TestUnmatchedBooksAfter(t *testing.T) {
 		return id
 	}
 	after := add(scannedBook(lib.ID, "Old"))
-	want := add(scannedBook(lib.ID, "New"))
+	want := []int64{add(scannedBook(lib.ID, "New"))}
 	add(scannedBook(pods.ID, "Episode"))
 	for _, field := range []string{FieldASIN, FieldISBN, "tag_asin", "tag_isbn"} {
 		b := scannedBook(lib.ID, field)
@@ -588,21 +588,25 @@ func TestUnmatchedBooksAfter(t *testing.T) {
 		case "tag_isbn":
 			b.TagISBN = "9780553418026"
 		}
-		add(b)
+		want = append(want, add(b))
 	}
 	add(scannedBook(lib.ID, "Recorded"))
 	if err := c.EditBook(ctx, lib.ID, "Recorded", BookEdit{Match: &MatchAnchor{WorkID: "known", How: MatchHowAccepted}, Source: SourceCommunity}); err != nil {
 		t.Fatal(err)
 	}
-	add(scannedBook(lib.ID, "Ignored"))
+	last := add(scannedBook(lib.ID, "Ignored"))
 	if err := c.IgnoreIssue(ctx, IssueUnmatched, []Ref{{LibraryID: lib.ID, Path: "Ignored"}}, seedUser(t, c, ctx)); err != nil {
 		t.Fatal(err)
 	}
-	books, maxID, err := c.UnmatchedBooksAfter(ctx, after)
-	if err != nil || len(books) != 1 || maxID != want || books[0].ID != want {
+	books, maxID, err := c.NewBooksAfter(ctx, after)
+	var got []int64
+	for _, b := range books {
+		got = append(got, b.ID)
+	}
+	if err != nil || maxID != last || !slices.Equal(got, want) {
 		t.Fatalf("after %d got %+v, max %d, err %v", after, books, maxID, err)
 	}
-	if n, err := c.CountUnmatchedAfter(ctx, after); err != nil || n != 1 {
+	if n, err := c.CountNewBooksAfter(ctx, after); err != nil || n != len(want) {
 		t.Fatalf("pending %d, %v", n, err)
 	}
 }

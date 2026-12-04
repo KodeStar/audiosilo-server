@@ -145,8 +145,11 @@ type MatchProposal struct {
 	// run's is "asin:<ASIN>" on every item, the ASIN the book was taken with,
 	// however its record was found (by the title, or by that ASIN once the
 	// community knows it): applying it requires the book to still have it.
-	FoundBy string            `json:"found_by,omitempty"`
-	Values  map[string]string `json:"values"`
+	FoundBy string `json:"found_by,omitempty"`
+	// Arrival identifies a new book found by its own identifiers. An apply
+	// records its first match only while the book still has these identifiers.
+	Arrival *ArrivalIdentifiers `json:"arrival,omitempty"`
+	Values  map[string]string   `json:"values"`
 }
 
 // MatchRunItem is one book a run matched.
@@ -661,8 +664,9 @@ func (c *Catalog) CommunityASINBooks(ctx context.Context, libraryID int64) ([]Bo
 // effective value and source (an admin's own edit is never replaced), and whether
 // it has no cover at all (a scan checked and found none, and none was uploaded).
 type MatchState struct {
-	Title  string
-	Author string
+	ArrivalIdentifiers ArrivalIdentifiers
+	Title              string
+	Author             string
 	// Duration is the book's length in seconds (0 unknown).
 	Duration     float64
 	Fields       map[string]FieldValue
@@ -683,17 +687,18 @@ type MatchState struct {
 // the path).
 func (c *Catalog) BookMatchState(ctx context.Context, libraryID int64, relPath string) (*MatchState, error) {
 	var (
-		id       int64
-		st       MatchState
-		coverArt string
+		id        int64
+		st        MatchState
+		ids, tags ArrivalIdentifiers
+		coverArt  string
 	)
 	err := c.db.QueryRowContext(ctx,
-		`SELECT b.id, b.title, b.author, b.duration, `+issuePredicates[IssueNoCover]+`, b.cover_art,
+		`SELECT b.id, b.title, b.author, b.duration, b.asin, b.isbn, b.tag_asin, b.tag_isbn, `+issuePredicates[IssueNoCover]+`, b.cover_art,
 		        COALESCE(bm.work_id, ''), COALESCE(bm.recording_id, ''), COALESCE(bm.how, ''),
 		        COALESCE(bm.offered_asin, ''), COALESCE(bm.offered_isbn, ''), `+asinHeldUnknownExpr+`
 		   FROM books b`+bookMatchJoin+`
 		  WHERE b.library_id = ? AND b.rel_path = ?`, libraryID, CleanRelPath(relPath)).
-		Scan(&id, &st.Title, &st.Author, &st.Duration, &st.CoverMissing, &coverArt,
+		Scan(&id, &st.Title, &st.Author, &st.Duration, &ids.ASIN, &ids.ISBN, &tags.ASIN, &tags.ISBN, &st.CoverMissing, &coverArt,
 			&st.Anchor.WorkID, &st.Anchor.RecordingID, &st.Anchor.How,
 			&st.Anchor.OfferedASIN, &st.Anchor.OfferedISBN, &st.ASINUnknown)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -702,6 +707,7 @@ func (c *Catalog) BookMatchState(ctx context.Context, libraryID int64, relPath s
 	if err != nil {
 		return nil, err
 	}
+	st.ArrivalIdentifiers = ids.orTags(tags)
 	st.CoverVersion = CoverVersion(coverArt)
 	l, err := loadLayers(ctx, c.db, id)
 	if err != nil {

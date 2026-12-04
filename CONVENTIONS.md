@@ -3009,7 +3009,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   or bracketed notes ("Rise, My Minions! 3" = "Rise, My Minions! Book 3"). `LF_DIAG=1` adds each book's
   diagnostics to `LF_OUT` (`diag`: identifier, `lengthFits`, the query, the run's candidates and the
   copy's top 10 with reasons, series and runtimes, the right work's rank). A
-  repick only touches an ASIN whose override is `source=community`. A **refresh** run
+  repick only touches an ASIN whose override is `source=community`. An admin **refresh** run
   (`mode: "refresh"`, `catalog.MatchedBooks`: every matched book) looks each
   book up by its own identifier first (the ISBN when the ASIN finds nothing) and takes
   that record as confident, subject to the recording's length guard (`lengthFits`, above:
@@ -5885,7 +5885,10 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   `automatch.Prime` sets the initial cursor to the highest indexed book id before the scanner
   starts or when the admin switches on. A restart keeps the cursor. Switching off drops it.
   Health's bulk match can still match books already present. On add skips ignored books,
-  podcasts, recorded matches and books carrying their own ASIN or ISBN, including file tags.
+  podcasts and recorded matches. New books with an ASIN or ISBN from their metadata or file
+  tags get a refresh by identifier. A confident refresh records an automatic match. A runtime
+  mismatch stays in Health for review. An unknown identifier leaves the book as indexed and
+  the cursor advances past it. Other new books use the usual match search.
   The job waits for 60 seconds without book changes (up to ten minutes), then for queued
   and running scans to finish (checked every 30 seconds, with a six-hour limit). Mirror
   mode waits for its first usable copy. Community metadata must be on.
@@ -5893,8 +5896,9 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   matching and applying. Only confident proposals apply, under `overwrite`. Edited fields,
   hand matches and existing covers keep their usual protections. Held proposals leave the
   run ready for review. Unlink, field Revert and Clear remain the undo actions.
-  A finished batch or an admin stop advances the watermark. Server shutdown leaves it for
-  retry and startup settles either working phase as interrupted. A metadata outage or failed
+  A finished batch or an admin stop advances the watermark. A mixed batch checkpoints the
+  identified book ids with it for a separate refresh run. Switching off drops those pending ids.
+  After shutdown, startup marks either working phase as interrupted and retries its books. A metadata outage or failed
   run backs off for one hour. Moving or rejoining an unmatched book can give it a new id.
   The admin list adds `auto_match {on, state, pending}` and automatic runs carry `auto: true`.
   The system audit action is `book.match_auto`, with `run`, `mode`, `books`, `applied` and `held`.

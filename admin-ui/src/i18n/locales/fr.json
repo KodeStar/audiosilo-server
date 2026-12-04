@@ -2336,7 +2336,7 @@
   "settings.metadata.upcomingBody": "Une fois par jour, vérifie les séries de vos bibliothèques pour trouver les précommandes, les nouveautés et les livres manquants, afin que les lecteurs puissent les afficher. Le service de métadonnées n'est interrogé que sur des séries et des livres, jamais sur qui écoute.",
   "settings.metadata.upcomingFailed": "Impossible de modifier la recherche de parutions",
   "settings.metadata.auto_match": "Associer les nouveaux livres lors de l’ajout",
-  "settings.metadata.auto_matchBody": "Après une analyse, recherche les nouveaux livres sans ASIN ni ISBN dans la base communautaire. Les correspondances fiables reprennent les informations de la communauté et conservent vos modifications. Vous pouvez vérifier les correspondances incertaines dans Santé.",
+  "settings.metadata.auto_matchBody": "Après une analyse, recherche les nouveaux livres dans la base communautaire à partir de leur ASIN ou de leur ISBN, si disponible. Les correspondances fiables reprennent les informations de la communauté et conservent vos modifications. Vous pouvez vérifier les correspondances incertaines dans Santé.",
   "settings.metadata.auto_matchFailed": "Impossible de modifier l’association des nouveaux livres",
   "settings.metadata.auto_matchOn": "Association des nouveaux livres activée",
   "settings.metadata.auto_matchOnBody": "À partir de maintenant. Pour les livres déjà présents, utilisez « Associer automatiquement » dans Santé.",

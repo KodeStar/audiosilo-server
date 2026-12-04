@@ -2660,6 +2660,8 @@ export interface MatchProposal {
    * An unknown_asin run's is "asin:…" on every item: the ASIN the book was taken with.
    */
   found_by?: string;
+  /** Identifiers the book must still have to apply its first match in an on-add refresh. */
+  arrival?: { asin?: string; isbn?: string };
   /** Each field the community has a value for, in stored form. */
   values: Partial<Record<OverrideField, string>>;
 }

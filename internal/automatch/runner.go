@@ -40,7 +40,7 @@ func New(cat *catalog.Catalog, runs *matchrun.Runner, opt Options) *Runner {
 }
 
 // Prime defines what switching on means: start at the last book already here.
-// On a restart keep the existing cursor. Switching off releases only the cursor.
+// On a restart keep the existing cursor. Switching off drops the cursor and any pending on-add refresh.
 func Prime(ctx context.Context, cat *catalog.Catalog, on bool) error {
 	state, err := cat.AutoMatchState(ctx)
 	if err != nil || (state.AfterID != nil) == on {
@@ -56,6 +56,7 @@ func Prime(ctx context.Context, cat *catalog.Catalog, on bool) error {
 	return cat.UpdateAutoMatch(ctx, func(s *catalog.AutoMatchState) {
 		if !on {
 			s.AfterID = nil
+			s.Identified = nil
 		} else if s.AfterID == nil {
 			s.AfterID = &id
 		}
@@ -79,7 +80,7 @@ func signal(ch chan struct{}) {
 }
 func (r *Runner) Kick() { signal(r.kick) }
 
-// QueueRefresh wakes the short settle after the Bridge fold committed its queue entry.
+// QueueRefresh wakes the short settle for a pending refresh.
 func (r *Runner) QueueRefresh() { signal(r.refresh) }
 
 type Status struct {
@@ -99,7 +100,8 @@ func (r *Runner) Status(ctx context.Context) (Status, error) {
 		return st, err
 	}
 	if st.On && s.AfterID != nil {
-		st.Pending, err = r.cat.CountUnmatchedAfter(ctx, *s.AfterID)
+		st.Pending, err = r.cat.CountNewBooksAfter(ctx, *s.AfterID)
+		st.Pending += len(s.Identified)
 	}
 	st.Pending += len(s.Refresh)
 	if st.Pending > 0 {
@@ -132,7 +134,7 @@ func (r *Runner) Run(ctx context.Context) {
 		}
 	}
 	r.Kick()
-	if s, err := r.cat.AutoMatchState(ctx); err == nil && len(s.Refresh) > 0 {
+	if s, err := r.cat.AutoMatchState(ctx); err == nil && (len(s.Refresh) > 0 || len(s.Identified) > 0) {
 		r.QueueRefresh()
 	}
 
@@ -243,32 +245,67 @@ func (r *Runner) batch(ctx context.Context, refreshOnly bool) (time.Duration, er
 	mode := catalog.MatchModeMatch
 	var books []catalog.Book
 	var last int64
+	var identified []int64
+	fold := len(s.Refresh) > 0
 	switch {
-	case len(s.Refresh) > 0:
+	case fold:
 		mode = catalog.MatchModeRefresh
 		books, err = r.cat.MatchedBooksAt(ctx, s.Refresh)
-	case !refreshOnly && r.opt.On() && s.AfterID != nil:
-		books, last, err = r.cat.UnmatchedBooksAfter(ctx, *s.AfterID)
-	default:
+	case !r.opt.On() || s.AfterID == nil:
 		return 0, nil
+	case len(s.Identified) > 0:
+		mode, last = catalog.MatchModeRefresh, *s.AfterID
+		books, err = r.cat.IdentifiedArrivals(ctx, s.Identified)
+	case refreshOnly:
+		return 0, nil
+	default:
+		books, last, err = r.cat.NewBooksAfter(ctx, *s.AfterID)
+		// One run has one mode. On a mixed scan, checkpoint the identified
+		// books with the cursor so their refresh survives a busy slot or restart.
+		unmatched := books[:0]
+		for i := range books {
+			if books[i].ArrivalIdentifiers() == (catalog.ArrivalIdentifiers{}) {
+				unmatched = append(unmatched, books[i])
+			} else {
+				identified = append(identified, books[i].ID)
+			}
+		}
+		if len(unmatched) > 0 {
+			books = unmatched
+		} else {
+			mode, identified = catalog.MatchModeRefresh, nil
+		}
 	}
 	if err != nil {
 		return 0, err
 	}
-	if len(books) == 0 {
-		if mode == catalog.MatchModeRefresh {
-			r.Kick()
-			return 0, r.cat.UpdateAutoMatch(ctx, func(state *catalog.AutoMatchState) { removeRefresh(state, s.Refresh) })
-		}
-		if last > *s.AfterID && r.opt.On() && r.opt.Metadata() {
-			return 0, r.cat.UpdateAutoMatch(ctx, func(state *catalog.AutoMatchState) { advance(state, *s.AfterID, last) })
-		}
-		return 0, nil
-	}
 	enabled := func() bool {
-		return r.opt.Metadata() && r.metadataGeneration.Load() == metadataGeneration && (mode == catalog.MatchModeRefresh || (r.opt.On() && r.generation.Load() == generation))
+		return r.opt.Metadata() && r.metadataGeneration.Load() == metadataGeneration && (fold || (r.opt.On() && r.generation.Load() == generation))
+	}
+	checkpoint := func() error {
+		err := r.cat.UpdateAutoMatch(ctx, func(state *catalog.AutoMatchState) {
+			state.RetryAfter = time.Time{}
+			if fold {
+				removeRefresh(state, s.Refresh)
+			} else if generation == r.generation.Load() && state.AfterID != nil && *state.AfterID == *s.AfterID {
+				state.AfterID = &last
+				state.Identified = identified
+			}
+		})
+		if len(identified) > 0 {
+			r.QueueRefresh()
+		} else if fold || len(s.Identified) > 0 {
+			r.Kick()
+		}
+		return err
 	}
 	if !enabled() {
+		return 0, nil
+	}
+	if len(books) == 0 {
+		if fold || len(s.Identified) > 0 || last > *s.AfterID {
+			return 0, checkpoint()
+		}
 		return 0, nil
 	}
 	done := make(chan matchrun.AutoResult, 1)
@@ -289,19 +326,9 @@ func (r *Runner) batch(ctx context.Context, refreshOnly bool) (time.Duration, er
 		return delay, r.cat.UpdateAutoMatch(ctx, func(state *catalog.AutoMatchState) { state.RetryAfter = time.Now().Add(delay).UTC() })
 	}
 	if result.Stopped || (result.Done == result.Total && (result.Status == catalog.MatchApplied || result.Status == catalog.MatchReady)) {
-		err = r.cat.UpdateAutoMatch(ctx, func(state *catalog.AutoMatchState) {
-			state.RetryAfter = time.Time{}
-			if mode == catalog.MatchModeRefresh {
-				removeRefresh(state, s.Refresh)
-			} else if generation == r.generation.Load() {
-				advance(state, *s.AfterID, result.MaxID)
-			}
-		})
-		if mode == catalog.MatchModeRefresh {
-			r.Kick()
-		}
+		return 0, checkpoint()
 	}
-	return 0, err
+	return 0, nil
 }
 
 func removeRefresh(state *catalog.AutoMatchState, done []catalog.AutoMatchRefresh) {
@@ -310,12 +337,4 @@ func removeRefresh(state *catalog.AutoMatchState, done []catalog.AutoMatchRefres
 		removed[q] = true
 	}
 	state.Refresh = slices.DeleteFunc(state.Refresh, func(q catalog.AutoMatchRefresh) bool { return removed[q] })
-}
-
-// advance compares the cursor the batch started from. A settings change may
-// have removed or re-primed it while the run was working.
-func advance(s *catalog.AutoMatchState, from, to int64) {
-	if s.AfterID != nil && *s.AfterID == from {
-		*s.AfterID = to
-	}
 }

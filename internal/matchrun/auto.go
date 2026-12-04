@@ -21,7 +21,7 @@ type AutoOptions struct {
 }
 
 type AutoResult struct {
-	RunID, MaxID               int64
+	RunID                      int64
 	Status, Error              string
 	Total, Done, Applied, Held int
 	Stopped, Disabled          bool
@@ -41,14 +41,9 @@ func (r *Runner) runAuto(ctx context.Context, run *catalog.MatchRun, start Start
 	on := func() bool { return r.enabled() && o.Enabled() }
 	work, stop := pool.WhileOn(ctx, time.Second, on, errAutoDisabled)
 	defer stop()
-	// A selected LibriVox recording is looked up by the recorded identity.
-	// refreshBook and planRefresh still protect the effective identifiers.
 	start.automatic = true
 	status, code := r.match(work, run.ID, start, o.Books, languages, on)
 	result := AutoResult{RunID: run.ID, Total: run.Total}
-	for i := range o.Books {
-		result.MaxID = max(result.MaxID, o.Books[i].ID)
-	}
 	switch {
 	case ctx.Err() != nil && !r.stoppedByAdmin():
 		// Leave matching/applying for startup to interrupt.

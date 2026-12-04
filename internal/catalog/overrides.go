@@ -868,6 +868,9 @@ type BookEdit struct {
 	// ASIN, while that ASIN is no admin's own edit (one typed in since, the
 	// same value), else ErrMatchedSince. "" keeps the zero MatchIf's rule.
 	MatchIfASIN string
+	// MatchIfArrival permits a first match on a new book that already has
+	// these effective or tagged identifiers. A rescan or hand match wins.
+	MatchIfArrival *ArrivalIdentifiers
 	// KeepEdited leaves a field an admin edited after the match run read the
 	// book as it is: a run never plans over an admin's edit (matchrun's plan
 	// and tidyTitle), so one there now was made since (a revert of a
@@ -1074,7 +1077,16 @@ func (c *Catalog) editTx(ctx context.Context, tx *sql.Tx, ref Ref, edit BookEdit
 			}
 		}
 	default:
-		if edit.MatchIf != nil && edit.MatchIf.WorkID == "" {
+		if edit.MatchIfArrival != nil {
+			var ids, tags ArrivalIdentifiers
+			if err := tx.QueryRowContext(ctx, `SELECT asin, isbn, tag_asin, tag_isbn FROM books WHERE id = ?`, bookID).
+				Scan(&ids.ASIN, &ids.ISBN, &tags.ASIN, &tags.ISBN); err != nil {
+				return err
+			}
+			if ids.orTags(tags) != *edit.MatchIfArrival {
+				return ErrMatchedSince
+			}
+		} else if edit.MatchIf != nil && edit.MatchIf.WorkID == "" {
 			// Read as unmatched: the anchor write below refuses a match recorded
 			// since, this an ASIN or ISBN the book gained since, which the
 			// edit's own would replace (for MatchIfASIN, another ASIN, or that

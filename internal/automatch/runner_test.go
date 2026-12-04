@@ -14,17 +14,19 @@ import (
 	"github.com/kodestar/audiosilo-server/internal/catalog"
 	"github.com/kodestar/audiosilo-server/internal/matchrun"
 	"github.com/kodestar/audiosilo-server/internal/meta"
+	"github.com/kodestar/audiosilo-server/internal/metadata"
 	"github.com/kodestar/audiosilo-server/internal/store/storetest"
 	"github.com/kodestar/audiosilo-server/internal/testwait"
 )
 
 type matcher struct {
-	asked atomic.Int64
-	block chan struct{}
-	fail  atomic.Bool
+	answer func(meta.MatchQuery) []meta.MatchCandidate
+	asked  atomic.Int64
+	block  chan struct{}
+	fail   atomic.Bool
 }
 
-func (m *matcher) Candidates(ctx context.Context, _ meta.MatchQuery) ([]meta.MatchCandidate, error) {
+func (m *matcher) Candidates(ctx context.Context, q meta.MatchQuery) ([]meta.MatchCandidate, error) {
 	m.asked.Add(1)
 	if m.block != nil {
 		select {
@@ -35,6 +37,9 @@ func (m *matcher) Candidates(ctx context.Context, _ meta.MatchQuery) ([]meta.Mat
 	}
 	if m.fail.Load() {
 		return nil, errors.New("offline")
+	}
+	if m.answer != nil {
+		return m.answer(q), nil
 	}
 	return nil, nil
 }
@@ -348,13 +353,171 @@ func TestIdentifierRemovedAfterBatch(t *testing.T) {
 	if _, err := r.batch(t.Context(), false); err != nil {
 		t.Fatal(err)
 	}
-	if f.m.asked.Load() != 0 || f.cursor(t) != id {
-		t.Fatal("identified book was processed or left new")
+	if f.m.asked.Load() != 1 || f.cursor(t) != id {
+		t.Fatal("missing identifier lookup or checkpoint")
 	}
 	if err := f.cat.EditBook(t.Context(), f.lib, "Identified", catalog.BookEdit{Revert: []string{"asin"}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.batch(t.Context(), false); err != nil || f.m.asked.Load() != 0 {
+	if _, err := r.batch(t.Context(), false); err != nil || f.m.asked.Load() != 1 {
 		t.Fatalf("an old book was matched: %v", err)
+	}
+}
+
+func TestIdentifiedArrivals(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	ctx := t.Context()
+	const asin = "B0KNOWN001"
+	const isbn = "9780553418026"
+	add := func(path, tag, absISBN string, duration float64) int64 {
+		t.Helper()
+		b := catalog.Book{LibraryID: f.lib, RelPath: path, IsFolder: true, Title: "From file", Author: "Tag author",
+			Narrator: "Tag narrator", Duration: duration, TagASIN: tag}
+		if absISBN != "" {
+			b.ABS = catalog.ABSReading{Sig: "10:1", File: &metadata.ABSFile{ISBN: absISBN}}
+		}
+		id, err := f.cat.UpsertBook(ctx, &b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	r := f.runner()
+	batch := func(r *Runner) {
+		t.Helper()
+		if wait, err := r.batch(ctx, false); err != nil || wait != 0 {
+			t.Fatalf("batch: %v, %v", wait, err)
+		}
+	}
+	f.on.Store(false)
+	add("Before marker", asin, "", 600)
+	batch(r)
+	if f.m.asked.Load() != 0 {
+		t.Fatal("looked up a book while off")
+	}
+	prime(t, f, true)
+	f.on.Store(true)
+	add("Tag", asin, "", 600)
+	add("ABS", "B0OTHER001", isbn, 600)
+	add("Unknown", "B0UNKNOWN1", "", 600)
+	add("Length differs", asin, "", 6000)
+	last := f.add(t, "Unidentified")
+	if err := f.cat.EditBook(ctx, f.lib, "ABS", catalog.BookEdit{Set: map[string]string{"author": "My author", "narrator": "Tag narrator"}}); err != nil {
+		t.Fatal(err)
+	}
+	f.m.answer = func(q meta.MatchQuery) []meta.MatchCandidate {
+		switch {
+		case q.Title == "Unidentified":
+			return nil
+		case q.Title != "" || q.Path != "" || q.BookASIN != "" || q.BookISBN != "" || q.WorkID != "":
+			t.Errorf("expected identifier-only lookup: %+v", q)
+		case q.ASIN == "B0UNKNOWN1":
+			return nil
+		case q.ASIN == asin || q.ISBN == isbn && q.ASIN == "":
+			return []meta.MatchCandidate{{WorkID: "known", Title: "Community title", Authors: []meta.MetaPersonRef{{Name: "Community author"}}, RecordingID: "reader",
+				Recordings: []meta.MatchRecording{{ID: "reader", RuntimeMin: 10, Narrators: []meta.MetaPersonRef{{Name: "Community narrator"}}, ASINs: []string{"B0OTHER002"}}}}}
+		default:
+			t.Errorf("unexpected identifier lookup: %+v", q)
+		}
+		return nil
+	}
+	batch(r)
+	// A restart between the two run modes must retain just the identified arrivals.
+	r = f.runner()
+	if s, err := r.Status(ctx); err != nil || s.Pending != 4 || s.State != "waiting" {
+		t.Fatalf("pending refresh %+v, %v", s, err)
+	}
+	batch(r)
+	batch(r)
+	if f.m.asked.Load() != 5 || f.cursor(t) != last {
+		t.Fatalf("lookups %d, cursor %d, want 5 and %d", f.m.asked.Load(), f.cursor(t), last)
+	}
+	runs, err := f.cat.ListMatchRuns(ctx)
+	if err != nil || len(runs) != 2 || !runs[0].Auto || runs[0].Mode != catalog.MatchModeRefresh ||
+		runs[0].Counts.Applied != 2 || runs[0].Counts.Review != 1 || runs[0].Counts.None != 1 {
+		t.Fatalf("runs %+v, %v", runs, err)
+	}
+	for _, path := range []string{"Tag", "ABS", "Unknown", "Length differs", "Before marker"} {
+		st, err := f.cat.BookMatchState(ctx, f.lib, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if path == "Tag" || path == "ABS" {
+			m, err := f.cat.BookMatchAt(ctx, f.lib, path)
+			if err != nil || m == nil || m.How != catalog.MatchHowAuto || m.MatchedAt == "" || m.WorkID != "known" || m.RecordingID != "reader" ||
+				st.Title != "Community title" || st.Fields["title"].Source != catalog.SourceCommunity {
+				t.Fatalf("%s: match %+v state %+v, %v", path, m, st, err)
+			}
+			if path == "Tag" && (st.Fields["asin"].Value != asin || st.Fields["narrator"].Value != "Community narrator" || st.Author != "Community author") {
+				t.Fatalf("tag refresh %+v", st.Fields)
+			}
+			if path == "ABS" && (st.Fields["isbn"].Source != catalog.SourceABS || st.Fields["asin"].Value != "" || st.Author != "My author" || st.Fields["narrator"].Source != catalog.SourceEdited || st.Fields["narrator"].Value != "Tag narrator") {
+				t.Fatalf("ABS refresh %+v", st.Fields)
+			}
+		} else if st.Title != "From file" || st.Author != "Tag author" || st.Fields["narrator"].Value != "Tag narrator" || st.Anchor.WorkID != "" || st.Fields["asin"].Value != "" {
+			t.Fatalf("%s changed: %+v", path, st)
+		}
+	}
+}
+
+func TestSwitchOffDuringIdentifierRefresh(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	ctx := t.Context()
+	prime(t, f, true)
+	id, err := f.cat.UpsertBook(ctx, &catalog.Book{LibraryID: f.lib, RelPath: "Tagged", Title: "From tags", TagISBN: "9780553418026"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.m.answer = func(meta.MatchQuery) []meta.MatchCandidate {
+		return []meta.MatchCandidate{{WorkID: "known", Title: "Community title"}}
+	}
+	f.m.block = make(chan struct{})
+	r := f.runner()
+	done := make(chan error, 1)
+	go func() { _, err := r.batch(ctx, false); done <- err }()
+	testwait.Eventually(t, "identifier lookup", 5*time.Second, func() bool { return f.m.asked.Load() > 0 })
+	f.on.Store(false)
+	if err := r.SwitchedOff(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// Switching on again before the lookup returns starts a new window.
+	prime(t, f, true)
+	f.on.Store(true)
+	close(f.m.block)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.batch(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	st, err := f.cat.BookMatchState(ctx, f.lib, "Tagged")
+	if err != nil || st.Title != "From tags" || st.Anchor.WorkID != "" || f.cursor(t) != id || f.m.asked.Load() != 1 {
+		t.Fatalf("after switch: state %+v, lookups %d, err %v", st, f.m.asked.Load(), err)
+	}
+}
+
+func TestSwitchOffDropsPendingIdentifierRefresh(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	ctx := t.Context()
+	prime(t, f, true)
+	f.add(t, "Unidentified")
+	if _, err := f.cat.UpsertBook(ctx, &catalog.Book{LibraryID: f.lib, RelPath: "Identified", ASIN: "B0KNOWN001"}); err != nil {
+		t.Fatal(err)
+	}
+	r := f.runner()
+	if _, err := r.batch(ctx, false); err != nil || len(f.state(t).Identified) != 1 {
+		t.Fatalf("missing pending refresh: %v", err)
+	}
+	f.on.Store(false)
+	if err := r.SwitchedOff(ctx); err != nil {
+		t.Fatal(err)
+	}
+	prime(t, f, true)
+	f.on.Store(true)
+	if _, err := r.batch(ctx, false); err != nil || len(f.state(t).Identified) != 0 || f.m.asked.Load() != 1 {
+		t.Fatalf("old refresh after re-enabling: %v, lookups %d", err, f.m.asked.Load())
 	}
 }
