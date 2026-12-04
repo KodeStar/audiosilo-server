@@ -751,6 +751,7 @@ func TestConnectPageNamesWhatExists(t *testing.T) {
 	for _, re := range []*regexp.Regexp{
 		regexp.MustCompile(`asI18n\.t\("([^"]+)"`),
 		regexp.MustCompile(`retext\("[^"]+", "([^"]+)"\)`),
+		regexp.MustCompile(`addSignInLink\(links, "[^"]+", "([^"]+)"\)`),
 	} {
 		for _, m := range re.FindAllStringSubmatch(js, -1) {
 			keys = append(keys, m[1])

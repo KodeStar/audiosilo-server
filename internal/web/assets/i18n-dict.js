@@ -44,6 +44,9 @@ window.asI18nDict = {
     "connect.oidc.failed": "Single sign-on didn't finish. Start again from the sign-in button.",
     "connect.oidc.expired": "That sign-in took too long, or finished in another browser. Start again from the sign-in button.",
     "connect.oidc.rate_limited": "Too many sign-in attempts. Try again in a few minutes.",
+    "connect.oidc.back": "Back to sign-in",
+    "connect.oidc.webPlayer": "Web player",
+    "connect.oidc.adminConsole": "Admin console",
   },
   es: {
     "ui.language": "Idioma",
@@ -86,6 +89,9 @@ window.asI18nDict = {
     "connect.oidc.failed": "El inicio de sesión único no terminó. Vuelve a empezar desde el botón de inicio de sesión.",
     "connect.oidc.expired": "Ese inicio de sesión tardó demasiado o terminó en otro navegador. Vuelve a empezar desde el botón de inicio de sesión.",
     "connect.oidc.rate_limited": "Demasiados intentos de inicio de sesión. Inténtalo de nuevo dentro de unos minutos.",
+    "connect.oidc.back": "Volver al inicio de sesión",
+    "connect.oidc.webPlayer": "Reproductor web",
+    "connect.oidc.adminConsole": "Consola de administración",
   },
   fr: {
     "ui.language": "Langue",
@@ -128,6 +134,9 @@ window.asI18nDict = {
     "connect.oidc.failed": "L'authentification unique n'a pas abouti. Recommencez depuis le bouton de connexion.",
     "connect.oidc.expired": "Cette connexion a pris trop de temps ou s'est terminée dans un autre navigateur. Recommencez depuis le bouton de connexion.",
     "connect.oidc.rate_limited": "Trop de tentatives de connexion. Réessayez dans quelques minutes.",
+    "connect.oidc.back": "Revenir à la connexion",
+    "connect.oidc.webPlayer": "Lecteur web",
+    "connect.oidc.adminConsole": "Console d’administration",
   },
   de: {
     "ui.language": "Sprache",
@@ -170,6 +179,9 @@ window.asI18nDict = {
     "connect.oidc.failed": "Single Sign-on wurde nicht abgeschlossen. Beginne erneut über die Anmeldeschaltfläche.",
     "connect.oidc.expired": "Diese Anmeldung hat zu lange gedauert oder wurde in einem anderen Browser beendet. Beginne erneut über die Anmeldeschaltfläche.",
     "connect.oidc.rate_limited": "Zu viele Anmeldeversuche. Versuch es in ein paar Minuten noch einmal.",
+    "connect.oidc.back": "Zurück zur Anmeldung",
+    "connect.oidc.webPlayer": "Webplayer",
+    "connect.oidc.adminConsole": "Admin-Konsole",
   },
   pt: {
     "ui.language": "Idioma",
@@ -212,6 +224,9 @@ window.asI18nDict = {
     "connect.oidc.failed": "O início de sessão único não terminou. Recomeça a partir do botão de início de sessão.",
     "connect.oidc.expired": "Esse início de sessão demorou demasiado ou terminou noutro navegador. Recomeça a partir do botão de início de sessão.",
     "connect.oidc.rate_limited": "Demasiadas tentativas de início de sessão. Tenta de novo dentro de alguns minutos.",
+    "connect.oidc.back": "Voltar ao início de sessão",
+    "connect.oidc.webPlayer": "Leitor web",
+    "connect.oidc.adminConsole": "Consola de administração",
   },
   it: {
     "ui.language": "Lingua",
@@ -254,5 +269,8 @@ window.asI18nDict = {
     "connect.oidc.failed": "L'accesso unico non è stato completato. Ricomincia dal pulsante di accesso.",
     "connect.oidc.expired": "Questo accesso ha richiesto troppo tempo o si è concluso in un altro browser. Ricomincia dal pulsante di accesso.",
     "connect.oidc.rate_limited": "Troppi tentativi di accesso. Riprova tra qualche minuto.",
+    "connect.oidc.back": "Torna all'accesso",
+    "connect.oidc.webPlayer": "Lettore web",
+    "connect.oidc.adminConsole": "Console di amministrazione",
   },
 };
