@@ -3106,7 +3106,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   true`; 409 `match_run_not_running` only for a run not marked working). Safe only under the
   runner's lock, keeping the active run: `Start` and `Apply` hold it across `StartMatchRun` /
   `BeginApply` and `begin`, and `end` clears the active run only after every worker, cover
-  writes included, has returned, so no settled row has a worker behind it. The newest 10 admin runs and newest 10 automatic runs are kept independently. `DELETE /admin/community-matches[?library_id=]` (`matchrun.Runner.Clear`,
+  writes included, has returned, so no settled row has a worker behind it. The newest 10 admin runs and newest 10 automatic runs are kept independently; an older automatic run still ready with an item to apply to a book not matched yet is kept too (the on-add cursor has passed its books). `DELETE /admin/community-matches[?library_id=]` (`matchrun.Runner.Clear`,
   409 `match_run_busy` while a run works; works with metadata off) undoes the community matches so
   books can be matched from fresh: `catalog.ClearCommunityMatches` drops the `source=community`
   overrides and covers and the recorded matches (`book_matches`), rebuilds each book (`refreshEffective`, `refreshCoverArt`) and drops the

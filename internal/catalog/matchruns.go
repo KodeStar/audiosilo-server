@@ -186,7 +186,10 @@ type MatchRunItem struct {
 }
 
 // StartMatchRun records a run that starts matching run.Total books and returns
-// its id, dropping the oldest runs past maxMatchRuns (never an active one).
+// its id, dropping the oldest runs past maxMatchRuns (never an active one, nor
+// an automatic run still ready with an item to apply to a book still not
+// matched: the on-add cursor has passed its books, so its review is the only
+// one they get).
 func (c *Catalog) StartMatchRun(ctx context.Context, run MatchRun) (int64, error) {
 	return c.startMatchRun(ctx, run, nil)
 }
@@ -232,8 +235,11 @@ func (c *Catalog) startMatchRun(ctx context.Context, run MatchRun, retake []Ref)
 		}
 		_, err = tx.ExecContext(ctx,
 			`DELETE FROM match_runs WHERE auto = ?1 AND status NOT IN (?2, ?3) AND id NOT IN
-			   (SELECT id FROM match_runs WHERE auto = ?1 ORDER BY id DESC LIMIT ?4)`,
-			run.Auto, MatchMatching, MatchApplying, maxMatchRuns)
+			   (SELECT id FROM match_runs WHERE auto = ?1 ORDER BY id DESC LIMIT ?4)
+			   AND NOT (auto = 1 AND status = ?5 AND EXISTS (SELECT 1 FROM match_run_items i
+			     JOIN books b ON b.library_id = i.library_id AND b.rel_path = i.path`+bookMatchJoin+`
+			     WHERE i.run_id = match_runs.id AND i.applied = '' AND i.outcome IN (?6, ?7) AND bm.work_id IS NULL))`,
+			run.Auto, MatchMatching, MatchApplying, maxMatchRuns, MatchReady, OutcomeAuto, OutcomeReview)
 		return err
 	})
 	return id, err

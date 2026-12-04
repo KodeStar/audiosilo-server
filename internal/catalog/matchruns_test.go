@@ -634,6 +634,48 @@ func TestAutoMatchHistory(t *testing.T) {
 			t.Fatalf("run %d: %+v", i, run)
 		}
 	}
+	// An automatic run still holding a review outlives the history: the
+	// cursor has passed its books.
+	lib, err := c.CreateLibrary(ctx, Library{Name: "Books", Root: "/books"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.UpsertBook(ctx, &Book{LibraryID: lib.ID, RelPath: "Held", Title: "Held", IsFolder: true}); err != nil {
+		t.Fatal(err)
+	}
+	held, err := c.StartMatchRun(ctx, MatchRun{Mode: MatchModeMatch, Auto: true, Total: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.RecordMatchItem(ctx, held, &MatchRunItem{LibraryID: lib.ID, Path: "Held", Outcome: OutcomeReview}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.FinishMatching(ctx, held, MatchReady, ""); err != nil {
+		t.Fatal(err)
+	}
+	for range maxMatchRuns + 1 {
+		id, err := c.StartMatchRun(ctx, MatchRun{Mode: MatchModeMatch, Auto: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.FinishMatching(ctx, id, MatchReady, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := c.GetMatchRun(ctx, held); err != nil {
+		t.Fatalf("held review pruned: %v", err)
+	}
+	// Once its book is matched (by hand, say) the review has nothing left to
+	// offer, and the history drops it as any other.
+	if err := c.EditBook(ctx, lib.ID, "Held", BookEdit{Source: SourceCommunity, Match: &MatchAnchor{WorkID: "w", How: MatchHowAccepted}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.StartMatchRun(ctx, MatchRun{Mode: MatchModeMatch, Auto: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.GetMatchRun(ctx, held); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("matched book's review kept: %v", err)
+	}
 	// A restart settles an automatic run as an admin's: matching with books
 	// left is interrupted, applying is ready.
 	for _, applying := range []bool{false, true} {
