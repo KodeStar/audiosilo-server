@@ -126,16 +126,16 @@ func (c *Catalog) IdentifiedArrivals(ctx context.Context, ids []int64) ([]Book, 
 // FailedArrivals rechecks books whose automatic lookup failed. A book removed,
 // ignored or matched since drops out.
 func (c *Catalog) FailedArrivals(ctx context.Context, ids []int64) ([]Book, error) {
-	return c.newBooksIn(ctx, ids, ` ORDER BY b.id`)
+	return c.newBooksIn(ctx, ids, "")
 }
 
-func (c *Catalog) newBooksIn(ctx context.Context, ids []int64, tail string) ([]Book, error) {
+func (c *Catalog) newBooksIn(ctx context.Context, ids []int64, filter string) ([]Book, error) {
 	raw, err := json.Marshal(ids)
 	if err != nil {
 		return nil, err
 	}
 	return queryRows(ctx, c.db, scanMatchSubject, `SELECT `+matchSubjectCols+` FROM books b`+matchSubjectJoin+newBookMatchWhere+`
-		AND b.id IN (SELECT value FROM json_each(?))`+tail, IssueUnmatched, string(raw))
+		AND b.id IN (SELECT value FROM json_each(?))`+filter+` ORDER BY b.id`, IssueUnmatched, string(raw))
 }
 
 // MatchRunFailedBooks lists the books whose lookup failed in run runID.

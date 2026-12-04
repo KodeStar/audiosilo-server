@@ -575,7 +575,7 @@ func TestSwitchOffDropsPendingIdentifierRefresh(t *testing.T) {
 	}
 }
 
-func failedIDs(s catalog.AutoMatchState) map[int64]int {
+func failedTries(s catalog.AutoMatchState) map[int64]int {
 	out := map[int64]int{}
 	for _, f := range s.Failed {
 		out[f.ID] = f.Tries
@@ -610,7 +610,7 @@ func TestFailedLookupRetried(t *testing.T) {
 	if wait := batch(); wait != 0 || f.cursor(t) != last {
 		t.Fatalf("first batch: wait %v, cursor %d", wait, f.cursor(t))
 	}
-	if got := failedIDs(f.state(t)); len(got) != 2 || got[bad] != 1 || got[flaky] != 1 {
+	if got := failedTries(f.state(t)); len(got) != 2 || got[bad] != 1 || got[flaky] != 1 {
 		t.Fatalf("failed after first batch %+v", got)
 	}
 	if s, err := f.runner().Status(ctx); err != nil || s.State != "idle" || s.Pending != 0 {
@@ -618,7 +618,7 @@ func TestFailedLookupRetried(t *testing.T) {
 	}
 	// Flaky answers this time and leaves the list; Bad fails again.
 	batch()
-	if got := failedIDs(f.state(t)); len(got) != 1 || got[bad] != 2 || f.m.askedFor("Flaky") != 2 {
+	if got := failedTries(f.state(t)); len(got) != 1 || got[bad] != 2 || f.m.askedFor("Flaky") != 2 {
 		t.Fatalf("second batch %+v, Flaky asked %d", got, f.m.askedFor("Flaky"))
 	}
 	// Bad alone reads as an outage: a backoff, still one try used.
@@ -629,7 +629,7 @@ func TestFailedLookupRetried(t *testing.T) {
 		if err := f.cat.UpdateAutoMatch(ctx, func(s *catalog.AutoMatchState) { s.RetryAfter = time.Time{} }); err != nil {
 			t.Fatal(err)
 		}
-		if got := failedIDs(f.state(t)); tries <= retryLimit && got[bad] != tries || tries > retryLimit && len(got) != 0 {
+		if got := failedTries(f.state(t)); tries <= retryLimit && got[bad] != tries || tries > retryLimit && len(got) != 0 {
 			t.Fatalf("try %d: %+v", tries, got)
 		}
 	}

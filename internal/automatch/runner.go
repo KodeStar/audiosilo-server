@@ -219,7 +219,7 @@ func (r *Runner) Run(ctx context.Context) {
 		}
 		// A short settle can consume ordinary kicks. New books still get their
 		// own full quiet interval after the recording refresh.
-		if short && r.opt.On() && retry == 0 && !r.stopped.Load() {
+		if short && r.opt.On() && retry == 0 {
 			signal(r.kick)
 		}
 	}
@@ -298,6 +298,7 @@ func (r *Runner) batch(ctx context.Context, refreshOnly bool) (time.Duration, er
 	var books []catalog.Book
 	var last int64
 	var identified, gone []int64
+	var retried bool
 	fold := len(s.Refresh) > 0
 	switch {
 	case fold:
@@ -316,6 +317,7 @@ func (r *Runner) batch(ctx context.Context, refreshOnly bool) (time.Duration, er
 		if err != nil {
 			break
 		}
+		retried = len(books) > 0
 		var added []catalog.Book
 		added, last, err = r.cat.NewBooksAfter(ctx, *s.AfterID)
 		books = append(books, added...)
@@ -344,10 +346,15 @@ func (r *Runner) batch(ctx context.Context, refreshOnly bool) (time.Duration, er
 	sameWindow := func(state *catalog.AutoMatchState) bool {
 		return !fold && generation == r.generation.Load() && state.AfterID != nil && *state.AfterID == *s.AfterID
 	}
-	// checkpoint passes the books the run took (done), keeps those whose lookup
-	// failed for a later run and, unless an admin stopped it, wakes what follows.
-	checkpoint := func(done, failed []int64) error {
+	// checkpoint passes the books the run took, keeps those whose lookup failed
+	// for a later run and wakes what follows (dropped while an admin's Stop holds).
+	checkpoint := func(failed []int64) error {
 		now := time.Now()
+		done := make([]int64, 0, len(books)+len(gone))
+		done = append(done, gone...)
+		for i := range books {
+			done = append(done, books[i].ID)
+		}
 		var later []catalog.AutoMatchFailed
 		err := r.cat.UpdateAutoMatch(ctx, func(state *catalog.AutoMatchState) {
 			state.RetryAfter = time.Time{}
@@ -356,7 +363,7 @@ func (r *Runner) batch(ctx context.Context, refreshOnly bool) (time.Duration, er
 			} else if sameWindow(state) {
 				state.AfterID = &last
 				state.Identified = identified
-				state.Failed = r.retryFailed(state.Failed, append(done, gone...), failed, now)
+				state.Failed = r.retryFailed(state.Failed, done, failed, now)
 			}
 			later = state.Failed
 		})
@@ -365,7 +372,6 @@ func (r *Runner) batch(ctx context.Context, refreshOnly bool) (time.Duration, er
 		}
 		r.wakeFor(later)
 		switch {
-		case r.stopped.Load():
 		case len(identified) > 0:
 			signal(r.refresh)
 		case fold || len(s.Identified) > 0:
@@ -378,15 +384,9 @@ func (r *Runner) batch(ctx context.Context, refreshOnly bool) (time.Duration, er
 	}
 	if len(books) == 0 {
 		if fold || len(s.Identified) > 0 || last > *s.AfterID || len(gone) > 0 {
-			return 0, checkpoint(nil, nil)
+			return 0, checkpoint(nil)
 		}
 		return 0, nil
-	}
-	var took []int64
-	if !fold {
-		for i := range books {
-			took = append(took, books[i].ID)
-		}
 	}
 	done := make(chan matchrun.AutoResult, 1)
 	run, err := r.runs.StartAuto(ctx, matchrun.AutoOptions{Mode: mode, Region: r.opt.Region(), Books: books, Scope: matchrun.ScopeOverwrite, Enabled: enabled,
@@ -401,18 +401,23 @@ func (r *Runner) batch(ctx context.Context, refreshOnly bool) (time.Duration, er
 	if ctx.Err() != nil || result.Disabled {
 		return 0, nil
 	}
-	if result.Error == matchrun.ErrCodeUnavailable || result.Status == catalog.MatchFailed || result.Status == catalog.MatchInterrupted {
-		// The cursor stays, but a retried book failing again uses a try: a lone
-		// book that always fails reads as an outage and would come back for good.
-		var again []int64
-		if !fold && len(s.Failed) > 0 {
-			if again, err = r.cat.MatchRunFailedBooks(ctx, run.ID); err != nil {
-				return 0, err
-			}
-			again = slices.DeleteFunc(again, func(id int64) bool {
-				return !slices.ContainsFunc(s.Failed, func(f catalog.AutoMatchFailed) bool { return f.ID == id })
-			})
+	outage := result.Error == matchrun.ErrCodeUnavailable || result.Status == catalog.MatchFailed || result.Status == catalog.MatchInterrupted
+	complete := result.Done == result.Total && (result.Status == catalog.MatchApplied || result.Status == catalog.MatchReady)
+	// The books whose lookup failed are kept for a later run. After an outage
+	// the cursor stays, but a retried book failing again uses a try: a lone
+	// book that always fails reads as an outage and would come back for good.
+	var failed []int64
+	if !fold && !result.Stopped && (outage && retried || !outage && complete) {
+		if failed, err = r.cat.MatchRunFailedBooks(ctx, run.ID); err != nil {
+			return 0, err
 		}
+	}
+	if outage {
+		known := make(map[int64]bool, len(s.Failed))
+		for _, f := range s.Failed {
+			known[f.ID] = true
+		}
+		again := slices.DeleteFunc(failed, func(id int64) bool { return !known[id] })
 		const delay = time.Hour
 		return delay, r.cat.UpdateAutoMatch(ctx, func(state *catalog.AutoMatchState) {
 			state.RetryAfter = time.Now().Add(delay).UTC()
@@ -425,16 +430,10 @@ func (r *Runner) batch(ctx context.Context, refreshOnly bool) (time.Duration, er
 		// The books are left for the admin, and nothing starts until the
 		// next book change: no refresh of the identified half either.
 		r.stopped.Store(true)
-		return 0, checkpoint(took, nil)
+		return 0, checkpoint(nil)
 	}
-	if result.Done == result.Total && (result.Status == catalog.MatchApplied || result.Status == catalog.MatchReady) {
-		var failed []int64
-		if !fold {
-			if failed, err = r.cat.MatchRunFailedBooks(ctx, run.ID); err != nil {
-				return 0, err
-			}
-		}
-		return 0, checkpoint(took, failed)
+	if complete {
+		return 0, checkpoint(failed)
 	}
 	return 0, nil
 }
@@ -471,7 +470,11 @@ func (r *Runner) retryFailed(list []catalog.AutoMatchFailed, done, failed []int6
 	for _, f := range list {
 		tries[f.ID] = f.Tries
 	}
-	list = slices.DeleteFunc(list, func(f catalog.AutoMatchFailed) bool { return slices.Contains(done, f.ID) })
+	taken := make(map[int64]bool, len(done))
+	for _, id := range done {
+		taken[id] = true
+	}
+	list = slices.DeleteFunc(list, func(f catalog.AutoMatchFailed) bool { return taken[f.ID] })
 	for _, id := range failed {
 		n := tries[id] + 1
 		if n > retryLimit {
