@@ -541,3 +541,42 @@ func TestSwitchOffDropsPendingIdentifierRefresh(t *testing.T) {
 		t.Fatalf("old refresh after re-enabling: %v, lookups %d", err, f.m.asked.Load())
 	}
 }
+
+// After an admin's Stop nothing starts, the identified half's refresh neither,
+// until the next book change.
+func TestStopHoldsUntilBookChange(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	ctx := t.Context()
+	prime(t, f, true)
+	f.add(t, "Unidentified")
+	if _, err := f.cat.UpsertBook(ctx, &catalog.Book{LibraryID: f.lib, RelPath: "Identified", Title: "Identified", ASIN: "B0KNOWN001"}); err != nil {
+		t.Fatal(err)
+	}
+	f.m.block = make(chan struct{})
+	r := f.runner()
+	runLoop(t, r)
+	testwait.Eventually(t, "lookup", 5*time.Second, func() bool { return f.m.asked.Load() > 0 })
+	runs, err := f.cat.ListMatchRuns(ctx)
+	if err != nil || len(runs) != 1 {
+		t.Fatalf("runs %+v %v", runs, err)
+	}
+	if _, err := f.runs.Cancel(ctx, runs[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	close(f.m.block)
+	testwait.Eventually(t, "stop checkpoint", 5*time.Second, func() bool { return len(f.state(t).Identified) == 1 })
+	// Many short and quiet settles long: nothing started.
+	time.Sleep(20 * r.quiet)
+	if runs, err := f.cat.ListMatchRuns(ctx); err != nil || len(runs) != 1 {
+		t.Fatalf("a run started after Stop: %+v %v", runs, err)
+	}
+	if s, err := r.Status(ctx); err != nil || s.State != "idle" {
+		t.Fatalf("status after Stop %+v %v", s, err)
+	}
+	r.Kick()
+	testwait.Eventually(t, "refresh after a book change", 5*time.Second, func() bool {
+		runs, err := f.cat.ListMatchRuns(ctx)
+		return err == nil && len(runs) == 2 && runs[0].Mode == catalog.MatchModeRefresh
+	})
+}

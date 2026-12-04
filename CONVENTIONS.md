@@ -5901,12 +5901,14 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   run ready for review. Unlink, field Revert and Clear remain the undo actions.
   A finished batch or an admin stop advances the watermark. A mixed batch checkpoints the
   identified book ids with it for a separate refresh run. Switching off drops those pending ids.
-  After shutdown, startup settles automatic runs as admin ones (matching with books left:
+  After an admin's Stop no automatic run starts (the identified half's refresh neither) until
+  the next book change or a restart. After shutdown, startup settles automatic runs as admin ones (matching with books left:
   interrupted; applying, or every book recorded: ready) and the next batch takes again the
   books the cursor has not passed. A metadata outage or failed
   run backs off for one hour. Moving or rejoining an unmatched book can give it a new id.
   The admin list adds `auto_match {on, state, pending}` and automatic runs carry `auto: true`;
-  `state` is `waiting` while books wait for a batch, `idle` while it backs off after an outage.
+  `state` is `waiting` while books wait for a batch, `idle` while it backs off after an
+  outage or holds after a Stop.
   The system audit action is `book.match_auto`, with `run`, `mode`, `books`, `applied` and `held`.
 - **Add from LibriVox (LibriVox L6, `librivox.fetch`, `api/handlers_librivox.go`, `bridge/librivox.go`,
   `catalog/librivox.go`, `meta/librivox.go`)**: an admin adds a LibriVox recording to a books library

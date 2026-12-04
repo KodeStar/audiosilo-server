@@ -33,8 +33,11 @@ type Runner struct {
 	kick, refresh                  chan struct{}
 	generation, metadataGeneration atomic.Uint64
 	working                        atomic.Int64
-	quiet, short, poll, busyRetry  time.Duration
-	readyWait                      time.Duration
+	// stopped holds automatic runs back after an admin's Stop, until the next
+	// book change (Kick, QueueRefresh) or a restart.
+	stopped                       atomic.Bool
+	quiet, short, poll, busyRetry time.Duration
+	readyWait                     time.Duration
 }
 
 func New(cat *catalog.Catalog, runs *matchrun.Runner, opt Options) *Runner {
@@ -84,10 +87,19 @@ func signal(ch chan struct{}) {
 	default:
 	}
 }
-func (r *Runner) Kick() { signal(r.kick) }
+
+// Kick reports a book change. It ends the hold an admin's Stop put on
+// automatic runs, as QueueRefresh does.
+func (r *Runner) Kick() {
+	r.stopped.Store(false)
+	signal(r.kick)
+}
 
 // QueueRefresh wakes the short settle for a pending refresh.
-func (r *Runner) QueueRefresh() { signal(r.refresh) }
+func (r *Runner) QueueRefresh() {
+	r.stopped.Store(false)
+	signal(r.refresh)
+}
 
 type Status struct {
 	On      bool   `json:"on"`
@@ -110,9 +122,10 @@ func (r *Runner) Status(ctx context.Context) (Status, error) {
 		st.Pending += len(s.Identified)
 	}
 	st.Pending += len(s.Refresh)
-	// Books backing off after an outage wait up to an hour: idle, so the
-	// console keeps offering a manual run rather than "matching" them.
-	if st.Pending > 0 && time.Until(s.RetryAfter) <= 0 {
+	// Books backing off after an outage wait up to an hour, and those an
+	// admin's Stop left wait for the next book change: idle, so the console
+	// keeps offering a manual run rather than "matching" them.
+	if st.Pending > 0 && time.Until(s.RetryAfter) <= 0 && !r.stopped.Load() {
 		st.State = "waiting"
 	}
 	return st, err
@@ -164,11 +177,15 @@ func (r *Runner) Run(ctx context.Context) {
 			case <-r.kick:
 				// A book change only matters while on-add matching is on. Switching
 				// on primes the cursor at the last book, so a dropped kick loses none.
-				if !r.opt.On() {
+				// One from before an admin's Stop starts nothing.
+				if !r.opt.On() || r.stopped.Load() {
 					continue
 				}
 				short = false
 			case <-r.refresh:
+				if r.stopped.Load() {
+					continue
+				}
 				short = true
 				delay = r.short
 			}
@@ -190,8 +207,8 @@ func (r *Runner) Run(ctx context.Context) {
 		}
 		// A short settle can consume ordinary kicks. New books still get their
 		// own full quiet interval after the recording refresh.
-		if short && r.opt.On() && retry == 0 {
-			r.Kick()
+		if short && r.opt.On() && retry == 0 && !r.stopped.Load() {
+			signal(r.kick)
 		}
 	}
 }
@@ -305,6 +322,8 @@ func (r *Runner) batch(ctx context.Context, refreshOnly bool) (time.Duration, er
 	enabled := func() bool {
 		return r.opt.Metadata() && r.metadataGeneration.Load() == metadataGeneration && (fold || (r.opt.On() && r.generation.Load() == generation))
 	}
+	// checkpoint passes the books the run took and, unless an admin stopped
+	// it, wakes what follows.
 	checkpoint := func() error {
 		err := r.cat.UpdateAutoMatch(ctx, func(state *catalog.AutoMatchState) {
 			state.RetryAfter = time.Time{}
@@ -315,12 +334,17 @@ func (r *Runner) batch(ctx context.Context, refreshOnly bool) (time.Duration, er
 				state.Identified = identified
 			}
 		})
-		if len(identified) > 0 {
-			r.QueueRefresh()
-		} else if fold || len(s.Identified) > 0 {
-			r.Kick()
+		if err != nil {
+			return err
 		}
-		return err
+		switch {
+		case r.stopped.Load():
+		case len(identified) > 0:
+			signal(r.refresh)
+		case fold || len(s.Identified) > 0:
+			signal(r.kick)
+		}
+		return nil
 	}
 	if !enabled() {
 		return 0, nil
@@ -348,7 +372,13 @@ func (r *Runner) batch(ctx context.Context, refreshOnly bool) (time.Duration, er
 		const delay = time.Hour
 		return delay, r.cat.UpdateAutoMatch(ctx, func(state *catalog.AutoMatchState) { state.RetryAfter = time.Now().Add(delay).UTC() })
 	}
-	if result.Stopped || (result.Done == result.Total && (result.Status == catalog.MatchApplied || result.Status == catalog.MatchReady)) {
+	if result.Stopped {
+		// The books are left for the admin, and nothing starts until the
+		// next book change: no refresh of the identified half either.
+		r.stopped.Store(true)
+		return 0, checkpoint()
+	}
+	if result.Done == result.Total && (result.Status == catalog.MatchApplied || result.Status == catalog.MatchReady) {
 		return 0, checkpoint()
 	}
 	return 0, nil
