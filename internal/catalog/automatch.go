@@ -21,8 +21,8 @@ type AutoMatchState struct {
 	RetryAfter time.Time          `json:"retry_after,omitzero"`
 }
 
-// AutoMatchFailed is a new book the cursor passed whose lookup failed without
-// an outage: a later automatic run asks for it again, from At, until it has
+// AutoMatchFailed is a new book the cursor passed whose lookup (or apply)
+// failed without an outage: a later automatic run asks for it again, from At, until it has
 // failed too often (automatch's retry limit).
 type AutoMatchFailed struct {
 	ID    int64     `json:"id"`
@@ -138,11 +138,13 @@ func (c *Catalog) newBooksIn(ctx context.Context, ids []int64, filter string) ([
 		AND b.id IN (SELECT value FROM json_each(?))`+filter+` ORDER BY b.id`, IssueUnmatched, string(raw))
 }
 
-// MatchRunFailedBooks lists the books whose lookup failed in run runID.
+// MatchRunFailedBooks lists the books whose lookup failed in run runID, and
+// those whose apply failed (an edit refused or cut short by the database): the
+// on-add cursor passes both, so a later automatic run asks for them again.
 func (c *Catalog) MatchRunFailedBooks(ctx context.Context, runID int64) ([]int64, error) {
 	return queryRows(ctx, c.db, func(rows *sql.Rows, id *int64) error { return rows.Scan(id) },
 		`SELECT b.id FROM match_run_items i JOIN books b ON b.library_id = i.library_id AND b.rel_path = i.path
-		  WHERE i.run_id = ? AND i.outcome = ? ORDER BY b.id`, runID, OutcomeError)
+		  WHERE i.run_id = ? AND (i.outcome = ? OR i.applied = ?) ORDER BY b.id`, runID, OutcomeError, ItemFailed)
 }
 
 // MatchedBooksAt reads the recorded identities at queued LibriVox paths.

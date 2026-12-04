@@ -752,3 +752,47 @@ func TestFinishAutoApply(t *testing.T) {
 		}
 	}
 }
+
+// A run's failed books are those whose lookup failed and those whose apply
+// failed: the on-add cursor passed both, so automatic matching asks again.
+func TestMatchRunFailedBooks(t *testing.T) {
+	t.Parallel()
+	c, ctx := newTestCatalog(t)
+	lib, err := c.CreateLibrary(ctx, Library{Name: "Books", Root: "/books"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := map[string]int64{}
+	for _, path := range []string{"Lookup", "Apply", "Applied", "Held"} {
+		if ids[path], err = c.UpsertBook(ctx, &Book{LibraryID: lib.ID, RelPath: path, Title: path, IsFolder: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run, err := c.StartMatchRun(ctx, MatchRun{Mode: MatchModeMatch, Auto: true, Total: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	outcomes := map[string]string{"Lookup": OutcomeError, "Apply": OutcomeAuto, "Applied": OutcomeAuto, "Held": OutcomeReview}
+	for _, path := range []string{"Lookup", "Apply", "Applied", "Held"} {
+		if err := c.RecordMatchItem(ctx, run, &MatchRunItem{LibraryID: lib.ID, Path: path, Outcome: outcomes[path]}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	items, err := c.MatchItemsToApply(ctx, run, "overwrite", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range items {
+		applied := ItemApplied
+		if it.Path == "Apply" {
+			applied = ItemFailed
+		}
+		if err := c.MarkMatchItem(ctx, run, it.ID, applied, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := c.MatchRunFailedBooks(ctx, run)
+	if err != nil || !slices.Equal(got, []int64{ids["Lookup"], ids["Apply"]}) {
+		t.Fatalf("failed books %v, want Lookup and Apply: %v", got, err)
+	}
+}

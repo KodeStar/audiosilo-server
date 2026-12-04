@@ -5901,7 +5901,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   run ready for review. Unlink, field Revert and Clear remain the undo actions.
   A finished batch or an admin stop advances the watermark. A mixed batch checkpoints the
   identified book ids with it for a separate refresh run. Switching off drops those pending ids.
-  A book whose lookup failed without an outage is kept in `auto_match.failed` and taken again
+  A book whose lookup failed without an outage (or whose apply failed) is kept in `auto_match.failed` and taken again
   by a later automatic run (due 10, 20, then 30 minutes after each failure, a timer kicks a
   full batch), three retries at most, then it is left to Health. A batch with no new book
   (retried books, or the identified half's refresh) uses a try of each book that failed, also
