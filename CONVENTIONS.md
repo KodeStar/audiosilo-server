@@ -2676,7 +2676,8 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   letters, with `other_books` = the books a merge rewrites) and
   `/admin/series` (`catalog.People`/`Series` with a nil scope; the player's
   `/libraries/{id}/authors|narrators|series` take the same aggregates within the
-  caller's scope, without `merge_suggestions`); `GET`/`PATCH /admin/libraries/{id}/book?path=` (book
+  caller's scope, without `merge_suggestions` and with `total_books`, the scoped book count
+  (`PeopleAggregate.Books`: a co-credit once, fe#614)); `GET`/`PATCH /admin/libraries/{id}/book?path=` (book
   page: per-field provenance, chapters, files, listeners, shares, folder override, and
   `match_query`, the match dialog's search box prefill set by the api: `meta.SearchPrefill`, the
   title + author, except that swapped tags (the title is the author folder, or the cleaned author

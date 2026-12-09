@@ -540,8 +540,9 @@ the other `?path=` content endpoints; 404 when metadata is disabled), plus
 404 when metadata is disabled or the work id is unknown). The player's community
 covers come through `GET /libraries/{id}/meta/cover?path=&url=&size=` (`meta_covers`;
 see Community covers).
-The player's browse lists are `GET /libraries/{id}/authors` (`{authors, unknown}`),
-`/narrators` (`{narrators, unknown}`) and `/series` (`{series}`) (authed,
+The player's browse lists are `GET /libraries/{id}/authors` (`{authors, unknown, total_books}`),
+`/narrators` (`{narrators, unknown, total_books}`; `total_books`, v2.7.0, is the scoped book count,
+a co-credit once, where the people's counts sum it per person) and `/series` (`{series}`) (authed,
 `libraryScope`: 403 no access, 404 unknown library; counts only the caller's
 granted books; `api/handlers_browse.go`), and `GET /libraries/{id}/books` filters
 by `series=` (any spelling, see Series spellings), and by `author=` / `narrator=` matching the whole credit or exactly

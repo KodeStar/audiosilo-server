@@ -381,6 +381,10 @@ func TestSplitCreditsEdges(t *testing.T) {
 	if !reflect.DeepEqual(authors.People, want) || authors.Unknown != 0 {
 		t.Errorf("authors = %+v unknown=%d", authors.People, authors.Unknown)
 	}
+	// "Joe Bloggs; ???" counts for both people but is one book (fe#614).
+	if authors.Books != 2 {
+		t.Errorf("authors' books = %d, want 2 (a co-credit counted once)", authors.Books)
+	}
 	narrators, err := c.People(ctx, PeopleNarrators, lib.ID, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -388,6 +392,9 @@ func TestSplitCreditsEdges(t *testing.T) {
 	wantNarrators := []PersonCount{{Name: "???", Books: 1, Duration: 7}, {Name: "Reader", Books: 1, Duration: 7}}
 	if !reflect.DeepEqual(narrators.People, wantNarrators) || narrators.Unknown != 1 {
 		t.Errorf("narrators = %+v unknown=%d, want %v and 1 unknown", narrators.People, narrators.Unknown, wantNarrators)
+	}
+	if narrators.Books != 2 {
+		t.Errorf("narrators' books = %d, want 2 (one credited, one unknown)", narrators.Books)
 	}
 	player, err := c.ListBooks(ctx, ListOptions{LibraryID: lib.ID, Narrator: "???"})
 	if err != nil || len(player.Books) != 1 || player.Books[0].RelPath != "punct" {

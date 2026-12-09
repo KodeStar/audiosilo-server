@@ -881,6 +881,10 @@ type PeopleAggregate struct {
 	People      []PersonCount
 	Suggestions []MergeSuggestion
 	Unknown     int // books whose field names nobody (blank, or only joiners)
+	// Books is the aggregate's book count: each book carries one credit, so
+	// the whole credits' counts plus Unknown. Summing People's counts is more
+	// for a co-credited book, which counts for each person it names (fe#614).
+	Books int
 }
 
 // The people fields an aggregate can be taken over; constant queries per field,
@@ -939,6 +943,7 @@ func (c *Catalog) People(ctx context.Context, field string, libraryID int64, sco
 		if err := rows.Scan(&p.Name, &p.Books, &p.Duration); err != nil {
 			return nil, err
 		}
+		out.Books += p.Books
 		// A credit naming nobody (blank, or only joiners such as ",") is unknown,
 		// so the people and the unknown still account for every book.
 		if len(creditNames(p.Name)) == 0 {
