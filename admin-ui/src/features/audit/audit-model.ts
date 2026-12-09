@@ -55,7 +55,12 @@ export interface Formatters {
   date: (iso: string) => string;
   /** Seconds as a length ("27h 18m"), "" for none. */
   duration: (seconds: number) => string;
+  /** A library's name by its id, undefined for one the console doesn't have (deleted since). */
+  library?: (id: number) => string | undefined;
 }
+
+/** Details whose numbers are ids: written as they are, never grouped ("Job: 5963"). */
+const isIdKey = (key: string) => key.endsWith('_id') || key === 'job' || key === 'run';
 
 /** One fact of an event as a label and a value, both already in words. */
 export interface DetailLine {
@@ -65,6 +70,9 @@ export interface DetailLine {
 
 /** The action in words: its own key, or a generic one naming the code (a newer server's action). */
 export function actionText(e: AuditEvent, t: Translate): string {
+  // A bulk edit of one book (a one-book merge, say) is no "several books".
+  if (e.action === 'book.bulk_edit' && e.details.books === 1)
+    return t('audit.action.book.bulk_editOne');
   return (
     t(`audit.action.${e.action}`, { defaultValue: '' }) ||
     t('audit.action.other', { action: e.action })
@@ -157,10 +165,21 @@ export function detailLines(e: AuditEvent, t: Translate, fmt: Formatters): Detai
         ? v.map((k) => t(`notify.event.${String(k)}`, { defaultValue: String(k) })).join(', ')
         : t('audit.value.none');
     else if (key.endsWith('_at') && typeof v === 'string') value = fmt.date(v) || v;
+    // A library by its name (a share's detail already is one), else its id.
+    else if ((key === 'library' || key === 'library_id') && typeof v === 'number')
+      value = fmt.library?.(v) ?? String(v);
+    else if (key === 'librivox_id' && typeof v === 'number')
+      value = t('audit.value.librivoxProject', { id: String(v) });
+    else if (isIdKey(key) && typeof v === 'number') value = String(v);
     else if (DURATIONS.has(key) && typeof v === 'number')
       value = fmt.duration(v) || t('audit.value.none');
     else value = valueText(v, t, fmt);
-    const detailKey = key === 'mode' && e.action === 'book.match_auto' ? 'matchMode' : key;
+    const detailKey =
+      key === 'mode' && e.action === 'book.match_auto'
+        ? 'matchMode'
+        : key === 'library_id'
+          ? 'library'
+          : key;
     out.push({ label: label(detailKey), value });
   }
   return out;

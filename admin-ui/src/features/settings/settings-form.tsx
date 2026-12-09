@@ -136,6 +136,7 @@ export function SettingsForm<S extends SettingsSection>({
   fields,
   visible,
   confirmRestart,
+  muted,
   children,
 }: {
   settings: AdminSettings;
@@ -148,6 +149,8 @@ export function SettingsForm<S extends SettingsSection>({
   /** Hides a field for the current draft (TLS hosts outside Let's Encrypt, home HTTP outside self-signed). */
   visible?: (name: string, draft: Record<string, DraftValue>) => boolean;
   confirmRestart?: boolean;
+  /** Shown but read-only, dimmed: the settings do nothing yet (Sign-in's while single sign-on is off). */
+  muted?: boolean;
   /** Read-only rows after the fields (a certificate's status). */
   children?: React.ReactNode;
 }) {
@@ -186,7 +189,8 @@ export function SettingsForm<S extends SettingsSection>({
 
   // Every shown field set by the environment: nothing to save here.
   const shown = fields.filter((f) => !visible || visible(f.name, draft));
-  const editable = shown.some((f) => !lockOf(settings, `${section}.${f.name}` as SettingId));
+  const editable =
+    !muted && shown.some((f) => !lockOf(settings, `${section}.${f.name}` as SettingId));
   // Only the shown fields: an edit to one hidden since (TLS hosts after leaving
   // Let's Encrypt) isn't saved behind the admin's back.
   const wire = Object.fromEntries(shown.map((f) => [f.name, toWire(f, draft[f.name])]));
@@ -249,7 +253,11 @@ export function SettingsForm<S extends SettingsSection>({
   };
 
   return (
-    <Card aria-labelledby={`${formId}-title`}>
+    <Card
+      aria-labelledby={`${formId}-title`}
+      aria-disabled={muted || undefined}
+      className={cn(muted && 'opacity-60')}
+    >
       <CardHeader titleId={`${formId}-title`} title={title} description={description} />
       <form onSubmit={submit} noValidate>
         <div className="divide-y px-5">
@@ -262,6 +270,7 @@ export function SettingsForm<S extends SettingsSection>({
               settings={settings}
               value={draft[f.name]}
               onChange={(v) => setDraft((d) => ({ ...d, [f.name]: v }))}
+              readOnly={muted}
               error={rangeError(f) ?? (errors.field === f.name ? errors.fieldText : undefined)}
             />
           ))}
@@ -320,6 +329,7 @@ function FieldRow({
   settings,
   value,
   onChange,
+  readOnly,
   error,
 }: {
   id: string;
@@ -328,6 +338,7 @@ function FieldRow({
   settings: AdminSettings;
   value: DraftValue;
   onChange: (v: DraftValue) => void;
+  readOnly?: boolean;
   error?: string;
 }) {
   const { t, i18n } = useTranslation();
@@ -339,7 +350,7 @@ function FieldRow({
       ? { min: formatNumber(spec.range.min, lang), max: formatNumber(spec.range.max, lang) }
       : {};
   const body = t(`settings.${settingId}Body`, { defaultValue: '', ...range });
-  const locked = Boolean(lockOf(settings, settingId));
+  const locked = readOnly || Boolean(lockOf(settings, settingId));
   const ariaDescribedBy = describedBy(id, Boolean(error), Boolean(body));
   const wide = spec.kind === 'list' || spec.kind === 'radio';
 
