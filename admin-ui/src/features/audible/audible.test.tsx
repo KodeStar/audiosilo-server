@@ -31,6 +31,7 @@ import {
   matchedParam,
   needsLook,
   onServer,
+  maybeHere,
   plannedLine,
   plannedPlaceholder,
   pollTarget,
@@ -1211,6 +1212,43 @@ describe('audible backups', () => {
     ).not.toBeInTheDocument();
   });
 
+  it('says a title whose planned place holds a book may be here, with a link to it (server#670)', async () => {
+    mockFetch(
+      routes(true, {
+        'GET /admin/audible/titles': {
+          body: {
+            titles: [
+              title({ match: null, planned: plan({ state: 'exists', conflict: 'file' }) }),
+              title({
+                asin: 'B000000002',
+                title: 'The Well of Ascension',
+                match: null,
+                planned: plan({ state: 'exists', conflict: 'audio' }),
+              }),
+            ],
+            next: '',
+          },
+        },
+      }),
+    );
+    renderApp('/server?topic=audible');
+    const list = await screen.findByRole('list', { name: 'Audible titles' });
+    const rows = within(list).getAllByRole('listitem');
+    expect(within(rows[0]).getByText('Maybe here')).toBeInTheDocument();
+    expect(
+      within(rows[0]).getByText(
+        /A book is already at Ben Aaronovitch\/Rivers of London\/2 - Moon over Soho: it may be this title/,
+      ),
+    ).toBeInTheDocument();
+    const open = within(rows[0]).getByRole('link', { name: 'Open the book' });
+    expect(open).toHaveAttribute('href', expect.stringContaining('/library/book'));
+    expect(open).toHaveAttribute('href', expect.stringContaining('2+-+Moon+over+Soho'));
+    // Audio in the way keeps today's words.
+    expect(within(rows[1]).getByText('Not here')).toBeInTheDocument();
+    expect(within(rows[1]).getByText(/that folder already holds audio/)).toBeInTheDocument();
+    expect(within(rows[1]).queryByRole('link', { name: 'Open the book' })).not.toBeInTheDocument();
+  });
+
   it('says what was in the way of a backup that failed exists', () => {
     const strings = en as Record<string, string>;
     const failed = (conflict?: string) =>
@@ -1359,11 +1397,55 @@ describe('unmatched titles, explained', () => {
     expect(
       plannedLine({ planned: plan({ kind: 'standalone', siblings: 0 }), dest_path: '' }, ''),
     ).toMatchObject({ key: 'audible.planned.joinsAuthor', warn: false });
-    const exists = plannedLine(
-      { planned: plan({ state: 'exists', conflict: 'book' }), dest_path: '' },
-      '',
-    );
-    expect(exists).toMatchObject({ key: 'audible.planned.exists.book', warn: true });
+    // A file or book already at the destination may be this title (server#670).
+    const book = { library_id: 1, path: 'Ben Aaronovitch/Rivers of London/2 - Moon over Soho' };
+    for (const conflict of ['file', 'book']) {
+      expect(
+        plannedLine({ planned: plan({ state: 'exists', conflict }), dest_path: '' }, ''),
+      ).toMatchObject({ key: 'audible.planned.maybeHere', values: { path: book.path }, book });
+    }
+    expect(
+      plannedLine({ planned: plan({ state: 'exists', conflict: 'audio' }), dest_path: '' }, ''),
+    ).toEqual(expect.not.objectContaining({ book: expect.anything() }));
+    expect(
+      plannedLine({ planned: plan({ state: 'exists', conflict: 'audio' }), dest_path: '' }, '')
+        ?.key,
+    ).toBe('audible.planned.exists.audio');
+    // Not the book the admin marked Not this book, nor a file at the library's root.
+    expect(
+      plannedLine(
+        {
+          planned: plan({ state: 'exists', conflict: 'book' }),
+          dest_path: '',
+          match: { ...book, how: 'fuzzy' },
+          rejected: true,
+        },
+        '',
+      ),
+    ).toEqual({
+      key: 'audible.planned.exists.file',
+      values: { path: plan().path },
+      warn: true,
+      stale: false,
+    });
+    expect(
+      maybeHere({
+        planned: plan({ state: 'exists', conflict: 'file', path: 'x.m4b' }),
+        dest_path: '',
+      }),
+    ).toBeUndefined();
+    // A template that names the file: the book is the file.
+    expect(
+      maybeHere({
+        planned: plan({
+          state: 'exists',
+          conflict: 'file',
+          path: 'Ben Aaronovitch/Lies Sleeping.m4b',
+          template: '{Author}/{Title}.m4b',
+        }),
+        dest_path: '',
+      }),
+    ).toEqual({ library_id: 1, path: 'Ben Aaronovitch/Lies Sleeping.m4b' });
     const failed = plannedLine(
       {
         planned: plan({ state: 'error', path: '', kind: '', conflict: 'unknown variable {Nope}' }),
@@ -1393,7 +1475,7 @@ describe('unmatched titles, explained', () => {
     mockFetch(
       routes(true, {
         'GET /admin/audible/accounts': {
-          body: { accounts: [account({ template: '{Author}/{Title}' })] },
+          body: { accounts: [account({ template: '{Author}/{Title}.m4b' })] },
         },
         'GET /admin/audible/titles': {
           body: {
@@ -1407,7 +1489,7 @@ describe('unmatched titles, explained', () => {
                   path: 'Ben Aaronovitch/Whispers Under Ground.m4b',
                   state: 'exists',
                   conflict: 'file',
-                  template: '{Author}/{Title}',
+                  template: '{Author}/{Title}.m4b',
                 }),
               }),
               title({
@@ -1442,8 +1524,11 @@ describe('unmatched titles, explained', () => {
     expect(within(rows[0]).getAllByText(/planned at the last check/).length).toBeGreaterThan(0);
     // The plan used the automatic placement; the account has a template now.
     expect(within(rows[0]).getByText(/changes at the next check/)).toBeInTheDocument();
+    // A file already there may be this title: the template names the file, so it is the book.
     expect(
-      within(rows[1]).getByText(/a file is already there, so the backup would stop/),
+      within(rows[1]).getByText(
+        /A book is already at Ben Aaronovitch\/Whispers Under Ground.m4b: it may be this title/,
+      ),
     ).toBeInTheDocument();
     expect(within(rows[1]).queryByText(/changes at the next check/)).not.toBeInTheDocument();
     // An override: checked when the backup starts, no plan shown.
@@ -1539,13 +1624,23 @@ describe('audible sync', () => {
       kind: 'waiting',
     });
     expect(sync('done', { titles: 4, sync_off: true })).toEqual({ kind: 'off' });
+    // An older Bridge sends no refusals.
     expect(sync('done', { titles: 4, heard: 3, applied: 1 })).toEqual({
       kind: 'counts',
       titles: 4,
       heard: 3,
       applied: 1,
       partial: false,
+      mismatched: 0,
+      refused: 0,
     });
+    // Refused: those with another edition's length, then the rest.
+    expect(
+      sync('done', { titles: 9, heard: 8, applied: 1, rejected: 6, mismatched: 4 }),
+    ).toMatchObject({ mismatched: 4, refused: 2 });
+    expect(
+      sync('done', { titles: 9, heard: 8, applied: 1, rejected: 4, mismatched: 4 }),
+    ).toMatchObject({ mismatched: 4, refused: 0 });
     // A failed sync's counts are what it did before it stopped.
     expect(sync('failed', { code: 'audible', titles: 4, heard: 2, applied: 2 })).toMatchObject({
       kind: 'counts',
@@ -1588,6 +1683,8 @@ describe('audible sync', () => {
               ended(1, 'done', { titles: 4, waiting: true }),
               ended(2, 'done', { titles: 4, heard: 3, applied: 1 }),
               ended(3, 'failed', { code: 'audible', titles: 4, heard: 2, applied: 2 }),
+              ended(4, 'done', { titles: 40, heard: 38, applied: 30, rejected: 5, mismatched: 4 }),
+              ended(5, 'done', { titles: 40, heard: 38, applied: 30, rejected: 4, mismatched: 4 }),
             ],
             next_before: 0,
           },
@@ -1605,6 +1702,17 @@ describe('audible sync', () => {
     expect(
       within(jobs).getByText(
         'Before it stopped: 4 titles checked · 2 with a place on Audible · 2 moved here.',
+      ),
+    ).toBeInTheDocument();
+    // The places the server refused, by why (server#670).
+    expect(
+      within(jobs).getByText(
+        "40 titles checked · 38 with a place on Audible · 30 moved here. 4 not synced: their length differs from Audible's (another edition is matched). 1 refused by the server.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(jobs).getByText(
+        "40 titles checked · 38 with a place on Audible · 30 moved here. 4 not synced: their length differs from Audible's (another edition is matched).",
       ),
     ).toBeInTheDocument();
   });

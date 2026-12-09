@@ -2,6 +2,7 @@ import type { TFunction } from 'i18next';
 import type { AudibleAccount, AudibleTitle, AudibleTitleState, BridgeJob } from '@/api/types';
 import type { StatusTone } from '@/components/status-text';
 import { failureCode, num, text } from '@/features/bridge/bridge-model';
+import { relParent } from '@/lib/paths';
 
 // Audible (Bridge Phase 4a): the accounts the Bridge signed in to and the titles
 // each owns, read-only in the console (accounts are signed in and mapped on the
@@ -122,16 +123,28 @@ export function audibleJobReason(job: {
 export type SyncSummary =
   | { kind: 'waiting'; until?: string }
   | { kind: 'off' }
-  | { kind: 'counts'; titles: number; heard: number; applied: number; partial: boolean };
+  | {
+      kind: 'counts';
+      titles: number;
+      heard: number;
+      applied: number;
+      partial: boolean;
+      /** Places the server refused because the book's length differs (another edition matched). */
+      mismatched: number;
+      /** Places the server refused for another reason. */
+      refused: number;
+    };
 
 /**
  * What an ended place sync (audible.sync) did, from its result (the Bridge's
  * audiblesync.Result): nothing because Audible asked the Bridge to wait (until
  * `until`, when it said) or the account's sync was off by then, else how many
  * of the titles had a place on Audible and how many of those moved the place
- * here. A failed sync's counts are what it did before it stopped (`partial`;
- * a Bridge that sends them, bridge#80); undefined for another kind, a job
- * still open, or a result without them.
+ * here, and the places the server refused (server#670): those on a book whose
+ * length differs from the title's, and the rest (0 from a Bridge that sends
+ * neither). A failed sync's counts are what it did before it stopped
+ * (`partial`; a Bridge that sends them, bridge#80); undefined for another
+ * kind, a job still open, or a result without them.
  */
 export function syncSummary(
   job: Pick<BridgeJob, 'kind' | 'state'> & { result?: Record<string, unknown> | null },
@@ -151,12 +164,15 @@ export function syncSummary(
   const titles = num(r.titles);
   const heard = num(r.heard);
   if (titles === undefined || heard === undefined) return undefined;
+  const mismatched = num(r.mismatched) ?? 0;
   return {
     kind: 'counts',
     titles,
     heard,
     applied: num(r.applied) ?? 0,
     partial: job.state === 'failed',
+    mismatched,
+    refused: Math.max(0, (num(r.rejected) ?? 0) - mismatched),
   };
 }
 
@@ -252,9 +268,30 @@ export interface PlannedLine {
   warn: boolean;
   /** The plan used another template than the account has now: it changes at the next check. */
   stale: boolean;
+  /** The book already at the destination, which may be this title (maybeHere). */
+  book?: { library_id: number; path: string };
 }
 
-const PLAN_CONFLICTS = ['file', 'book', 'audio'];
+/**
+ * The book a title's planned backup runs into (server#670): the plan found a
+ * file or a book already at its destination, which may well be this title,
+ * not matched yet (a book page at a path that is no book says so). Undefined otherwise, once the admin set a destination of
+ * their own, or when that book is the match they marked Not this book.
+ */
+export function maybeHere(
+  x: Pick<AudibleTitle, 'planned' | 'dest_path'> &
+    Partial<Pick<AudibleTitle, 'match' | 'rejected'>>,
+): { library_id: number; path: string } | undefined {
+  const p = x.planned;
+  if (!p || x.dest_path || p.state !== 'exists') return undefined;
+  if (p.conflict !== 'file' && p.conflict !== 'book') return undefined;
+  // The book is the file's folder (the automatic placement, a template naming
+  // a folder), else the file itself (a template naming the file).
+  const path = /\.(m4b|m4a|mp4)$/i.test(p.template.trim()) ? p.path : relParent(p.path);
+  if (!path) return undefined;
+  if (x.rejected && x.match?.library_id === p.library_id && x.match.path === path) return undefined;
+  return { library_id: p.library_id, path };
+}
 
 /**
  * A title's planned destination as one line, null when there is none or the
@@ -262,7 +299,8 @@ const PLAN_CONFLICTS = ['file', 'book', 'audio'];
  * template is the account's current one (undefined when unknown).
  */
 export function plannedLine(
-  x: Pick<AudibleTitle, 'planned' | 'dest_path'>,
+  x: Pick<AudibleTitle, 'planned' | 'dest_path'> &
+    Partial<Pick<AudibleTitle, 'match' | 'rejected'>>,
   template: string | undefined,
 ): PlannedLine | null {
   const p = x.planned;
@@ -278,12 +316,12 @@ export function plannedLine(
     return p.conflict
       ? line('audible.planned.error', { message: p.conflict }, true)
       : line('audible.planned.errorBare', {}, true);
-  if (p.state === 'exists')
-    return line(
-      `audible.planned.exists.${PLAN_CONFLICTS.includes(p.conflict) ? p.conflict : 'file'}`,
-      {},
-      true,
-    );
+  if (p.state === 'exists') {
+    const book = maybeHere(x);
+    if (book) return { ...line('audible.planned.maybeHere', { path: book.path }, true), book };
+    // Audio in the way, else a file (a conflict this console doesn't know reads as one).
+    return line(`audible.planned.exists.${p.conflict === 'audio' ? 'audio' : 'file'}`, {}, true);
+  }
   if (p.kind === 'series_existing' && p.siblings > 0)
     return line('audible.planned.seriesExisting', { count: p.siblings });
   // A new top folder (with the automatic placement, the author's) or a new

@@ -334,7 +334,8 @@ function JobRow({
 /**
  * What a place sync did (syncSummary): a sync that only waited on Audible, or
  * found the sync off, did nothing though it reads Done; otherwise the places
- * Audible had and the ones that moved here, before it stopped when it failed.
+ * Audible had, the ones that moved here and the ones the server refused,
+ * before it stopped when it failed.
  */
 function SyncLine({ sync, lang }: { sync: SyncSummary; lang: string }) {
   const { t } = useTranslation();
@@ -355,6 +356,11 @@ function SyncLine({ sync, lang }: { sync: SyncSummary; lang: string }) {
         heard: formatNumber(sync.heard, lang),
         applied: formatNumber(sync.applied, lang),
       });
+      // The places the server refused, by why (server#670).
+      if (sync.mismatched > 0)
+        line += ` ${t('audible.syncResult.mismatched', { count: sync.mismatched, n: formatNumber(sync.mismatched, lang) })}`;
+      if (sync.refused > 0)
+        line += ` ${t('audible.syncResult.refused', { count: sync.refused, n: formatNumber(sync.refused, lang) })}`;
   }
   return <p className="text-[12.5px] text-muted-foreground [overflow-wrap:anywhere]">{line}</p>;
 }

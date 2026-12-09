@@ -19,6 +19,7 @@ import {
   foldReasonKey,
   importStatus,
   lookList,
+  maybeHere,
   onServer,
   plannedLine,
   pollTarget,
@@ -305,6 +306,9 @@ function TitleRow({
               <Badge variant="outline">{t('audible.titles.backedUp')}</Badge>
             ) : null}
           </>
+        ) : maybeHere(x) ? (
+          // A book is already where its backup would go: it may be this title (server#670).
+          <Badge variant="outline">{t('audible.titles.maybeHere')}</Badge>
         ) : (
           <Badge variant="outline">{t('audible.titles.notHere')}</Badge>
         )}
@@ -357,6 +361,14 @@ function PlannedNote({ title: x, template }: { title: AudibleTitle; template?: s
       ) : (
         <span className="text-muted-foreground">{text}</span>
       )}
+      {line.book ? (
+        <Link
+          {...bookRoute(line.book.library_id, line.book.path)}
+          className="self-start font-semibold text-primary hover:underline"
+        >
+          {t('audible.planned.openBook')}
+        </Link>
+      ) : null}
       {line.stale ? (
         <span className="text-muted-foreground">{t('audible.planned.staleTemplate')}</span>
       ) : null}
