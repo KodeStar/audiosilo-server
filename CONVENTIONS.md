@@ -6078,9 +6078,11 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   start printed beside the password (`auth.RevokeInitialAdminCode`: the one `first_admin` names, so a
   rotated code stays; on an install whose row names none, from before it did, that admin's unlimited,
   never-expiring invite labelled `auth.InitialAdminCodeLabel`; the output says so when there was one; a
-  failure refuses the reset with nothing changed), sets a random password through `auth.SetPassword`
-  (the console's rule: every session, pairing code and remembered browser ends) and prints the password
-  once. On Windows a word of the printed command that isn't plain is written for PowerShell, and the hint
+  failure refuses the reset with nothing changed), sets a random password through `auth.ChangePassword`
+  (the console's rule: every session, pairing code and remembered browser ends), records it in the audit
+  log (`user.password_reset_cli`, via `system`, the username as target, details `sessions_ended` and
+  `auth_code_revoked`; a failed write is a printed warning, the reset stands; server#674) and prints the
+  password once. On Windows a word of the printed command that isn't plain is written for PowerShell, and the hint
   then says so, "(in PowerShell)": single quotes (nothing expands there: a `$` or a `%` in a path stays,
   and a quote inside is doubled, the typographic ones PowerShell reads as one included), a quoted binary
   path behind the call operator `&`, and a word with a comma or an `@` quoted too (PowerShell splits the
