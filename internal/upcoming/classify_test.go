@@ -401,6 +401,10 @@ func TestTitleMatch(t *testing.T) {
 		{"Hard Luck: Diary of a Wimpy Kid Extras", "Hard Luck Extras", "", wimpy, titleNone},
 		{"Hard Luck: Diary of a Wimpy Kid Extras", "Hard Luck", "8", wimpy, titleNone},
 		{"Redwing", "Red", "", seriesPrefixes("Wing"), titleNone},
+		// A decomposed accent (NFD, as macOS folder names) is part of its word.
+		{"Cafe\u0301wing", "Café", "", seriesPrefixes("Wing"), titleNone},
+		{"Caféwing", "Café", "", seriesPrefixes("Wing"), titleNone},
+		{"Cafe\u0301 - Wing", "Café", "", seriesPrefixes("Wing"), titleLoose},
 	} {
 		if got := titleMatch(tc.book, tc.member, tc.pos, tc.prefixes); got != tc.want {
 			t.Errorf("titleMatch(%q, %q, %q) = %v, want %v", tc.book, tc.member, tc.pos, got, tc.want)

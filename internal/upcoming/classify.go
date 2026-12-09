@@ -141,11 +141,12 @@ func readTitle(title string, prefixes []string) titleParts {
 // Diary of a Wimpy Kid", whatever joins them (" - ", ": ", ", ", a space). A
 // name inside a word ("Wing" in "Redwing") or mid-title is never one. The
 // player's seriesTitleSuffix (series-model.ts) to the letter: a word starts at
-// a letter or number (\p{L}, \p{N}) after any other rune.
+// a letter, mark or number (\p{L}, \p{M}, \p{N}) after any other rune, so a
+// decomposed accent ("Cafe\u0301wing") never breaks a word.
 func seriesSuffix(head string, prefixes []string) string {
 	seen, prev := false, false // a word seen before; the previous rune a word's
 	for i, r := range head {
-		word := unicode.IsLetter(r) || unicode.IsNumber(r)
+		word := unicode.IsLetter(r) || unicode.IsMark(r) || unicode.IsNumber(r)
 		if word && seen && !prev {
 			if k := match.SeriesKey(head[i:]); slices.Contains(prefixes, k) {
 				return k
