@@ -7,6 +7,7 @@ import { BooksLink } from '@/components/books-link';
 import { Badge } from '@/components/ui/badge';
 import { buttonVariants } from '@/components/ui/button';
 import { segmentClass, segmentTrack } from '@/components/ui/segment-classes';
+import { markOverflowEdges } from '@/lib/overflow-edges';
 import { cn } from '@/lib/utils';
 import { destinationFor } from './destinations';
 
@@ -41,7 +42,8 @@ export function SubBar() {
           {t(`shell.dest.${dest.key}`)}
         </h1>
         <nav
-          className={cn(segmentTrack, 'hscroll max-w-full self-center')}
+          ref={markOverflowEdges}
+          className={cn(segmentTrack, 'hscroll fade-edges max-w-full self-center')}
           aria-label={t('shell.sectionsNav', { destination: t(`shell.dest.${dest.key}`) })}
         >
           {dest.sections.map((s, i) => {

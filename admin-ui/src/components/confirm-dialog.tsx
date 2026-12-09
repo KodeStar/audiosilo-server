@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { LucideIcon } from 'lucide-react';
 import {
@@ -16,7 +16,8 @@ import { errorMessage } from '@/lib/errors';
  * Confirms one consequential action. With `typeToConfirm`, the action stays
  * disabled until that exact text is typed (irreversible deletes: the style
  * guide's type-to-confirm). `onConfirm` may reject; the dialog then stays open
- * and says why (an API error as `errorMessage` words it).
+ * and says why (an API error as `errorMessage` words it). With `focusCancel`,
+ * Cancel takes the focus on open, so Enter alone doesn't confirm.
  */
 export function ConfirmDialog({
   open,
@@ -28,6 +29,7 @@ export function ConfirmDialog({
   confirmLabel,
   destructive = true,
   typeToConfirm,
+  focusCancel,
   onConfirm,
   children,
 }: {
@@ -40,6 +42,7 @@ export function ConfirmDialog({
   confirmLabel: string;
   destructive?: boolean;
   typeToConfirm?: string;
+  focusCancel?: boolean;
   /**
    * Resolves when done (the dialog closes) or throws a message to show. A
    * failure that retrying can't fix may resolve too, after saying why itself.
@@ -47,11 +50,19 @@ export function ConfirmDialog({
   onConfirm: () => Promise<void>;
   children?: React.ReactNode;
 }) {
+  const cancelRef = useRef<HTMLButtonElement>(null);
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent title={title} description={description} icon={icon} tone={tone}>
+      <DialogContent
+        title={title}
+        description={description}
+        icon={icon}
+        tone={tone}
+        initialFocus={focusCancel ? cancelRef : undefined}
+      >
         {open ? (
           <ConfirmBody
+            cancelRef={cancelRef}
             confirmLabel={confirmLabel}
             destructive={destructive}
             typeToConfirm={typeToConfirm}
@@ -69,12 +80,14 @@ export function ConfirmDialog({
 }
 
 function ConfirmBody({
+  cancelRef,
   confirmLabel,
   destructive,
   typeToConfirm,
   onConfirm,
   children,
 }: {
+  cancelRef?: React.Ref<HTMLButtonElement>;
   confirmLabel: string;
   destructive: boolean;
   typeToConfirm?: string;
@@ -133,6 +146,7 @@ function ConfirmBody({
         </DialogBody>
       ) : null}
       <DialogFormFooter
+        cancelRef={cancelRef}
         busy={busy}
         disabled={!ready}
         variant={destructive ? 'destructive' : 'default'}

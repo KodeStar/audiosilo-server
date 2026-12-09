@@ -16,6 +16,7 @@ import (
 
 	"github.com/kodestar/audiosilo-server/internal/auth"
 	"github.com/kodestar/audiosilo-server/internal/backup"
+	"github.com/kodestar/audiosilo-server/internal/catalog"
 	"github.com/kodestar/audiosilo-server/internal/config"
 	"github.com/kodestar/audiosilo-server/internal/store"
 	"github.com/kodestar/audiosilo-server/internal/store/storetest"
@@ -348,6 +349,9 @@ func TestResetAdminWhenTheRevokeFails(t *testing.T) {
 	}
 	if _, err := running.Authenticate(ctx, "admin", "old-password-admin"); err != nil {
 		t.Errorf("the password changed on a refused reset: %v", err)
+	}
+	if events := auditEvents(t, db); len(events) != 0 {
+		t.Errorf("a refused reset wrote audit rows: %+v", events)
 	}
 }
 
@@ -744,6 +748,9 @@ func TestResetAdminRefusals(t *testing.T) {
 			if _, err := running.Authenticate(ctx, "admin", "old-password-admin"); err != nil {
 				t.Errorf("the password changed on a refusal: %v", err)
 			}
+			if events := auditEventsIn(t, dir); len(events) != 0 {
+				t.Errorf("a refused reset wrote audit rows: %+v", events)
+			}
 		})
 	}
 
@@ -881,5 +888,110 @@ func TestResetAdminRefusesAnOlderDatabase(t *testing.T) {
 	err = ResetAdmin(ctx, dir, "", &bytes.Buffer{})
 	if err == nil || !strings.Contains(err.Error(), "from an older release") {
 		t.Fatalf("err = %v, want the older-release refusal", err)
+	}
+	if events := auditEvents(t, db); len(events) != 0 {
+		t.Errorf("a refused reset wrote audit rows: %+v", events)
+	}
+}
+
+// auditEvents is every audit row in db, newest first.
+func auditEvents(t *testing.T, db *store.DB) []catalog.AuditEvent {
+	t.Helper()
+	events, _, err := catalog.New(db, nil).ListAudit(context.Background(), catalog.AuditFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return events
+}
+
+// auditEventsIn is auditEvents of the database in the data folder dir.
+func auditEventsIn(t *testing.T, dir string) []catalog.AuditEvent {
+	t.Helper()
+	db, err := store.Open(context.Background(), filepath.Join(dir, "audiosilo.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	return auditEvents(t, db)
+}
+
+// A reset is in the console's Audit log (server#674): one row, by the system,
+// naming the account, how many of its sessions the new password ended and
+// whether the first-run auth code went; the output says it is recorded. Each
+// admin's reset is its own row.
+func TestResetAdminRecordsAnAuditRow(t *testing.T) {
+	ctx := context.Background()
+	dir, running := resetDir(t, "admin", "alex")
+	alex, err := running.Authenticate(ctx, "alex", "old-password-alex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, device := range []string{"phone", "browser"} {
+		if _, _, err := running.IssueSession(ctx, alex, device, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	admin, err := running.Authenticate(ctx, "admin", "old-password-admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := running.CreateAuthCode(ctx, admin.ID, auth.InitialAdminCodeLabel, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+	if err := ResetAdmin(ctx, dir, "alex", &out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "This reset is recorded in the console's Audit log.") {
+		t.Errorf("output doesn't say the reset is recorded:\n%s", out.String())
+	}
+	if err := ResetAdmin(ctx, dir, "admin", io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	events := auditEventsIn(t, dir)
+	if len(events) != 2 {
+		t.Fatalf("audit rows = %+v, want one per reset", events)
+	}
+	for i, want := range []struct {
+		target  string
+		ended   float64
+		revoked bool
+	}{{"admin", 0, true}, {"alex", 2, false}} { // newest first
+		e := events[i]
+		if e.Action != "user.password_reset_cli" || e.Via != catalog.ViaSystem || e.ActorID != nil || e.Target != want.target {
+			t.Errorf("row %d = %+v, want user.password_reset_cli by the system on %q", i, e, want.target)
+		}
+		if e.Details["sessions_ended"] != want.ended || e.Details["auth_code_revoked"] != want.revoked {
+			t.Errorf("row %d details = %v, want sessions_ended %v auth_code_revoked %v", i, e.Details, want.ended, want.revoked)
+		}
+	}
+}
+
+// The audit row is a record, not a gate: when it can't be written the new
+// password is still set and printed, with a warning in place of the line
+// saying it is recorded.
+func TestResetAdminWhenTheAuditWriteFails(t *testing.T) {
+	ctx := context.Background()
+	dir, running := resetDir(t, "admin")
+	db, err := store.Open(ctx, filepath.Join(dir, "audiosilo.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if _, err := db.ExecContext(ctx,
+		`CREATE TRIGGER no_audit BEFORE INSERT ON audit_events BEGIN SELECT RAISE(ABORT, 'refused'); END`); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := ResetAdmin(ctx, dir, "", &out); err != nil {
+		t.Fatalf("a failed audit write failed the reset: %v", err)
+	}
+	if !strings.Contains(out.String(), "Warning: recording this reset in the console's Audit log failed") ||
+		strings.Contains(out.String(), "This reset is recorded") {
+		t.Errorf("output doesn't warn of the audit write:\n%s", out.String())
+	}
+	if _, err := running.Authenticate(ctx, "admin", passwordIn(t, out.String())); err != nil {
+		t.Errorf("the new password doesn't sign in: %v", err)
 	}
 }

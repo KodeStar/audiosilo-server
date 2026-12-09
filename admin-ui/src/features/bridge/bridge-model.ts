@@ -369,6 +369,34 @@ export function progressText(
 }
 
 /**
+ * "7 of 61" for a job's progress, else undefined: none without a total, nor
+ * when the step it shows already counts to it ("Downloading section 8 of 61",
+ * server#671: the total and the item done or the one under way), so the line
+ * says the count once. A step naming the total alone ("Checking 61 files")
+ * keeps it.
+ */
+export function progressCount(
+  t: Translate,
+  p: { done?: number; total?: number },
+  step: string | undefined,
+  lang: string,
+): string | undefined {
+  if (!p.total) return undefined;
+  const done = p.done ?? 0;
+  // The step's numbers, grouping marks dropped ("1,234" and "1.234" are 1234).
+  const nums = (step?.match(/\d[\d.,'\u00a0\u202f]*/g) ?? []).map((n) =>
+    Number(n.replace(/\D/g, '')),
+  );
+  const at = nums.indexOf(p.total);
+  const counted = at >= 0 && nums.some((n, i) => i !== at && (n === done || n === done + 1));
+  if (counted) return undefined;
+  return t('bridge.jobs.count', {
+    done: formatNumber(p.done ?? 0, lang),
+    total: formatNumber(p.total, lang),
+  });
+}
+
+/**
  * A job's progress only while it is open: a finished job's last step ("Asking
  * the server to index the book") is no longer what it is doing.
  */

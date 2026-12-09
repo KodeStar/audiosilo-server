@@ -73,9 +73,10 @@ func (e *browseEnv) get(t *testing.T, path, tok string, out any) string {
 }
 
 type peopleBody struct {
-	Authors   []catalog.PersonCount `json:"authors"`
-	Narrators []catalog.PersonCount `json:"narrators"`
-	Unknown   int                   `json:"unknown"`
+	Authors    []catalog.PersonCount `json:"authors"`
+	Narrators  []catalog.PersonCount `json:"narrators"`
+	Unknown    int                   `json:"unknown"`
+	TotalBooks int                   `json:"total_books"`
 }
 
 // TestBrowsePeopleScoped: a share-scoped member's authors/narrators count only
@@ -92,6 +93,10 @@ func TestBrowsePeopleScoped(t *testing.T) {
 	if want := []catalog.PersonCount{{Name: "Ann", Books: 2, Duration: 300}}; !reflect.DeepEqual(got.Authors, want) || got.Unknown != 1 {
 		t.Fatalf("member authors = %+v unknown=%d, want %+v unknown=1", got.Authors, got.Unknown, want)
 	}
+	// total_books counts the grant's books only (fe#614): A1, A2 and the blank one.
+	if got.TotalBooks != 3 {
+		t.Fatalf("member authors total_books = %d, want 3 (the grant's books)", got.TotalBooks)
+	}
 	if strings.Contains(body, "merge_suggestions") || strings.Contains(body, "Bob") {
 		t.Fatalf("member authors leaked admin data or an out-of-grant author: %s", body)
 	}
@@ -100,11 +105,18 @@ func TestBrowsePeopleScoped(t *testing.T) {
 	if want := []catalog.PersonCount{{Name: "Ned", Books: 1, Duration: 200}, {Name: "Nora", Books: 1, Duration: 100}}; !reflect.DeepEqual(got.Narrators, want) || got.Unknown != 1 {
 		t.Fatalf("member narrators = %+v unknown=%d", got.Narrators, got.Unknown)
 	}
+	if got.TotalBooks != 3 {
+		t.Fatalf("member narrators total_books = %d, want 3", got.TotalBooks)
+	}
 
 	got = peopleBody{}
 	e.get(t, base+"/authors", e.adminTok, &got)
 	if want := []catalog.PersonCount{{Name: "Ann", Books: 3, Duration: 700}, {Name: "Bob", Books: 1, Duration: 300}}; !reflect.DeepEqual(got.Authors, want) || got.Unknown != 1 {
 		t.Fatalf("admin authors = %+v unknown=%d", got.Authors, got.Unknown)
+	}
+	// Every book of this library, none of the other's.
+	if got.TotalBooks != 5 {
+		t.Fatalf("admin authors total_books = %d, want 5", got.TotalBooks)
 	}
 	got = peopleBody{}
 	e.get(t, base+"/narrators", e.adminTok, &got)
@@ -150,8 +162,8 @@ func TestBrowseEmptyArrays(t *testing.T) {
 	tok, _ := e.auth.IssueToken(ctx, u.ID, auth.KindSession, "t", 0)
 	base := e.libPath(e.libID)
 	for path, want := range map[string]string{
-		"/authors":   `{"authors":[],"unknown":0}`,
-		"/narrators": `{"narrators":[],"unknown":0}`,
+		"/authors":   `{"authors":[],"total_books":0,"unknown":0}`,
+		"/narrators": `{"narrators":[],"total_books":0,"unknown":0}`,
 		"/series":    `{"series":[]}`,
 	} {
 		if resp, body := e.do(t, "GET", base+path, tok, ""); resp.StatusCode != http.StatusOK || strings.TrimSpace(body) != want {

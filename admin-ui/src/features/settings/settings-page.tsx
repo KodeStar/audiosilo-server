@@ -45,6 +45,7 @@ import { Button, buttonVariants } from '@/components/ui/button';
 import { Card, CardHeader } from '@/components/ui/card';
 import { counted, formatDate, formatNumber, formatRecent } from '@/lib/format';
 import { toastError } from '@/lib/errors';
+import { markOverflowEdges } from '@/lib/overflow-edges';
 import { regionOptions } from '@/lib/regions';
 import { DEFAULT_SERVER_NAME } from '@/lib/server-label';
 import { toast } from '@/lib/toast';
@@ -145,9 +146,11 @@ function SettingsContent() {
     <Page>
       <PageHead title={t('settings.title')} description={t('settings.description')} />
       <div className="grid grid-cols-1 gap-6 md:grid-cols-[210px_minmax(0,1fr)]">
+        {/* On a phone the topics scroll sideways: an edge with more fades out. */}
         <nav
+          ref={markOverflowEdges}
           aria-label={t('settings.topics')}
-          className="-mx-4 flex gap-1 overflow-x-auto px-4 pb-1 md:mx-0 md:flex-col md:overflow-visible md:p-0"
+          className="fade-edges -mx-4 flex gap-1 overflow-x-auto px-4 pb-1 md:mx-0 md:flex-col md:overflow-visible md:p-0"
         >
           {pages.map((p) => {
             const Icon = PAGE_ICONS[p];

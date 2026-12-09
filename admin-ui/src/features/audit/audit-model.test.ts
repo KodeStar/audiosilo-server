@@ -286,4 +286,53 @@ describe('audit model', () => {
       { label: 'Household members kept', value: 'ellis' },
     ]);
   });
+
+  it('words a one-book edit, a library by name, a LibriVox project and ids ungrouped (server#674)', () => {
+    const tr = i18n.getFixedT('en');
+    expect(actionText(ev('book.bulk_edit', { books: 1, merged: ['J. L. Mullins'] }), tr)).toBe(
+      'Edited a book',
+    );
+    expect(actionText(ev('book.bulk_edit', { books: 2 }), tr)).toBe('Edited several books');
+    const names = { ...fmt, library: (id: number) => (id === 1 ? 'Audiobooks' : undefined) };
+    expect(
+      detailLines(
+        ev('bridge.job', { job: 5963, kind: 'librivox.fetch', library: 1, librivox_id: 5349 }),
+        tr,
+        names,
+      ),
+    ).toEqual([
+      { label: 'Job', value: '5963' },
+      { label: 'Kind', value: tr('bridge.kind.librivox.fetch') },
+      { label: 'Library', value: 'Audiobooks' },
+      { label: 'Recording', value: 'LibriVox project 5349' },
+    ]);
+    // A library the console doesn't have (deleted since) reads as its id; a
+    // share's library is a name already; library_id reads as Library.
+    expect(detailLines(ev('bridge.job', { library_id: 1204 }), tr, names)).toEqual([
+      { label: 'Library', value: '1204' },
+    ]);
+    expect(detailLines(ev('share.grant', { library: 'Kids' }), tr, names)).toEqual([
+      { label: 'Library', value: 'Kids' },
+    ]);
+    // A count is still grouped.
+    expect(detailLines(ev('book.match_apply', { books: 1200 }), tr, names)).toEqual([
+      { label: 'Books', value: '1,200' },
+    ]);
+  });
+
+  it('words a password reset from the command line', () => {
+    const tr = i18n.getFixedT('en');
+    const e = {
+      ...ev('user.password_reset_cli', { sessions_ended: 3, auth_code_revoked: true }),
+      via: 'system' as const,
+      actor_id: null,
+      actor_name: '',
+      target: 'chris',
+    };
+    expect(actionText(e, tr)).toBe('Reset an admin password from the command line');
+    expect(detailLines(e, tr, fmt)).toEqual([
+      { label: 'Sessions signed out', value: '3' },
+      { label: 'Printed auth code ended', value: 'yes' },
+    ]);
+  });
 });

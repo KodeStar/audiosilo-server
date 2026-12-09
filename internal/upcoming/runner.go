@@ -1124,7 +1124,7 @@ func (r *Runner) classify(ctx context.Context, locals []*localSeries, works map[
 			if !ok || len(rec.Members) == 0 {
 				continue
 			}
-			series = append(series, Series{ID: row.SeriesID, Members: rec.Members})
+			series = append(series, Series{ID: row.SeriesID, Name: rec.Name, Members: rec.Members})
 			if !row.Classified {
 				unclassified = append(unclassified, row.SeriesID)
 				continue
@@ -1138,7 +1138,8 @@ func (r *Runner) classify(ctx context.Context, locals []*localSeries, works map[
 		}
 		owned := make([]OwnedBook, len(l.books))
 		for i, b := range l.books {
-			owned[i] = OwnedBook{WorkID: works[b.Ref], Matched: b.MatchWorkID != "", Position: b.Position, PositionEnd: b.PositionEnd}
+			owned[i] = OwnedBook{WorkID: works[b.Ref], Matched: b.MatchWorkID != "", Position: b.Position,
+				PositionEnd: b.PositionEnd, Title: b.Title, Series: b.SeriesName}
 		}
 		items := Classify(series, owned, now, window)
 		if len(unclassified) == 0 && sameItems(items, previous[k]) {

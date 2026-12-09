@@ -19,6 +19,7 @@ import {
   invalidateBookCover,
   settleBookEdit,
   useAdminBook,
+  useBookCount,
   useCommunityCover,
   useMatchCandidates,
   useMatchProposal,
@@ -39,7 +40,7 @@ import {
 } from '@/components/ui/dialog';
 import { NativeSelect } from '@/components/ui/native-select';
 import { errorMessage, toastError } from '@/lib/errors';
-import { formatDuration } from '@/lib/format';
+import { formatDuration, formatNumber } from '@/lib/format';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import { addBookUrl } from '@/lib/meta-site';
@@ -56,6 +57,7 @@ import {
   onlyWeak,
   parseMatchQuery,
   scoreTone,
+  seriesSplitFrom,
   type CompareRow,
   type LengthCompare,
 } from './match-model';
@@ -301,7 +303,8 @@ function MatchCompare({
   onBack: () => void;
   onDone: () => void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const lang = i18n.resolvedLanguage ?? 'en';
   const qc = useQueryClient();
   const b = detail.book;
   const query = useMatchProposal(b.library_id, b.path, by, picked.work_id, rec?.id);
@@ -309,10 +312,47 @@ function MatchCompare({
   const [choices, setChoices] = useState<Partial<Record<OverrideField, boolean>>>({});
   const [coverChoice, setCoverChoice] = useState<boolean>();
   const [busy, setBusy] = useState(false);
-  const rows = proposal ? compareRows(detail.fields, proposal, choices.series) : [];
-  const ticks = new Set(
-    rows.filter((r) => r.offered && (choices[r.field] ?? r.planned)).map((r) => r.field),
+  // A series rename that would take the book away from the rest of its series
+  // starts unticked (server#669): the count says whether others are there.
+  // The series row is the same whichever way it's ticked (the tick only picks
+  // between the plans' more_series and series_index).
+  const planSeries = proposal
+    ? compareRows(detail.fields, proposal).find((r) => r.field === 'series')
+    : undefined;
+  const splitFrom = seriesSplitFrom(planSeries);
+  const seriesCount = useBookCount(
+    { library_id: b.library_id, series: splitFrom ?? '' },
+    splitFrom !== undefined,
   );
+  // A count still loading (or the last proposal's, shown while this one's loads).
+  const checkingSplit =
+    splitFrom !== undefined && (seriesCount.isPending || seriesCount.isPlaceholderData);
+  // The count includes this book. One that failed can't say the book is alone:
+  // the rename starts unticked all the same, saying it couldn't check.
+  const countFailed =
+    splitFrom !== undefined && seriesCount.isError && seriesCount.data === undefined;
+  const siblings = splitFrom !== undefined ? Math.max(0, (seriesCount.data ?? 1) - 1) : 0;
+  const take = {
+    ...choices,
+    series: choices.series ?? (siblings > 0 || countFailed ? false : undefined),
+  };
+  const rows = proposal ? compareRows(detail.fields, proposal, take.series) : [];
+  const ticks = new Set(
+    rows.filter((r) => r.offered && (take[r.field] ?? r.planned)).map((r) => r.field),
+  );
+  const seriesNote =
+    splitFrom && (siblings > 0 || countFailed) ? (
+      <span className="mt-1 block text-[12px] font-normal text-warning">
+        {countFailed
+          ? t('book.match.seriesSplitUnknown', { current: splitFrom, next: planSeries?.theirs })
+          : t('book.match.seriesSplit', {
+              count: siblings,
+              n: formatNumber(siblings, lang),
+              current: splitFrom,
+              next: planSeries?.theirs,
+            })}
+      </span>
+    ) : undefined;
   const coverUrl = proposal?.cover_url ?? communityCover(picked, rec);
   const coverTick =
     coverChoice ?? (proposal?.cover === true && cachedCommunityCover(qc, coverUrl) !== null);
@@ -406,6 +446,7 @@ function MatchCompare({
           <CompareTable
             rows={rows}
             ticks={ticks}
+            notes={{ series: seriesNote }}
             onToggle={(field, on) => setChoices((was) => ({ ...was, [field]: on }))}
             cover={
               <CoverRow
@@ -430,7 +471,12 @@ function MatchCompare({
         <Button
           onClick={() => void accept()}
           disabled={
-            busy || !proposal || query.isFetching || query.isError || (taking === 0 && !recordAlone)
+            busy ||
+            !proposal ||
+            query.isFetching ||
+            query.isError ||
+            checkingSplit ||
+            (taking === 0 && !recordAlone)
           }
         >
           {busy ? <LoaderCircle className="animate-spin" aria-hidden="true" /> : null}
@@ -615,6 +661,8 @@ function CommunityCover({ url, title, author }: { url: string; title: string; au
 /**
  * One row of the compare table: a checkbox when the community offers a value
  * (else a check), the field, then what the server has and what the community has.
+ * Below sm the row stacks (server#668): the tick and the field on a line, then
+ * each value under a small label, so the community's stays on a phone's screen.
  */
 function CompareRowShell({
   label,
@@ -637,15 +685,19 @@ function CompareRowShell({
   theirsClassName?: string;
 }) {
   const { t } = useTranslation();
+  // The stacked form's label above each value (the table's column headers from sm up).
+  const stackedLabel = (text: string) => (
+    <span className="mb-0.5 block text-[11.5px] text-muted-foreground sm:hidden">{text}</span>
+  );
   return (
     <tr
       className={cn(
-        'align-top',
+        'align-top max-sm:grid max-sm:grid-cols-[auto_minmax(0,1fr)] max-sm:py-1',
         dim && 'opacity-55',
         on && 'bg-[color-mix(in_oklab,var(--brand)_7%,transparent)]',
       )}
     >
-      <td className="px-3 py-2.5">
+      <td className="px-3 py-2.5 max-sm:pr-0">
         {offered ? (
           <Checkbox
             checked={on}
@@ -659,8 +711,14 @@ function CompareRowShell({
       <th scope="row" className="px-2 py-2.5 text-left font-semibold whitespace-nowrap">
         {label}
       </th>
-      <td className="px-2 py-2.5">{mine}</td>
-      <td className={cn('px-3 py-2.5', theirsClassName)}>{theirs}</td>
+      <td className="px-2 py-2.5 max-sm:col-start-2 max-sm:py-1">
+        {stackedLabel(t('book.match.yours'))}
+        {mine}
+      </td>
+      <td className={cn('px-3 py-2.5 max-sm:col-start-2 max-sm:px-2 max-sm:py-1', theirsClassName)}>
+        {stackedLabel(t('book.match.theirs'))}
+        {theirs}
+      </td>
     </tr>
   );
 }
@@ -793,11 +851,14 @@ function CompareHeader({
 function CompareTable({
   rows,
   ticks,
+  notes,
   onToggle,
   cover,
 }: {
   rows: CompareRow[];
   ticks: Set<OverrideField>;
+  /** A line under a field's community value (a series rename that splits a series). */
+  notes?: Partial<Record<OverrideField, React.ReactNode>>;
   onToggle: (field: OverrideField, on: boolean) => void;
   /** The cover row, first. */
   cover: React.ReactNode;
@@ -805,8 +866,9 @@ function CompareTable({
   const { t } = useTranslation();
   return (
     <div className="overflow-x-auto rounded-[12px] border">
-      <table className="w-full min-w-[520px] text-[13px]">
-        <thead className="text-[12px] text-muted-foreground">
+      {/* Below sm the rows stack (CompareRowShell): no header, no minimum width. */}
+      <table className="w-full text-[13px] max-sm:block sm:min-w-[520px]">
+        <thead className="text-[12px] text-muted-foreground max-sm:hidden">
           <tr className="border-b text-left">
             <th className="w-10 px-3 py-2.5">
               <span className="sr-only">{t('book.match.take')}</span>
@@ -816,7 +878,7 @@ function CompareTable({
             <th className="px-3 py-2.5 font-medium">{t('book.match.theirs')}</th>
           </tr>
         </thead>
-        <tbody className="divide-y">
+        <tbody className="divide-y max-sm:block">
           {cover}
           {rows.map((r) => {
             const on = ticks.has(r.field);
@@ -856,7 +918,10 @@ function CompareTable({
                   ) : r.same ? (
                     <span className="text-subtle-foreground">{t('book.match.same')}</span>
                   ) : r.theirs ? (
-                    clip(shownValue(t, r.field, r.theirs), 150)
+                    <>
+                      {clip(shownValue(t, r.field, r.theirs), 150)}
+                      {notes?.[r.field]}
+                    </>
                   ) : (
                     <i className="text-subtle-foreground">{t('book.match.notProvided')}</i>
                   )

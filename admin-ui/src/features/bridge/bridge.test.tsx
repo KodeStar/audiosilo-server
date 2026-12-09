@@ -399,7 +399,7 @@ describe('bridge page', () => {
     renderApp('/server?topic=bridge');
     const jobs = await screen.findByRole('list', { name: 'Jobs' });
     expect(
-      await within(jobs).findByText('Last step: Downloading section 2 of 3 · 2 of 3'),
+      await within(jobs).findByText('Last step: Downloading section 2 of 3'),
     ).toBeInTheDocument();
     expect(within(jobs).getByText('Last step: Checking 3 files')).toBeInTheDocument();
   });

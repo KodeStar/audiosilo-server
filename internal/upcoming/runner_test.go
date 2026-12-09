@@ -580,6 +580,35 @@ func TestRunnerSeriesNamedLoosely(t *testing.T) {
 	}
 }
 
+// A book with no identifier, no match and no number reaches the
+// classification with its title (server#665): "The Expanse 3: Abaddon's Gate"
+// filed under "Expanse" holds "Expanse 3", a recent release, so only the gap
+// below it is listed.
+func TestRunnerTitleReachesClassify(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.expanse("2011", "2012", "2026-10-20")
+	f.md.series["expanse"].Members[2].Title = "Expanse 3: Abaddon's Gate"
+	f.book(t, f.lib, "Expanse", 1, "A1", "e1")
+	if err := f.run(t); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.items(t); !slices.Equal(got, []string{"e2=missing", "e3=released"}) {
+		t.Fatalf("items before = %v", got)
+	}
+	if _, err := f.cat.UpsertBook(context.Background(), &catalog.Book{LibraryID: f.lib.ID, RelPath: "Expanse/Abaddon",
+		Title: "The Expanse 3: Abaddon's Gate", Author: "A", Series: "Expanse", AddedAt: "2020-01-01"}); err != nil {
+		t.Fatal(err)
+	}
+	f.clock = f.clock.Add(25 * time.Hour)
+	if err := f.run(t); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.items(t); !slices.Equal(got, []string{"e2=missing"}) {
+		t.Fatalf("items after = %v, want the gap below the titled book only", got)
+	}
+}
+
 func TestRunnerLightRunReadsOnlyNewSeries(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)

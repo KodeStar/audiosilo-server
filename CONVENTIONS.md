@@ -748,7 +748,12 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   `Classify` (slots by the console's `railEntries` rule; a book with a known work holds that work's span,
   else its own position or range, as does a console-matched book whose work the series doesn't list
   (`OwnedBook.Matched`: that volume is never missing nor announced, the match still its work; one it lists
-  unnumbered holds nothing); kinds in order preorder (future at the date's own precision,
+  unnumbered holds nothing); a book with no known work, no match and no position is the first member
+  its title names exactly in the first series naming one, else the first it names loosely, held in every
+  series listing it (`titledWorks`, `titleMatch`, server#665: exact is equal `match.SeriesKey`s; loose is
+  equal once the series name, with or without "The", is cut from the front and a trailing "Book <n>"
+  ("Book" a word of its own) dropped, and then only a member at position n or unnumbered, whose own
+  "Book <m>" is n if it has one; the player's `series-model.ts` keeps the same rule); kinds in order preorder (future at the date's own precision,
   `releaseIsFuture`), released (within `upcoming.window_days`, counted from the date's first day), missing
   (a whole-number interior gap below the highest held, plus the first whole non-preorder slot after it;
   never a fractional position); a work in two series is the first's); `runner.go` is the job; `list.go` the
@@ -2676,7 +2681,8 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   letters, with `other_books` = the books a merge rewrites) and
   `/admin/series` (`catalog.People`/`Series` with a nil scope; the player's
   `/libraries/{id}/authors|narrators|series` take the same aggregates within the
-  caller's scope, without `merge_suggestions`); `GET`/`PATCH /admin/libraries/{id}/book?path=` (book
+  caller's scope, without `merge_suggestions` and with `total_books`, the scoped book count
+  (`PeopleAggregate.Books`: a co-credit once, fe#614)); `GET`/`PATCH /admin/libraries/{id}/book?path=` (book
   page: per-field provenance, chapters, files, listeners, shares, folder override, and
   `match_query`, the match dialog's search box prefill set by the api: `meta.SearchPrefill`, the
   title + author, except that swapped tags (the title is the author folder, or the cleaned author
@@ -4865,7 +4871,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   so the retries of a start whose migrations failed part way never push out the copy of the database
   as the older server left it); a failed copy is a warning and the start carries on. **Audit log** (`catalog/audit.go`,
   `api/handlers_audit.go`): `audit_events` (0019; actor id + name copied, no FK; `via` session/api/system;
-  no IP), written by `API.audit` after an admin change succeeds (best effort), kept 365 days / 100k rows
+  no IP), written by `API.audit` after an admin change succeeds (best effort) and by `reset-admin` (`user.password_reset_cli`, see First-run setup), kept 365 days / 100k rows
   (`PruneAudit`, daily in `launcher.retention`); scans and job cancels are not audited (Jobs history has
   them), backup downloads are. Never a secret in details: a password change reads `set`/`cleared`, a
   destination's address and secret only as `address_changed`/`secret_changed`. **Notifications**
@@ -6077,9 +6083,11 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   start printed beside the password (`auth.RevokeInitialAdminCode`: the one `first_admin` names, so a
   rotated code stays; on an install whose row names none, from before it did, that admin's unlimited,
   never-expiring invite labelled `auth.InitialAdminCodeLabel`; the output says so when there was one; a
-  failure refuses the reset with nothing changed), sets a random password through `auth.SetPassword`
-  (the console's rule: every session, pairing code and remembered browser ends) and prints the password
-  once. On Windows a word of the printed command that isn't plain is written for PowerShell, and the hint
+  failure refuses the reset with nothing changed), sets a random password through `auth.ChangePassword`
+  (the console's rule: every session, pairing code and remembered browser ends), records it in the audit
+  log (`user.password_reset_cli`, via `system`, the username as target, details `sessions_ended` and
+  `auth_code_revoked`; a failed write is a printed warning, the reset stands; server#674) and prints the
+  password once. On Windows a word of the printed command that isn't plain is written for PowerShell, and the hint
   then says so, "(in PowerShell)": single quotes (nothing expands there: a `$` or a `%` in a path stays,
   and a quote inside is doubled, the typographic ones PowerShell reads as one included), a quoted binary
   path behind the call operator `&`, and a word with a comma or an `@` quoted too (PowerShell splits the

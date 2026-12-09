@@ -8,6 +8,7 @@
         "name": "string"
       }
     ],
+    "total_books": "number",
     "unknown": "number"
   }
 }

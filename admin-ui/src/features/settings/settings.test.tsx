@@ -641,7 +641,7 @@ describe('settings', () => {
     await user.click(toggle);
     expect(
       await screen.findByText(
-        'From now on. To match the books already here, use Match automatically in Health.',
+        'New books are matched from now on. To match the books already here, use Match automatically in Health.',
       ),
     ).toBeVisible();
     expect(toggle).toBeChecked();
