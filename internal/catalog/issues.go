@@ -463,7 +463,7 @@ func findDuplicateSets(ctx context.Context, db rowQuerier, libraryID int64, acro
 			&r.isbn, &r.hash, &r.format, &r.duration, &r.size, &r.files, &r.listeners, &r.chapters, &r.legacyIgnore)
 	}, `SELECT b.id, b.library_id, b.rel_path, b.title, b.author, b.narrator, b.asin, b.isbn,
 	           b.content_hash, b.format, b.duration, b.size, MAX(1, COALESCE(bf.n, 0)),
-	           COALESCE(p.n, 0), (SELECT COUNT(*) FROM chapters ch WHERE ch.book_id = b.id), COALESCE((SELECT MIN(ii.kind) FROM issue_ignores ii WHERE
+	           COALESCE(p.n, 0), `+chapterCountExpr+`, COALESCE((SELECT MIN(ii.kind) FROM issue_ignores ii WHERE
 	               ii.library_id=b.library_id AND ii.path=b.rel_path AND ii.kind IN ('duplicate','duplicate_mapped')), '')
 	      FROM books b
 	      LEFT JOIN (SELECT book_id, COUNT(*) AS n FROM book_files GROUP BY book_id) bf ON bf.book_id = b.id
@@ -589,8 +589,8 @@ func findDuplicateSets(ctx context.Context, db rowQuerier, libraryID int64, acro
 }
 
 // betterCopy reports whether a is the copy worth keeping over b: betterQuality,
-// then more chapters (part of the copy's quality: navigation, server#673), then
-// the one people listen to (progress is path-keyed: listeners only break a tie).
+// then more chapters (easier to navigate, server#673; kept out of betterQuality,
+// which the cross-library dedup shares), then the one people listen to.
 func betterCopy(a, b dupRow) bool {
 	if better, ok := betterQuality(a.quality(), a.files, b.quality(), b.files); ok {
 		return better
