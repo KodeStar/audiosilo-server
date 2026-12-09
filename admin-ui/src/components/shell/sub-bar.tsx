@@ -7,6 +7,7 @@ import { BooksLink } from '@/components/books-link';
 import { Badge } from '@/components/ui/badge';
 import { buttonVariants } from '@/components/ui/button';
 import { segmentClass, segmentTrack } from '@/components/ui/segment-classes';
+import { useOverflowEdges } from '@/lib/use-overflow-edges';
 import { cn } from '@/lib/utils';
 import { destinationFor } from './destinations';
 
@@ -22,6 +23,7 @@ export function SubBar() {
   const person = useMatch({ from: '/people/user/$userId', shouldThrow: false });
   const book = useMatch({ from: '/library/book', shouldThrow: false });
   const activeRef = useRef<HTMLAnchorElement>(null);
+  const edgesRef = useOverflowEdges();
   const dest = destinationFor(pathname);
   // People's section counts the single sign-ons waiting for an admin.
   const waiting = useOIDCPending(dest?.key === 'people').data?.pending.length ?? 0;
@@ -41,7 +43,8 @@ export function SubBar() {
           {t(`shell.dest.${dest.key}`)}
         </h1>
         <nav
-          className={cn(segmentTrack, 'hscroll max-w-full self-center')}
+          ref={edgesRef}
+          className={cn(segmentTrack, 'hscroll fade-edges max-w-full self-center')}
           aria-label={t('shell.sectionsNav', { destination: t(`shell.dest.${dest.key}`) })}
         >
           {dest.sections.map((s, i) => {
