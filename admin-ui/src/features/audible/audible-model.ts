@@ -275,7 +275,7 @@ export interface PlannedLine {
 /**
  * The book a title's planned backup runs into (server#670): the plan found a
  * file or a book already at its destination, which may well be this title,
- * not matched yet (a book page at a path that is no book says so). Undefined otherwise, once the admin set a destination of
+ * not matched yet. Undefined otherwise, once the admin set a destination of
  * their own, or when that book is the match they marked Not this book.
  */
 export function maybeHere(
