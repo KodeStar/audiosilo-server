@@ -4199,6 +4199,8 @@
   "librivox.add.library": "Bibliothek",
   "librivox.add.action": "Hinzufügen",
   "librivox.add.actionTo": "Zu {{library}} hinzufügen",
+  "librivox.add.confirmTitle": "Diese Aufnahme zu {{library}} hinzufügen?",
+  "librivox.add.confirmBody": "Die Bridge lädt sie von archive.org in einen neuen Buchordner in {{library}} herunter.",
   "librivox.add.notFound": "Die Community-Metadaten führen dieses LibriVox-Projekt nicht mehr.",
   "librivox.code.not_writable": "Die Bridge kann nicht in diese Bibliothek schreiben.",
   "librivox.code.exists": "An dieser Stelle der Bibliothek liegt schon ein Buch.",

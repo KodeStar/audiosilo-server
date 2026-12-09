@@ -4427,6 +4427,8 @@
   "librivox.add.library": "Biblioteca",
   "librivox.add.action": "Adicionar",
   "librivox.add.actionTo": "Adicionar a {{library}}",
+  "librivox.add.confirmTitle": "Adicionar esta gravação a {{library}}?",
+  "librivox.add.confirmBody": "A Bridge a baixa do archive.org para uma nova pasta de livro em {{library}}.",
   "librivox.add.notFound": "Os metadados da comunidade não listam mais este projeto do LibriVox.",
   "librivox.code.not_writable": "A Bridge não consegue gravar nesta biblioteca.",
   "librivox.code.exists": "Já há um livro nesse lugar da biblioteca.",

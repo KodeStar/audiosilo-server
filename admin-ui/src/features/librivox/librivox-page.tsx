@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { keys, useBookLibraries, useServerInfo } from '@/api/hooks';
 import type { LibrivoxHit, LibrivoxRecording } from '@/api/types';
+import { ConfirmDialog } from '@/components/confirm-dialog';
 import { Notice } from '@/components/notice';
 import { Page } from '@/components/page';
 import { PageHead } from '@/components/page-head';
@@ -28,7 +29,14 @@ import { isOpen, jobGone, openProgress, progressText } from '@/features/bridge/b
 import { BridgeSettingsLink, ExternalTextLink } from '@/features/bridge/generate-parts';
 import { useBridge, useTrackedJob } from '@/features/bridge/use-bridge';
 import { CardEmpty } from '@/features/settings/card-empty';
-import { DONE_RECHECK_MS, bridgeNote, fetchReason, type AddBlock } from './librivox-model';
+import {
+  DONE_RECHECK_MS,
+  bridgeNote,
+  fetchReason,
+  languageName,
+  rankByLanguage,
+  type AddBlock,
+} from './librivox-model';
 import { useAddLibrivox, useLibrivoxSearch, useLibrivoxWork } from './use-librivox';
 
 /**
@@ -89,10 +97,10 @@ function SearchCard({
   selected?: string;
   onSelect: (id: string) => void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [q, setQ] = useState('');
   const search = useLibrivoxSearch(q, enabled);
-  const hits = search.data?.results ?? [];
+  const hits = rankByLanguage(search.data?.results ?? [], i18n.resolvedLanguage ?? 'en');
   return (
     <Card aria-labelledby="librivox-search-title">
       <CardHeader titleId="librivox-search-title" title={t('librivox.search.title')} />
@@ -155,7 +163,8 @@ function HitRow({
     hit.authors.map((a) => a.name),
     lang,
   );
-  const facts = [byline, hit.release_date, hit.language].filter(Boolean).join(' · ');
+  // No date: the earliest recording's, unlabelled, read as the book's (server#676).
+  const facts = [byline, languageName(hit.language, lang)].filter(Boolean).join(' · ');
   return (
     <li>
       <button
@@ -256,7 +265,10 @@ function RecordingRow({
   const libraries = useBookLibraries() ?? [];
   const [picked, setPicked] = useState<number>();
   const libraryId = picked ?? libraries[0]?.id;
+  const libraryName = libraries.find((l) => l.id === libraryId)?.name ?? '';
   const { add, busy } = useAddLibrivox(workId);
+  // Add asks first (server#667): a fetch writes a new book folder.
+  const [confirming, setConfirming] = useState(false);
   // The job this row follows: the last one it queued or saw open on the work,
   // kept once the work stops naming it (it only names open jobs), so a failed
   // fetch still says why.
@@ -287,7 +299,9 @@ function RecordingRow({
     r.narrators.map((n) => n.name),
     lang,
   );
-  const facts = [
+  // Its length and sections: the row's facts, and the confirm's measure of it
+  // (the server knows no byte size; the Bridge decides the folder).
+  const size = [
     r.runtime_min > 0 ? formatDuration(r.runtime_min * 60, lang) : '',
     r.chapter_count > 0
       ? t('librivox.recording.sections', {
@@ -295,8 +309,8 @@ function RecordingRow({
           n: formatNumber(r.chapter_count, lang),
         })
       : '',
-    t('librivox.recording.project', { id: r.librivox_id }),
   ].filter(Boolean);
+  const facts = [...size, t('librivox.recording.project', { id: r.librivox_id })];
   const here = r.in_library.length > 0;
   const progress = job ? openProgress(job) : {};
   const reason = job ? fetchReason(job) : undefined;
@@ -385,10 +399,7 @@ function RecordingRow({
               size="sm"
               disabled={Boolean(block) || open || busy || libraryId === undefined}
               aria-describedby={block ? describedBy : undefined}
-              onClick={() => {
-                if (libraryId === undefined) return;
-                void add(libraryId, r.librivox_id).then((j) => j && setFollowed(j.id));
-              }}
+              onClick={() => setConfirming(true)}
             >
               {busy ? (
                 <LoaderCircle className="animate-spin" aria-hidden="true" />
@@ -399,6 +410,26 @@ function RecordingRow({
                 ? t('librivox.add.action')
                 : t('librivox.add.actionTo', { library: libraries[0]?.name ?? '' })}
             </Button>
+            <ConfirmDialog
+              open={confirming}
+              onOpenChange={setConfirming}
+              icon={CloudDownload}
+              tone="brand"
+              destructive={false}
+              focusCancel
+              title={t('librivox.add.confirmTitle', { library: libraryName })}
+              description={size.length > 0 ? size.join(' · ') : undefined}
+              confirmLabel={t('librivox.add.action')}
+              onConfirm={async () => {
+                if (libraryId === undefined) return;
+                const j = await add(libraryId, r.librivox_id);
+                if (j) setFollowed(j.id);
+              }}
+            >
+              <p className="text-[13.5px]">
+                {t('librivox.add.confirmBody', { library: libraryName })}
+              </p>
+            </ConfirmDialog>
           </>
         )}
       </div>

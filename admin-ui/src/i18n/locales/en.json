@@ -4199,6 +4199,8 @@
   "librivox.add.library": "Library",
   "librivox.add.action": "Add",
   "librivox.add.actionTo": "Add to {{library}}",
+  "librivox.add.confirmTitle": "Add this recording to {{library}}?",
+  "librivox.add.confirmBody": "The Bridge downloads it from archive.org into a new book folder in {{library}}.",
   "librivox.add.notFound": "The community metadata doesn't list this LibriVox project any more.",
   "librivox.code.not_writable": "The Bridge can't write to this library.",
   "librivox.code.exists": "A book is already at that place in the library.",

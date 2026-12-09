@@ -4427,6 +4427,8 @@
   "librivox.add.library": "Biblioteca",
   "librivox.add.action": "Añadir",
   "librivox.add.actionTo": "Añadir a {{library}}",
+  "librivox.add.confirmTitle": "¿Añadir esta grabación a {{library}}?",
+  "librivox.add.confirmBody": "La Bridge la descarga de archive.org en una carpeta de libro nueva en {{library}}.",
   "librivox.add.notFound": "Los metadatos de la comunidad ya no incluyen este proyecto de LibriVox.",
   "librivox.code.not_writable": "La Bridge no puede escribir en esta biblioteca.",
   "librivox.code.exists": "Ya hay un libro en ese lugar de la biblioteca.",

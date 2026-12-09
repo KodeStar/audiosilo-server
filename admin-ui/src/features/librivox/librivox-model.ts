@@ -97,3 +97,35 @@ export function fetchParkKey(kind: string, code: string): string | undefined {
     ? `librivox.code.${code}`
     : undefined;
 }
+
+/** A language tag's primary subtag, lower case ("pt-BR" is "pt"). */
+function primary(tag: string): string {
+  return tag.split(/[-_]/)[0].toLowerCase();
+}
+
+/**
+ * The search's hits with the console's language first (server#676), each group
+ * in the order the metadata gave it: the search filters no language, so a
+ * German admin sees the German recordings at the top, the rest after.
+ */
+export function rankByLanguage<T extends { language: string }>(hits: T[], lang: string): T[] {
+  const mine = primary(lang);
+  return [
+    ...hits.filter((h) => primary(h.language) === mine),
+    ...hits.filter((h) => primary(h.language) !== mine),
+  ];
+}
+
+const languageNames = new Map<string, Intl.DisplayNames>();
+
+/** A language tag in the console's language ("en" in English is "English"); the tag itself if unknown. */
+export function languageName(tag: string, lang: string): string {
+  if (!tag) return '';
+  try {
+    let f = languageNames.get(lang);
+    if (!f) languageNames.set(lang, (f = new Intl.DisplayNames([lang], { type: 'language' })));
+    return f.of(tag) ?? tag;
+  } catch {
+    return tag;
+  }
+}
