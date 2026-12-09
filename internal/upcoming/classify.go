@@ -124,8 +124,13 @@ func readTitle(title string, prefixes []string) titleParts {
 			head = title[:m[0]]
 		}
 	}
-	if s := seriesSuffix(head, prefixes); s != "" && len(t.rest) > len(s) {
-		t.rest = strings.TrimSuffix(t.rest, s)
+	// Scanned only when some series name could still end the rest (the
+	// player's guard): the same answer as always scanning, without a key per
+	// word of every title titledWorks compares.
+	if slices.ContainsFunc(prefixes, func(p string) bool { return len(t.rest) > len(p) && strings.HasSuffix(t.rest, p) }) {
+		if s := seriesSuffix(head, prefixes); s != "" && len(t.rest) > len(s) {
+			t.rest = strings.TrimSuffix(t.rest, s)
+		}
 	}
 	return t
 }
