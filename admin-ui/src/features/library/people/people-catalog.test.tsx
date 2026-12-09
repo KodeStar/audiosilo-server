@@ -1,6 +1,7 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { setToken } from '@/api/token';
+import { toast } from '@/lib/toast';
 import { mockFetch, type MockRoute } from '@/test/fetch-mock';
 import { libraries } from '@/test/fixtures';
 import { authors, books, facets, narrators } from '@/test/library-fixtures';
@@ -180,7 +181,7 @@ describe('authors', () => {
     ).toBeInTheDocument();
 
     const user = userEvent.setup();
-    await user.click(screen.getByRole('button', { name: 'Merge authors' }));
+    await user.click(screen.getByRole('button', { name: 'Merge into Brandon Sanderson' }));
     expect(screen.getByRole('button', { name: 'Merging...' })).toBeDisabled();
     finish();
     expect(await screen.findByText('Merged into Brandon Sanderson')).toBeInTheDocument();
@@ -213,6 +214,34 @@ describe('authors', () => {
     expect(calls.filter((c) => c.path === '/admin/books/bulk')).toEqual([]);
   });
 
+  it('merges into another spelling picked from the menu, and keeps Undo until dismissed', async () => {
+    const add = vi.spyOn(toast, 'add');
+    const calls = mockFetch(
+      routes({
+        'POST /admin/books/merge': {
+          body: { books: [{ library_id: 1, path: 'Sanderson/Elantris', previous: null }] },
+        },
+      }),
+    );
+    renderApp('/library/authors');
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Use another spelling' }));
+    await user.click(await screen.findByRole('menuitemradio', { name: 'Sanderson, Brandon' }));
+    // The notice now names the picked spelling as the result.
+    expect(
+      await screen.findByText('“Brandon Sanderson” looks like Sanderson, Brandon'),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Merge into Sanderson, Brandon' }));
+    expect(await screen.findByText('Merged into Sanderson, Brandon')).toBeInTheDocument();
+    expect(calls.filter((c) => c.path === '/admin/books/merge').map((c) => c.body)).toEqual([
+      { field: 'author', sources: ['Brandon Sanderson'], target: 'Sanderson, Brandon' },
+    ]);
+    expect(add).toHaveBeenCalledWith(
+      expect.objectContaining({ title: 'Merged into Sanderson, Brandon', timeout: 0 }),
+    );
+    add.mockRestore();
+  });
+
   it('offers a failed Undo again, and names the books a partial Undo left', async () => {
     const fresh = { library_id: 1, path: 'Sanderson/Elantris' };
     const edited = { library_id: 1, path: 'Sanderson/Warbreaker' };
@@ -235,7 +264,7 @@ describe('authors', () => {
     );
     renderApp('/library/authors');
     const user = userEvent.setup();
-    await user.click(await screen.findByRole('button', { name: 'Merge authors' }));
+    await user.click(await screen.findByRole('button', { name: 'Merge into Brandon Sanderson' }));
     await screen.findByText('Merged into Brandon Sanderson');
     await user.click(screen.getByRole('button', { name: 'Undo' }));
 
@@ -263,9 +292,11 @@ describe('authors', () => {
   ] as const)('offers no Undo when a merge fails or changes no books', async (response, title) => {
     mockFetch(routes({ 'POST /admin/books/merge': response }));
     renderApp('/library/authors');
-    await userEvent.setup().click(await screen.findByRole('button', { name: 'Merge authors' }));
+    await userEvent
+      .setup()
+      .click(await screen.findByRole('button', { name: 'Merge into Brandon Sanderson' }));
     expect(await screen.findByText(title)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Merge authors' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Merge into Brandon Sanderson' })).toBeEnabled();
     expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
   });
 
@@ -314,7 +345,7 @@ describe('narrators', () => {
     ]);
     expect(screen.getByText('1 book has no narrator')).toBeInTheDocument();
     // No suggestions here: no merge notice.
-    expect(screen.queryByRole('button', { name: 'Merge narrators' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Merge into/ })).not.toBeInTheDocument();
 
     await userEvent.setup().click(cards[0]);
     await waitFor(() => expect(router.state.location.pathname).toBe('/library'));
@@ -347,7 +378,11 @@ describe('narrators', () => {
       }),
     );
     renderApp('/library/narrators');
-    await userEvent.setup().click(await screen.findByRole('button', { name: 'Merge narrators' }));
+    await userEvent
+      .setup()
+      .click(
+        await screen.findByRole('button', { name: 'Merge into Michael Kramer & Kate Reading' }),
+      );
     expect(
       await screen.findByText('Merged into Michael Kramer & Kate Reading'),
     ).toBeInTheDocument();

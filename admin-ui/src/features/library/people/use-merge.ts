@@ -86,6 +86,8 @@ export function useMerge(field: MergeField, libraryId?: number) {
         title: t('people-merge.done', { name: target }),
         description: t('people-merge.doneBody', counted(books.length, lang)),
         type: 'success',
+        // Stays until dismissed: Undo is the merge's only way back (server#672).
+        timeout: 0,
         actionProps: { children: t('people-merge.undo'), onClick: once(() => undo(target, books)) },
       });
     } catch (err) {
