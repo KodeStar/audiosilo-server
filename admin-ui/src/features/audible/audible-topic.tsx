@@ -306,8 +306,9 @@ function TitleRow({
               <Badge variant="outline">{t('audible.titles.backedUp')}</Badge>
             ) : null}
           </>
-        ) : maybeHere(x) ? (
-          // A book is already where its backup would go: it may be this title (server#670).
+        ) : x.state !== 'unavailable' && x.state !== 'gone' && maybeHere(x) ? (
+          // A book is already where its backup would go: it may be this title
+          // (server#670), as PlannedNote says (none on a title it can't back up).
           <Badge variant="outline">{t('audible.titles.maybeHere')}</Badge>
         ) : (
           <Badge variant="outline">{t('audible.titles.notHere')}</Badge>

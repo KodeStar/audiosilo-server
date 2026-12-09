@@ -4331,6 +4331,7 @@
   "audible.planned.exists.file": "Irait dans {{path}}, mais un fichier s'y trouve déjà : la sauvegarde s'arrêterait. Choisissez une destination.",
   "audible.planned.maybeHere": "Un livre se trouve déjà dans {{path}} : c'est peut-être ce titre. Ouvrez-le et associez-le, ou choisissez une destination.",
   "audible.planned.openBook": "Ouvrir le livre",
+  "audible.planned.exists.book": "Irait dans {{path}}, mais un autre livre s'y trouve déjà : la sauvegarde s'arrêterait. Choisissez une destination.",
   "audible.planned.exists.audio": "Irait dans {{path}}, mais ce dossier contient déjà de l'audio : la sauvegarde s'arrêterait. Choisissez une destination.",
   "audible.planned.error": "Impossible de déterminer où il va : {{message}}",
   "audible.planned.errorBare": "Impossible de déterminer où il va",

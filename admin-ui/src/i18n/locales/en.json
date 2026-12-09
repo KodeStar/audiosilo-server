@@ -4105,6 +4105,7 @@
   "audible.planned.exists.file": "Would go to {{path}}, but a file is already there, so the backup would stop. Choose a destination.",
   "audible.planned.maybeHere": "A book is already at {{path}}: it may be this title. Open it and match it, or choose a destination.",
   "audible.planned.openBook": "Open the book",
+  "audible.planned.exists.book": "Would go to {{path}}, but another book is already there, so the backup would stop. Choose a destination.",
   "audible.planned.exists.audio": "Would go to {{path}}, but that folder already holds audio, so the backup would stop. Choose a destination.",
   "audible.planned.error": "Couldn't work out where it goes: {{message}}",
   "audible.planned.errorBare": "Couldn't work out where it goes",

@@ -1422,29 +1422,35 @@ describe('unmatched titles, explained', () => {
         '',
       ),
     ).toEqual({
-      key: 'audible.planned.exists.file',
+      key: 'audible.planned.exists.book',
       values: { path: plan().path },
       warn: true,
       stale: false,
     });
-    expect(
-      maybeHere({
-        planned: plan({ state: 'exists', conflict: 'file', path: 'x.m4b' }),
-        dest_path: '',
-      }),
-    ).toBeUndefined();
-    // A template that names the file: the book is the file.
+    // A file at the library's root is a book of its own.
     expect(
       maybeHere({
         planned: plan({
           state: 'exists',
           conflict: 'file',
-          path: 'Ben Aaronovitch/Lies Sleeping.m4b',
-          template: '{Author}/{Title}.m4b',
+          path: 'Lies Sleeping.m4b',
+          template: '{Title}.m4b',
         }),
         dest_path: '',
       }),
-    ).toEqual({ library_id: 1, path: 'Ben Aaronovitch/Lies Sleeping.m4b' });
+    ).toEqual({ library_id: 1, path: 'Lies Sleeping.m4b' });
+    // A template that names the file: the folder holding it is the book, as the scan reads one.
+    for (const [path, template] of [
+      ['Ben Aaronovitch/Lies Sleeping.m4b', '{Author}/{Title}.m4b'],
+      ['Ben Aaronovitch/Lies Sleeping/Lies Sleeping.m4b', '{Author}/{Title}/{Title}.m4b'],
+    ]) {
+      expect(
+        maybeHere({
+          planned: plan({ state: 'exists', conflict: 'file', path, template }),
+          dest_path: '',
+        }),
+      ).toEqual({ library_id: 1, path: path.slice(0, path.lastIndexOf('/')) });
+    }
     const failed = plannedLine(
       {
         planned: plan({ state: 'error', path: '', kind: '', conflict: 'unknown variable {Nope}' }),
@@ -1523,11 +1529,9 @@ describe('unmatched titles, explained', () => {
     expect(within(rows[0]).getAllByText(/planned at the last check/).length).toBeGreaterThan(0);
     // The plan used the automatic placement; the account has a template now.
     expect(within(rows[0]).getByText(/changes at the next check/)).toBeInTheDocument();
-    // A file already there may be this title: the template names the file, so it is the book.
+    // A file already there may be this title: the book is the folder it is in.
     expect(
-      within(rows[1]).getByText(
-        /A book is already at Ben Aaronovitch\/Whispers Under Ground.m4b: it may be this title/,
-      ),
+      within(rows[1]).getByText(/A book is already at Ben Aaronovitch: it may be this title/),
     ).toBeInTheDocument();
     expect(within(rows[1]).queryByText(/changes at the next check/)).not.toBeInTheDocument();
     // An override: checked when the backup starts, no plan shown.

@@ -4331,6 +4331,7 @@
   "audible.planned.exists.file": "Andrebbe in {{path}}, ma c'è già un file, quindi il backup si fermerebbe. Scegli una destinazione.",
   "audible.planned.maybeHere": "In {{path}} c'è già un libro: potrebbe essere questo titolo. Aprilo e abbinalo, oppure scegli una destinazione.",
   "audible.planned.openBook": "Apri il libro",
+  "audible.planned.exists.book": "Andrebbe in {{path}}, ma c'è già un altro libro, quindi il backup si fermerebbe. Scegli una destinazione.",
   "audible.planned.exists.audio": "Andrebbe in {{path}}, ma quella cartella contiene già audio, quindi il backup si fermerebbe. Scegli una destinazione.",
   "audible.planned.error": "Impossibile stabilire dove va: {{message}}",
   "audible.planned.errorBare": "Impossibile stabilire dove va",

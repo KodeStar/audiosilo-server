@@ -285,9 +285,11 @@ export function maybeHere(
   const p = x.planned;
   if (!p || x.dest_path || p.state !== 'exists') return undefined;
   if (p.conflict !== 'file' && p.conflict !== 'book') return undefined;
-  // The book is the file's folder (the automatic placement, a template naming
-  // a folder), else the file itself (a template naming the file).
-  const path = /\.(m4b|m4a|mp4)$/i.test(p.template.trim()) ? p.path : relParent(p.path);
+  // The book is the folder the file is in, as the scan reads one (a folder
+  // holding audio is one book, whether a template names the folder or the
+  // file), but a file at the library's root is a book of its own. (A folder
+  // marked `collection` makes each file a book: the console can't tell.)
+  const path = p.path.includes('/') ? relParent(p.path) : p.path;
   if (!path) return undefined;
   if (x.rejected && x.match?.library_id === p.library_id && x.match.path === path) return undefined;
   return { library_id: p.library_id, path };
@@ -319,8 +321,10 @@ export function plannedLine(
   if (p.state === 'exists') {
     const book = maybeHere(x);
     if (book) return { ...line('audible.planned.maybeHere', { path: book.path }, true), book };
-    // Audio in the way, else a file (a conflict this console doesn't know reads as one).
-    return line(`audible.planned.exists.${p.conflict === 'audio' ? 'audio' : 'file'}`, {}, true);
+    // A book (the one marked Not this book), audio in the way, else a file (a
+    // conflict this console doesn't know reads as one).
+    const conflict = p.conflict === 'book' || p.conflict === 'audio' ? p.conflict : 'file';
+    return line(`audible.planned.exists.${conflict}`, {}, true);
   }
   if (p.kind === 'series_existing' && p.siblings > 0)
     return line('audible.planned.seriesExisting', { count: p.siblings });

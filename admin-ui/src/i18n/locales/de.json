@@ -4105,6 +4105,7 @@
   "audible.planned.exists.file": "Käme nach {{path}}, aber dort liegt schon eine Datei, also würde die Sicherung abbrechen. Wähle ein Ziel.",
   "audible.planned.maybeHere": "Unter {{path}} liegt schon ein Buch: Es könnte dieser Titel sein. Öffne es und ordne es zu, oder wähle ein Ziel.",
   "audible.planned.openBook": "Buch öffnen",
+  "audible.planned.exists.book": "Käme nach {{path}}, aber dort ist schon ein anderes Buch, also würde die Sicherung abbrechen. Wähle ein Ziel.",
   "audible.planned.exists.audio": "Käme nach {{path}}, aber der Ordner enthält schon Audio, also würde die Sicherung abbrechen. Wähle ein Ziel.",
   "audible.planned.error": "Konnte nicht ermitteln, wohin es kommt: {{message}}",
   "audible.planned.errorBare": "Konnte nicht ermitteln, wohin es kommt",
