@@ -591,9 +591,10 @@ func findDuplicateSets(ctx context.Context, db rowQuerier, libraryID int64, acro
 // betterCopy reports whether a is the copy worth keeping over b: betterQuality,
 // except that more chapters (easier to navigate, server#673; kept out of
 // betterQuality, which the cross-library dedup shares) win between copies of
-// one format and file shape whose bitrates round to the same kbps (sameKbps:
-// a few bytes of tags or chapter marks apart, no difference anyone hears),
-// then the one people listen to.
+// one format tier (formatTier: an m4b and an m4a are one) and file shape
+// whose bitrates round to the same kbps (sameKbps: a few bytes of tags or
+// chapter marks apart, no difference anyone hears), then the one people
+// listen to.
 func betterCopy(a, b dupRow) bool {
 	qa, qb := a.quality(), b.quality()
 	if a.chapters != b.chapters && formatTier(qa.Format) == formatTier(qb.Format) &&
