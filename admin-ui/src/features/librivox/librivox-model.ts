@@ -1,5 +1,6 @@
 import type { BridgeJob, BridgeStatus } from '@/api/types';
 import { failureCode, text } from '@/features/bridge/bridge-model';
+import { displayName } from '@/lib/format';
 
 // Library > LibriVox (LibriVox L6): what the page decides, kept out of the
 // components so the rules are tested on their own.
@@ -116,16 +117,7 @@ export function rankByLanguage<T extends { language: string }>(hits: T[], lang: 
   ];
 }
 
-const languageNames = new Map<string, Intl.DisplayNames>();
-
 /** A language tag in the console's language ("en" in English is "English"); the tag itself if unknown. */
 export function languageName(tag: string, lang: string): string {
-  if (!tag) return '';
-  try {
-    let f = languageNames.get(lang);
-    if (!f) languageNames.set(lang, (f = new Intl.DisplayNames([lang], { type: 'language' })));
-    return f.of(tag) ?? tag;
-  } catch {
-    return tag;
-  }
+  return tag ? displayName('language', tag, lang) : '';
 }

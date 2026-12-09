@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useTranslation } from 'react-i18next';
@@ -106,7 +106,9 @@ function SearchCard({
   const { t, i18n } = useTranslation();
   const [q, setQ] = useState('');
   const search = useLibrivoxSearch(q, enabled);
-  const hits = rankByLanguage(search.data?.results ?? [], i18n.resolvedLanguage ?? 'en');
+  const lang = i18n.resolvedLanguage ?? 'en';
+  // Ranked once per answer, not on each keystroke the search box redraws for.
+  const hits = useMemo(() => rankByLanguage(search.data?.results ?? [], lang), [search.data, lang]);
   return (
     <Card aria-labelledby="librivox-search-title">
       <CardHeader titleId="librivox-search-title" title={t('librivox.search.title')} />
