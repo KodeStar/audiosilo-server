@@ -33,9 +33,9 @@ import (
 // missing nor a release to announce, while the match still decides which work
 // the book is. A matched work the series lists unnumbered is listed, so holds
 // no slot. A book with neither a known work, a console match nor a position (a
-// book added since the upgrade, before anything matched it) holds the first
-// member its title names (sameTitle, server#665), that member's slot too when
-// it has one. A range
+// book added since the upgrade, before anything matched it) is the first
+// member its title names (sameTitle, server#665) in the first series naming
+// one (titledWorks), held as a known work is. A range
 // (a box set) is held too when every volume inside it is, one book each. Entries
 // are the console's railEntries: one per position, the first member there, and
 // a range entry ("1-3", an omnibus) only on a rail that numbers none of the
@@ -190,10 +190,11 @@ func Classify(series []Series, owned []OwnedBook, now time.Time, window int) []c
 			ownedWorks[b.WorkID] = true
 		}
 	}
+	titled := titledWorks(series, owned)
 	seen := map[string]bool{}
 	var out []catalog.UpcomingItem
 	for _, s := range series {
-		for _, it := range classifyOne(s, owned, ownedWorks, now, window) {
+		for _, it := range classifyOne(s, owned, ownedWorks, titled, now, window) {
 			if !seen[it.WorkID] {
 				seen[it.WorkID] = true
 				out = append(out, it)
@@ -203,7 +204,32 @@ func Classify(series []Series, owned []OwnedBook, now time.Time, window int) []c
 	return out
 }
 
-func classifyOne(s Series, owned []OwnedBook, ownedWorks map[string]bool, now time.Time, window int) []catalog.UpcomingItem {
+// titledWorks is the works the title fallback gives the books with no known
+// work, no match and no position: each book's one work, the first member its
+// title names (sameTitle) in the first series naming one, so a book is one
+// work in every series (as a work two series list is the first's), never a
+// different member in each, and a series that lists that work holds it too.
+func titledWorks(series []Series, owned []OwnedBook) map[string]bool {
+	out := map[string]bool{}
+	for _, b := range owned {
+		if b.WorkID != "" || b.Matched || b.Position > 0 || b.Title == "" {
+			continue
+		}
+	book:
+		for _, s := range series {
+			prefixes := seriesPrefixes(s.Name, b.Series)
+			for _, m := range s.Members {
+				if m.WorkID != "" && sameTitle(b.Title, m.Title, prefixes) {
+					out[m.WorkID] = true
+					break book
+				}
+			}
+		}
+	}
+	return out
+}
+
+func classifyOne(s Series, owned []OwnedBook, ownedWorks, titled map[string]bool, now time.Time, window int) []catalog.UpcomingItem {
 	members := s.Members
 	slots := entries(members)
 	// Each work's span on this series (its first numbered one).
@@ -229,23 +255,11 @@ func classifyOne(s Series, owned []OwnedBook, ownedWorks map[string]bool, now ti
 			held = append(held, span{b.Position, max(b.Position, b.PositionEnd)})
 		}
 	}
-	// An unnumbered book with no known work and no match holds the first
-	// member its title names (sameTitle), as owned for this series.
-	titled := map[string]bool{}
-	for _, b := range owned {
-		if b.WorkID != "" || b.Matched || b.Position > 0 || b.Title == "" {
-			continue
-		}
-		prefixes := seriesPrefixes(s.Name, b.Series)
-		for _, m := range members {
-			if m.WorkID == "" || !sameTitle(b.Title, m.Title, prefixes) {
-				continue
-			}
-			titled[m.WorkID] = true
-			if sp, ok := workSpan[m.WorkID]; ok {
-				held = append(held, sp)
-			}
-			break
+	// An unnumbered book with no known work and no match is the work its title
+	// names (titledWorks), held here as a known work is.
+	for w := range titled {
+		if sp, ok := workSpan[w]; ok {
+			held = append(held, sp)
 		}
 	}
 	owns := func(work string) bool { return ownedWorks[work] || titled[work] }

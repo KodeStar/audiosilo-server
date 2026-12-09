@@ -275,6 +275,28 @@ func TestClassifyTitleMatchesItsVolumeOnly(t *testing.T) {
 	check(t, Classify([]Series{s}, []OwnedBook{{WorkID: "other"}, wrong}, now, 90), "p16=released")
 }
 
+// A titled book is one work in every series: a second series listing the work
+// its title names in the first holds it, though only the first's name cuts
+// its title, and it never names a different member in the second.
+func TestClassifyTitleOneWorkAcrossSeries(t *testing.T) {
+	t.Parallel()
+	sa := Series{ID: "sa", Name: "The Stormlight Archive", Members: []catalog.MetaSeriesMember{
+		{WorkID: "w1", Position: "1", Title: "The Way of Kings", ReleaseDate: "2010"},
+		{WorkID: "w4", Position: "4", Title: "Rhythm of War", ReleaseDate: "2020"},
+	}}
+	cosmere := Series{ID: "co", Name: "Cosmere", Members: []catalog.MetaSeriesMember{
+		{WorkID: "w1", Position: "10", Title: "The Way of Kings", ReleaseDate: "2010"},
+		{WorkID: "w4", Position: "14", Title: "Rhythm of War", ReleaseDate: "2020"},
+		{WorkID: "x", Position: "15", Title: "Stormlight Archive Rhythm of War", ReleaseDate: "2021"},
+		{WorkID: "y", Position: "16", Title: "Tress", ReleaseDate: "2022"},
+	}}
+	one := OwnedBook{WorkID: "w1"}
+	four := OwnedBook{Title: "The Stormlight Archive: Rhythm of War", Series: "Stormlight"}
+	// w4 is held in Cosmere too (14), so 15 is the next volume there; x, the
+	// member the title also names in Cosmere, is not the book.
+	check(t, Classify([]Series{sa, cosmere}, []OwnedBook{one, four}, now, 90), "x=missing")
+}
+
 func TestSameTitle(t *testing.T) {
 	t.Parallel()
 	wimpy := seriesPrefixes("Diary of a Wimpy Kid")
