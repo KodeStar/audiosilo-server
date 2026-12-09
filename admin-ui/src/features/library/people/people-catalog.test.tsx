@@ -246,6 +246,7 @@ describe('authors', () => {
     const fresh = { library_id: 1, path: 'Sanderson/Elantris' };
     const edited = { library_id: 1, path: 'Sanderson/Warbreaker' };
     let undoCalls = 0;
+    const add = vi.spyOn(toast, 'add');
     const calls = mockFetch(
       routes({
         'POST /admin/books/merge': {
@@ -271,6 +272,11 @@ describe('authors', () => {
     const failed = (await screen.findByText("Couldn't undo the merge")).closest(
       '[data-slot="toast"]',
     ) as HTMLElement;
+    // The retry stays until dismissed, as the merge's Undo does.
+    expect(add).toHaveBeenCalledWith(
+      expect.objectContaining({ title: "Couldn't undo the merge", timeout: 0 }),
+    );
+    add.mockRestore();
     await user.click(within(failed).getByRole('button', { name: 'Undo' }));
     expect(await screen.findByText('Merge partly undone')).toBeInTheDocument();
     expect(

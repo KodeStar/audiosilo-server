@@ -60,7 +60,10 @@ function SuggestionNotice({
 }) {
   const { t, i18n } = useTranslation();
   const lang = i18n.resolvedLanguage ?? 'en';
-  const [target, setTarget] = useState(s.suggested);
+  // Only the admin's pick is held: until then the target follows the server's
+  // suggestion, which a later answer can change for the same names (the key).
+  const [picked, setPicked] = useState<string>();
+  const target = picked ?? s.suggested;
   const others = otherSpellings(s, target);
   const busy = merging === target;
   return (
@@ -90,7 +93,7 @@ function SuggestionNotice({
               <ChevronDown aria-hidden="true" />
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
-              <DropdownMenuRadioGroup value={target} onValueChange={(v: string) => setTarget(v)}>
+              <DropdownMenuRadioGroup value={target} onValueChange={(v: string) => setPicked(v)}>
                 {s.names.map((name) => (
                   <DropdownMenuRadioItem key={name} value={name} closeOnClick>
                     {name}
