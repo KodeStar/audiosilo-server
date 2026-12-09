@@ -78,8 +78,9 @@ func seriesPrefixes(names ...string) []string {
 			continue
 		}
 		out = append(out, k)
-		if rest, ok := strings.CutPrefix(strings.ToLower(strings.TrimSpace(n)), "the "); ok {
-			if rk := match.SeriesKey(rest); rk != "" {
+		// "the" then any white space, as the player's /^\s*the\s+/iu.
+		if f := strings.Fields(n); len(f) > 1 && strings.EqualFold(f[0], "the") {
+			if rk := match.SeriesKey(strings.Join(f[1:], " ")); rk != "" {
 				out = append(out, rk)
 			}
 		} else {
