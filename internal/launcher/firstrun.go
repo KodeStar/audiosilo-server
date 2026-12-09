@@ -294,10 +294,7 @@ func ResetAdmin(ctx context.Context, dataDir, username string, w io.Writer) erro
 	return nil
 }
 
-// auditPasswordResetCLI is reset-admin's audit action (the console words it):
-// via system, the account's username as the target, and details
-// sessions_ended (the account's sessions the new password ended) and
-// auth_code_revoked (the first-run auth code went with it).
+// auditPasswordResetCLI is reset-admin's audit action (server#674).
 const auditPasswordResetCLI = "user.password_reset_cli"
 
 // pickAdmin is the admin reset-admin resets: the one named, else the only one
