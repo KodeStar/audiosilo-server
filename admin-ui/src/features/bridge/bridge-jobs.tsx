@@ -25,6 +25,7 @@ import {
   kindName,
   listedProgress,
   podcastSubject,
+  progressCount,
   progressText,
   resultSummary,
   serverScheduled,
@@ -261,12 +262,7 @@ function JobRow({
             <span className="text-[12.5px] text-muted-foreground">
               {[
                 step && progress.last ? t('bridge.jobs.lastStep', { step }) : step,
-                progress.total
-                  ? t('bridge.jobs.count', {
-                      done: formatNumber(progress.done ?? 0, lang),
-                      total: formatNumber(progress.total, lang),
-                    })
-                  : undefined,
+                progressCount(t, progress, step, lang),
               ]
                 .filter(Boolean)
                 .join(' · ')}

@@ -25,7 +25,13 @@ import { NativeSelect } from '@/components/ui/native-select';
 import { bookRoute } from '@/lib/book-route';
 import { formatDuration, formatList, formatNumber } from '@/lib/format';
 import { cn } from '@/lib/utils';
-import { isOpen, jobGone, openProgress, progressText } from '@/features/bridge/bridge-model';
+import {
+  isOpen,
+  jobGone,
+  openProgress,
+  progressCount,
+  progressText,
+} from '@/features/bridge/bridge-model';
 import { BridgeSettingsLink, ExternalTextLink } from '@/features/bridge/generate-parts';
 import { useBridge, useTrackedJob } from '@/features/bridge/use-bridge';
 import { CardEmpty } from '@/features/settings/card-empty';
@@ -318,14 +324,9 @@ function RecordingRow({
     if (open) {
       // A parked fetch says why (the disk is full, the library is read-only).
       if (state === 'needs_attention' && reason) return { tone: 'warn', text: t(reason) };
-      const count = progress.total
-        ? t('bridge.jobs.count', {
-            done: formatNumber(progress.done ?? 0, lang),
-            total: formatNumber(progress.total, lang),
-          })
-        : '';
-      const label =
-        progressText(t, progress, lang) ?? t(`bridge.state.${state ?? r.job?.state ?? 'queued'}`);
+      const step = progressText(t, progress, lang);
+      const count = progressCount(t, progress, step, lang);
+      const label = step ?? t(`bridge.state.${state ?? r.job?.state ?? 'queued'}`);
       // With several libraries, which one it is going into (the open job is
       // the project's in any library, so not always the one picked here).
       const into =
