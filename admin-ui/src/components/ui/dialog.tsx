@@ -42,6 +42,7 @@ export function DialogContent({
   size = 'default',
   children,
   className,
+  initialFocus,
 }: {
   title: React.ReactNode;
   description?: React.ReactNode;
@@ -50,12 +51,15 @@ export function DialogContent({
   size?: 'default' | 'lg';
   children?: React.ReactNode;
   className?: string;
+  /** The element focused on open (Base UI's default: the first tabbable one, the close button). */
+  initialFocus?: React.RefObject<HTMLElement | null>;
 }) {
   const { t } = useTranslation();
   return (
     <DialogPrimitive.Portal>
       <DialogPrimitive.Backdrop className="fixed inset-0 z-80 bg-overlay data-closed:animate-out data-closed:fade-out-0 data-open:animate-in data-open:fade-in-0" />
       <DialogPrimitive.Popup
+        initialFocus={initialFocus}
         className={cn(
           'fixed z-90 flex flex-col border bg-popover text-popover-foreground shadow-overlay outline-none data-closed:animate-out data-closed:fade-out-0 data-open:animate-in data-open:fade-in-0',
           // phones: a bottom sheet
@@ -133,16 +137,19 @@ export function DialogFormFooter({
   busy,
   disabled,
   variant = 'default',
+  cancelRef,
 }: {
   submitLabel: string;
   busy: boolean;
   disabled?: boolean;
   variant?: 'default' | 'destructive';
+  /** Set to the Cancel button (a dialog that focuses it on open). */
+  cancelRef?: React.Ref<HTMLButtonElement>;
 }) {
   const { t } = useTranslation();
   return (
     <DialogFooter>
-      <DialogClose render={<Button type="button" variant="ghost" />}>
+      <DialogClose ref={cancelRef} render={<Button type="button" variant="ghost" />}>
         {t('common.cancel')}
       </DialogClose>
       <Button type="submit" variant={variant} disabled={busy || disabled}>

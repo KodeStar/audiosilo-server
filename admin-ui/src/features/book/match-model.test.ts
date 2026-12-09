@@ -8,6 +8,8 @@ import {
   lengthComparison,
   parseMatchQuery,
   scoreTone,
+  seriesSplitFrom,
+  type CompareRow,
 } from './match-model';
 
 const recording = (over: Partial<MatchRecording> = {}): MatchRecording => ({
@@ -127,5 +129,30 @@ describe('community cover', () => {
     expect(communityCover(c, recording())).toBe('https://c/work.jpg');
     expect(communityCover(c, undefined)).toBe('https://c/work.jpg');
     expect(communityCover(candidate({ cover_url: undefined }), recording())).toBe('');
+  });
+});
+
+describe('seriesSplitFrom', () => {
+  const row = (over: Partial<CompareRow> = {}): CompareRow => ({
+    field: 'series',
+    mine: 'Primal Hunter',
+    source: 'path',
+    theirs: 'The Primal Hunter',
+    same: false,
+    offered: true,
+    revert: false,
+    planned: true,
+    ...over,
+  });
+
+  it('names the series a planned rename leaves, keyed apart from the new name', () => {
+    expect(seriesSplitFrom(row())).toBe('Primal Hunter');
+    // Another spelling of the same series, no series yet, or no planned write: none.
+    expect(seriesSplitFrom(row({ mine: 'The Primal-Hunter' }))).toBeUndefined();
+    expect(seriesSplitFrom(row({ mine: '' }))).toBeUndefined();
+    expect(seriesSplitFrom(row({ planned: false }))).toBeUndefined();
+    expect(seriesSplitFrom(row({ revert: true }))).toBeUndefined();
+    expect(seriesSplitFrom(row({ field: 'title' }))).toBeUndefined();
+    expect(seriesSplitFrom(undefined)).toBeUndefined();
   });
 });

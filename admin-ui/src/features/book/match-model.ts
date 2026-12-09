@@ -12,6 +12,7 @@ import {
 } from '@/api/types';
 import type { MatchBy } from '@/api/client';
 import { ISBN } from '@/lib/book-identifiers';
+import { sameSeries } from '@/lib/series-key';
 import { checkField } from './book-model';
 
 // Display the server's proposal and collect the admin's choices.
@@ -101,6 +102,19 @@ export function compareRows(
       offered: planned || (!!theirs && !same),
     };
   });
+}
+
+/**
+ * The series a planned series write would take this book out of (server#669):
+ * its current series, when the plan files it under a name the server keys
+ * apart ("Primal Hunter" and "The Primal Hunter"), else undefined. Whether
+ * that leaves books behind is the series' count's to say.
+ */
+export function seriesSplitFrom(row: CompareRow | undefined): string | undefined {
+  if (!row || row.field !== 'series' || !row.planned || row.revert) return undefined;
+  const current = row.mine.trim();
+  if (!current || !row.theirs || sameSeries(current, row.theirs)) return undefined;
+  return current;
 }
 
 /** The cover the community has for a candidate: the recording's, else the work's ("" = none). */

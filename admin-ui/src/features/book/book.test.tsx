@@ -1118,6 +1118,108 @@ describe('match with community metadata', () => {
     });
   });
 
+  describe('a series rename that splits a series (server#669)', () => {
+    const renameTo = (current: string, next: string) => {
+      const detail = bookDetail();
+      detail.fields.series = { ...detail.fields.series, value: current };
+      const proposal: BookMatchProposal = {
+        work_id: candidate.work_id,
+        recording_id: 'r1',
+        cover_url: '',
+        cover: false,
+        match: true,
+        match_alone: false,
+        values: { series: next, series_index: '16', published: '2021' },
+        set: { series: next, series_index: '16', published: '2021' },
+        alternate_series: { values: {}, set: {} },
+      };
+      return { detail, proposal };
+    };
+
+    it('starts unticked, saying so, when other books are in the current series', async () => {
+      const { detail, proposal } = renameTo('Primal Hunter', 'The Primal Hunter');
+      const calls = mockFetch(
+        matchRoutes(detail, {
+          'GET /admin/books/match-proposal': { body: proposal },
+          'GET /admin/books/facets': { body: { total: 16 } },
+        }),
+      );
+      const { user, compare } = await openCompare();
+      expect(
+        await within(compare).findByText(
+          '15 other books are in “Primal Hunter”. Ticking moves this one to “The Primal Hunter” on its own.',
+        ),
+      ).toBeInTheDocument();
+      const count = calls.find((c) => c.path === '/admin/books/facets');
+      expect(count?.query.get('only')).toBe('total');
+      expect(count?.query.get('series')).toBe('Primal Hunter');
+      expect(count?.query.get('library_id')).toBe('1');
+      expect(within(compare).getByRole('checkbox', { name: 'Accept Series' })).not.toBeChecked();
+      // The plan that keeps the series: no new number for the new one.
+      expect(within(compare).queryByRole('checkbox', { name: 'Accept Series number' })).toBeNull();
+      await user.click(within(compare).getByRole('button', { name: 'Accept 1 field' }));
+      await waitFor(() =>
+        expect(patches(calls)[0]?.body).toEqual(
+          expect.objectContaining({ set: { published: '2021' } }),
+        ),
+      );
+    });
+
+    it('stays ticked when the book is alone in its series', async () => {
+      const { detail, proposal } = renameTo('Primal Hunter', 'The Primal Hunter');
+      mockFetch(
+        matchRoutes(detail, {
+          'GET /admin/books/match-proposal': { body: proposal },
+          'GET /admin/books/facets': { body: { total: 1 } },
+        }),
+      );
+      const { compare } = await openCompare();
+      expect(await within(compare).findByRole('button', { name: 'Accept 3 fields' })).toBeEnabled();
+      expect(within(compare).getByRole('checkbox', { name: 'Accept Series' })).toBeChecked();
+      expect(within(compare).queryByText(/other books? (is|are) in/)).toBeNull();
+    });
+
+    it('starts unticked, saying it could not check, when the count fails', async () => {
+      const { detail, proposal } = renameTo('Primal Hunter', 'The Primal Hunter');
+      mockFetch(
+        matchRoutes(detail, {
+          'GET /admin/books/match-proposal': { body: proposal },
+          'GET /admin/books/facets': { status: 400, body: { error: 'bad filter' } },
+        }),
+      );
+      const { compare } = await openCompare();
+      expect(
+        await within(compare).findByText(
+          "Couldn't check for other books in “Primal Hunter”. Ticking moves this one to “The Primal Hunter” on its own.",
+        ),
+      ).toBeInTheDocument();
+      expect(within(compare).getByRole('checkbox', { name: 'Accept Series' })).not.toBeChecked();
+      expect(within(compare).getByRole('button', { name: 'Accept 1 field' })).toBeEnabled();
+    });
+
+    it('stays ticked, asking nothing, for another spelling of the same series', async () => {
+      const { detail, proposal } = renameTo('The Primal-Hunter', 'The Primal Hunter');
+      const calls = mockFetch(
+        matchRoutes(detail, { 'GET /admin/books/match-proposal': { body: proposal } }),
+      );
+      const { compare } = await openCompare();
+      expect(within(compare).getByRole('checkbox', { name: 'Accept Series' })).toBeChecked();
+      expect(calls.some((c) => c.path === '/admin/books/facets')).toBe(false);
+    });
+  });
+
+  it('stacks each compare row with small labels for a narrow screen (server#668)', async () => {
+    mockFetch(matchRoutes(bookDetail()));
+    const { compare } = await openCompare();
+    const box = await within(compare).findByRole('checkbox', { name: 'Accept Published' });
+    const row = box.closest('tr') as HTMLElement;
+    // The tick, the field and both values are one row block, each value labelled.
+    expect(within(row).getByRole('rowheader', { name: 'Published' })).toBeInTheDocument();
+    expect(within(row).getByText('On your server')).toBeInTheDocument();
+    expect(within(row).getByText('Community')).toBeInTheDocument();
+    expect(within(row).getByText('2010')).toBeInTheDocument();
+  });
+
   it('accepts nothing until the server plan answers, and asks again after a failure', async () => {
     let fail = true;
     let release!: () => void;

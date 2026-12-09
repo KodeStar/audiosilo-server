@@ -20,6 +20,23 @@ function listFormat(lang: string): Intl.ListFormat {
   return f;
 }
 
+const displayNames = new Map<string, Intl.DisplayNames>();
+
+/**
+ * A region or language code in words in the console's language ("GB" is
+ * "United Kingdom", "de" is "German"); the code itself when Intl doesn't know it.
+ */
+export function displayName(type: 'region' | 'language', code: string, lang: string): string {
+  try {
+    const key = `${type}|${lang}`;
+    let f = displayNames.get(key);
+    if (!f) displayNames.set(key, (f = new Intl.DisplayNames([lang], { type })));
+    return f.of(code) ?? code;
+  } catch {
+    return code;
+  }
+}
+
 /** "Cover, Narrator, and ASIN": a list joined the language's way. */
 export function formatList(items: readonly string[], lang: string): string {
   return listFormat(lang).format(items);

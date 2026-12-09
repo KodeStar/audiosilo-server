@@ -892,12 +892,17 @@ export function useBookFacets(filter: BookFilter) {
   });
 }
 
-/** How many books match a filter, when only the number shows (no facet is counted). */
-export function useBookCount(filter: BookFilter) {
+/**
+ * How many books match a filter, when only the number shows (no facet is
+ * counted). It shows the last filter's count while a new one loads
+ * (`isPlaceholderData`).
+ */
+export function useBookCount(filter: BookFilter, enabled = true) {
   return useQuery({
     queryKey: keys.bookCount(filter),
     queryFn: () => api.bookCount(filter),
     placeholderData: keepPreviousData,
+    enabled,
   });
 }
 
@@ -1035,10 +1040,21 @@ export function useLibraryRoots(): Record<number, string> {
       ...librariesQuery,
       staleTime: 30_000,
       select: (libs) => Object.fromEntries(libs.map((l) => [l.id, l.root])),
-    }).data ?? NO_ROOTS
+    }).data ?? NONE_BY_ID
   );
 }
-const NO_ROOTS: Record<number, string> = {};
+const NONE_BY_ID: Record<number, string> = {};
+
+/** Each library's name by id, stable while the names don't change (as useLibraryRoots). */
+export function useLibraryNames(): Record<number, string> {
+  return (
+    useQuery({
+      ...librariesQuery,
+      staleTime: 30_000,
+      select: (libs) => Object.fromEntries(libs.map((l) => [l.id, l.name])),
+    }).data ?? NONE_BY_ID
+  );
+}
 
 /**
  * The running scan, the queue and the schedules: polled every second while

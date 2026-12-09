@@ -1,4 +1,5 @@
 import { MATCH_REGIONS } from '@/api/types';
+import { displayName } from '@/lib/format';
 
 // Audible marketplaces, as the community metadata names them ("uk", "us"...):
 // how the console words one, for the preferred-marketplace setting and beside an
@@ -25,18 +26,9 @@ export const STORES: Record<(typeof MATCH_REGIONS)[number], string> = {
   br: 'audible.com.br',
 };
 
-const names = new Map<string, Intl.DisplayNames>();
-
 /** A marketplace in words: its country in the console's language ("United Kingdom"). */
 export function regionName(region: string, lang: string): string {
-  const code = COUNTRY[region] ?? region.toUpperCase();
-  try {
-    let f = names.get(lang);
-    if (!f) names.set(lang, (f = new Intl.DisplayNames([lang], { type: 'region' })));
-    return f.of(code) ?? code;
-  } catch {
-    return code;
-  }
+  return displayName('region', COUNTRY[region] ?? region.toUpperCase(), lang);
 }
 
 /** A marketplace as a short tag beside an ASIN ("UK"). */

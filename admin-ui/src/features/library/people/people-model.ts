@@ -22,7 +22,7 @@ export function sortByDuration(people: PersonCount[]): PersonCount[] {
   return [...people].sort((a, b) => b.duration - a.duration || byName(a, b));
 }
 
-/** The spellings a merge rewrites: every name but the suggested one. */
-export function otherSpellings(s: MergeSuggestion): string[] {
-  return s.names.filter((n) => n !== s.suggested);
+/** The spellings a merge rewrites: every name but its target (the suggested one unless picked). */
+export function otherSpellings(s: MergeSuggestion, target = s.suggested): string[] {
+  return s.names.filter((n) => n !== target);
 }
