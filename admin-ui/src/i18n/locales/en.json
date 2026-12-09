@@ -1020,6 +1020,8 @@
   "book.match.same": "Same",
   "book.match.empty": "empty",
   "book.match.notProvided": "not provided",
+  "book.match.seriesSplit_one": "{{n}} other book is in “{{current}}”. Ticking moves this one to “{{next}}” on its own.",
+  "book.match.seriesSplit_other": "{{n}} other books are in “{{current}}”. Ticking moves this one to “{{next}}” on its own.",
   "book.match.back": "Other matches",
   "book.match.accept_one": "Accept {{count}} field",
   "book.match.accept_other": "Accept {{count}} fields",

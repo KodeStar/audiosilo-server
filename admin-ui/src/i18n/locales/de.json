@@ -1020,6 +1020,8 @@
   "book.match.same": "Gleich",
   "book.match.empty": "leer",
   "book.match.notProvided": "nicht angegeben",
+  "book.match.seriesSplit_one": "{{n}} weiteres Buch ist in „{{current}}“. Ein Häkchen verschiebt dieses allein nach „{{next}}“.",
+  "book.match.seriesSplit_other": "{{n}} weitere Bücher sind in „{{current}}“. Ein Häkchen verschiebt dieses allein nach „{{next}}“.",
   "book.match.back": "Andere Treffer",
   "book.match.accept_one": "{{count}} Feld übernehmen",
   "book.match.accept_other": "{{count}} Felder übernehmen",
