@@ -366,6 +366,9 @@ func TestTitleMatch(t *testing.T) {
 		{"The Jungle Book 2", "The Jungle Book 2", "14", jb, titleExact},
 		{"The Jungle Book 2", "The Jungle Book 3", "", jb, titleNone},
 		{"The Jungle Book 2", "The Jungle Book", "1", jb, titleNone},
+		// A series named "... Book" keeps its "Book": the prefix is cut first.
+		{"Jungle Book 2", "The Jungle Book 2", "2", seriesPrefixes("The Jungle Book"), titleLoose},
+		{"Jungle Book 2", "The Jungle Book 3", "3", seriesPrefixes("The Jungle Book"), titleNone},
 		{"Notebook 2", "Notebook 3", "", nil, titleNone}, // "Book" only as a word of its own
 		{"", "Hard Luck", "", wimpy, titleNone},
 		{"!!!", "???", "", nil, titleNone},

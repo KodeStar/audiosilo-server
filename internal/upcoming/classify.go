@@ -95,8 +95,10 @@ func seriesPrefixes(names ...string) []string {
 
 // titleParts is a title as the title fallback reads it: its key
 // (match.SeriesKey: letters and digits, lower case), its trailing "Book <n>"'s
-// number (0 for none), and its rest: the key of the title without that
-// "Book <n>", with a series prefix cut (the longest that fits).
+// number (0 for none), and its rest: the key with a series prefix cut (the
+// longest that fits), then that "Book <n>" dropped. The prefix goes first, so
+// a series whose name ends in "Book" keeps its own word: "Jungle Book 2" in
+// "The Jungle Book" leaves "2", as "The Jungle Book 2" does.
 type titleParts struct {
 	key, rest string
 	book      int
@@ -104,17 +106,17 @@ type titleParts struct {
 
 func readTitle(title string, prefixes []string) titleParts {
 	t := titleParts{key: match.SeriesKey(title)}
-	stem := title
-	if m := bookNumber.FindStringSubmatchIndex(title); m != nil {
-		if n, err := strconv.Atoi(title[m[2]:m[3]]); err == nil && n > 0 {
-			stem, t.book = title[:m[0]], n
-		}
-	}
-	t.rest = match.SeriesKey(stem)
+	t.rest = t.key
 	for _, p := range prefixes {
 		if rest, ok := strings.CutPrefix(t.rest, p); ok {
 			t.rest = rest
 			break
+		}
+	}
+	if m := bookNumber.FindStringSubmatchIndex(title); m != nil {
+		if n, err := strconv.Atoi(title[m[2]:m[3]]); err == nil && n > 0 {
+			t.book = n
+			t.rest = strings.TrimSuffix(t.rest, match.SeriesKey(title[m[0]:]))
 		}
 	}
 	return t
