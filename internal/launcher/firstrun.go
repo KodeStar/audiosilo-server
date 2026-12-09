@@ -269,14 +269,9 @@ func ResetAdmin(ctx context.Context, dataDir, username string, w io.Writer) erro
 		}
 		return err
 	}
-	// The console's Audit log shows the reset (server#674): whoever has the
-	// server's terminal can take over an admin account, and the other admins
-	// should see that it happened. A failed write is a warning: the password
-	// is set, and the person holding it needs it printed.
-	auditErr := catalog.New(db, time.Now).RecordAudit(ctx, catalog.AuditEvent{
-		Via: catalog.ViaSystem, Action: auditPasswordResetCLI, Target: u.Username,
-		Details: map[string]any{"sessions_ended": ended, "auth_code_revoked": revoked},
-	})
+	// The password is printed before anything else is written: it is set, and
+	// the person holding it needs it even if the audit write below waits out a
+	// busy database (5 s) and the run is stopped meanwhile.
 	p := func(format string, a ...any) { _, _ = fmt.Fprintf(w, format, a...) }
 	p("New password for the admin account %q:\n\n  %s\n\n", u.Username, password)
 	p("Sign in to the admin console with it. Every session that used the old password\n")
@@ -286,6 +281,13 @@ func ResetAdmin(ctx context.Context, dataDir, username string, w io.Writer) erro
 		p("\nThe auth code printed at first start no longer works either: invite a device\n")
 		p("from People in the console.\n")
 	}
+	// The console's Audit log shows the reset (server#674): whoever has the
+	// server's terminal can take over an admin account, and the other admins
+	// should see that it happened. A failed write is a warning, the reset stands.
+	auditErr := catalog.New(db, time.Now).RecordAudit(ctx, catalog.AuditEvent{
+		Via: catalog.ViaSystem, Action: auditPasswordResetCLI, Target: u.Username,
+		Details: map[string]any{"sessions_ended": ended, "auth_code_revoked": revoked},
+	})
 	if auditErr != nil {
 		p("\nWarning: recording this reset in the console's Audit log failed: %v\n", auditErr)
 	} else {
