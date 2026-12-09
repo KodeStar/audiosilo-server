@@ -4871,7 +4871,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   so the retries of a start whose migrations failed part way never push out the copy of the database
   as the older server left it); a failed copy is a warning and the start carries on. **Audit log** (`catalog/audit.go`,
   `api/handlers_audit.go`): `audit_events` (0019; actor id + name copied, no FK; `via` session/api/system;
-  no IP), written by `API.audit` after an admin change succeeds (best effort), kept 365 days / 100k rows
+  no IP), written by `API.audit` after an admin change succeeds (best effort) and by `reset-admin` (`user.password_reset_cli`, see First-run setup), kept 365 days / 100k rows
   (`PruneAudit`, daily in `launcher.retention`); scans and job cancels are not audited (Jobs history has
   them), backup downloads are. Never a secret in details: a password change reads `set`/`cleared`, a
   destination's address and secret only as `address_changed`/`secret_changed`. **Notifications**
