@@ -62,7 +62,7 @@ export function ConfirmDialog({
       >
         {open ? (
           <ConfirmBody
-            cancelRef={focusCancel ? cancelRef : undefined}
+            cancelRef={cancelRef}
             confirmLabel={confirmLabel}
             destructive={destructive}
             typeToConfirm={typeToConfirm}

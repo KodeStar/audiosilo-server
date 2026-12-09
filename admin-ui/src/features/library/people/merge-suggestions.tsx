@@ -61,7 +61,7 @@ function SuggestionNotice({
   const { t, i18n } = useTranslation();
   const lang = i18n.resolvedLanguage ?? 'en';
   const [target, setTarget] = useState(s.suggested);
-  const others = otherSpellings({ ...s, suggested: target });
+  const others = otherSpellings(s, target);
   const busy = merging === target;
   return (
     <Notice

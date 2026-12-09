@@ -32,7 +32,7 @@ import {
   type GenerateResult,
 } from './generate-model';
 import { ExternalTextLink } from './generate-parts';
-import { isOpen, progressText } from './bridge-model';
+import { isOpen, progressCount, progressText } from './bridge-model';
 
 /**
  * Where a `sidecars.generate` (or `sidecars.describe`, `chapters.detect`,
@@ -173,12 +173,7 @@ export function GenerateStatus({ job, uiUrl }: { job: BridgeJob; uiUrl?: string 
         : t('bridge.generate.starting');
   const facts = [
     stage,
-    p.total
-      ? t('bridge.jobs.count', {
-          done: formatNumber(p.done ?? 0, lang),
-          total: formatNumber(p.total, lang),
-        })
-      : undefined,
+    progressCount(t, p, undefined, lang),
     p.etaSeconds
       ? t('bridge.generate.eta', { time: formatDuration(roundEta(p.etaSeconds), lang) })
       : undefined,

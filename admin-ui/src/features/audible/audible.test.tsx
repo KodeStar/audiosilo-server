@@ -1404,13 +1404,12 @@ describe('unmatched titles, explained', () => {
         plannedLine({ planned: plan({ state: 'exists', conflict }), dest_path: '' }, ''),
       ).toMatchObject({ key: 'audible.planned.maybeHere', values: { path: book.path }, book });
     }
-    expect(
-      plannedLine({ planned: plan({ state: 'exists', conflict: 'audio' }), dest_path: '' }, ''),
-    ).toEqual(expect.not.objectContaining({ book: expect.anything() }));
-    expect(
-      plannedLine({ planned: plan({ state: 'exists', conflict: 'audio' }), dest_path: '' }, '')
-        ?.key,
-    ).toBe('audible.planned.exists.audio');
+    const audio = plannedLine(
+      { planned: plan({ state: 'exists', conflict: 'audio' }), dest_path: '' },
+      '',
+    );
+    expect(audio).toMatchObject({ key: 'audible.planned.exists.audio' });
+    expect(audio).not.toHaveProperty('book');
     // Not the book the admin marked Not this book, nor a file at the library's root.
     expect(
       plannedLine(
