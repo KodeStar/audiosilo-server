@@ -20,11 +20,14 @@ export function overflowEdges(
  * off at a tab's edge read as all there is). A callback, so a strip mounted
  * later (the sub bar's sections after a book page's crumbs) is marked too.
  * Module-level, so its identity never changes and React runs it once per strip.
+ * A strip that doesn't scroll at a width (Settings' topics, a column from md
+ * up) is marked at neither edge: its overflow shows as it is.
  */
 export function markOverflowEdges(el: HTMLElement | null) {
   if (!el) return;
   const mark = () => {
-    const { start, end } = overflowEdges(el);
+    const scrolls = getComputedStyle(el).overflowX !== 'visible';
+    const { start, end } = scrolls ? overflowEdges(el) : { start: false, end: false };
     el.toggleAttribute('data-more-start', start);
     el.toggleAttribute('data-more-end', end);
   };
@@ -34,8 +37,20 @@ export function markOverflowEdges(el: HTMLElement | null) {
   const ro = new ResizeObserver(mark);
   ro.observe(el);
   for (const child of el.children) ro.observe(child);
+  // Items come and go while the strip stays (the sub bar's sections on another
+  // destination, Settings' module topics once the settings load): each is
+  // watched from when it comes, and let go of when it goes.
+  const mo = new MutationObserver((records) => {
+    for (const r of records) {
+      for (const n of r.removedNodes) if (n instanceof Element) ro.unobserve(n);
+      for (const n of r.addedNodes) if (n instanceof Element) ro.observe(n);
+    }
+    mark();
+  });
+  mo.observe(el, { childList: true });
   return () => {
     el.removeEventListener('scroll', mark);
     ro.disconnect();
+    mo.disconnect();
   };
 }
