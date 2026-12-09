@@ -252,6 +252,14 @@ func TestClassifyTitleHoldsUnnumberedBook(t *testing.T) {
 	numbered := hardLuck
 	numbered.Position = 10
 	check(t, Classify([]Series{s}, []OwnedBook{seven, numbered}, now, 90), "w8=missing", "w9=missing")
+
+	// The series name after the title (edge QA, server#665): "Hard Luck -
+	// Diary of a Wimpy Kid, Book 8" holds 8 as the prefixed title does.
+	suffixed := OwnedBook{Title: "Hard Luck - Diary of a Wimpy Kid, Book 8", Series: "Diary of a Wimpy Kid"}
+	check(t, Classify([]Series{s}, []OwnedBook{seven, suffixed}, now, 90), "w9=missing")
+	// Its "Book 8" still binds it to 8: as Book 9 it holds nothing.
+	suffixed.Title = "Hard Luck - Diary of a Wimpy Kid, Book 9"
+	check(t, Classify([]Series{s}, []OwnedBook{seven, suffixed}, now, 90), "w8=missing")
 }
 
 // The series name is cut with or without "The", so "The Primal Hunter 16: A
@@ -372,6 +380,27 @@ func TestTitleMatch(t *testing.T) {
 		{"Notebook 2", "Notebook 3", "", nil, titleNone}, // "Book" only as a word of its own
 		{"", "Hard Luck", "", wimpy, titleNone},
 		{"!!!", "???", "", nil, titleNone},
+		// The series name may also end the title, before its "Book <n>".
+		{"Hard Luck - Diary of a Wimpy Kid, Book 8", "Hard Luck", "8", wimpy, titleLoose},
+		{"Hard Luck - Diary of a Wimpy Kid, Book 8", "Hard Luck", "7", wimpy, titleNone},
+		{"The Meltdown: Diary of a Wimpy Kid Book 13", "Diary of a Wimpy Kid: The Meltdown (Book 13)", "13", wimpy, titleLoose},
+		{"The Meltdown: Diary of a Wimpy Kid Book 13", "Diary of a Wimpy Kid: The Meltdown (Book 13)", "12", wimpy, titleNone},
+		{"Hard Luck, Diary of a Wimpy Kid", "Hard Luck", "8", wimpy, titleLoose},
+		{"Hard Luck Diary of a Wimpy Kid", "Hard Luck", "", wimpy, titleLoose},
+		{"Hard Luck", "Hard Luck - Diary of a Wimpy Kid", "8", wimpy, titleLoose},
+		{"Hard Luck - The Diary of a Wimpy Kid, Book 8", "Hard Luck", "8", wimpy, titleLoose},
+		{"Last Ride - The Primal Hunter, Book 16", "Last Ride", "16", ph, titleLoose},
+		{"Last Ride: Primal Hunter Book 16", "The Primal Hunter: Last Ride", "16", ph, titleLoose},
+		// Neither a prefix nor a suffix: only "Book <n>" is read.
+		{"Cabin Fever (Book 6)", "Cabin Fever", "6", wimpy, titleLoose},
+		{"Cabin Fever", "The Long Haul", "9", wimpy, titleNone},
+		// A title that is only the series name keeps its key.
+		{"Diary of a Wimpy Kid", "Diary of a Wimpy Kid", "1", wimpy, titleExact},
+		{"Diary of a Wimpy Kid", "Hard Luck", "8", wimpy, titleNone},
+		// Mid-title or inside a word, the name stays.
+		{"Hard Luck: Diary of a Wimpy Kid Extras", "Hard Luck Extras", "", wimpy, titleNone},
+		{"Hard Luck: Diary of a Wimpy Kid Extras", "Hard Luck", "8", wimpy, titleNone},
+		{"Redwing", "Red", "", seriesPrefixes("Wing"), titleNone},
 	} {
 		if got := titleMatch(tc.book, tc.member, tc.pos, tc.prefixes); got != tc.want {
 			t.Errorf("titleMatch(%q, %q, %q) = %v, want %v", tc.book, tc.member, tc.pos, got, tc.want)
