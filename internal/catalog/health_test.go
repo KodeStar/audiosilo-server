@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"testing"
 
@@ -360,6 +361,56 @@ func TestDuplicatePageBookBound(t *testing.T) {
 	// A caller that doesn't page gets every group (up to 500) at once, as before.
 	if all, err := c.DuplicateGroups(ctx, lib.ID, false, false); err != nil || len(all) != 2 {
 		t.Fatalf("unpaged = %d groups (%v), want 2", len(all), err)
+	}
+}
+
+// TestDuplicateKeepsMoreChapters (server#673): between copies equal in format,
+// files and bitrate the one with more chapters is worth keeping, even over the
+// copy people listen to; quality still beats chapters, and equal chapters fall
+// to listeners.
+func TestDuplicateKeepsMoreChapters(t *testing.T) {
+	t.Parallel()
+	c, ctx := newTestCatalog(t)
+	lib, _ := c.CreateLibrary(ctx, Library{Name: "L", Root: "/tmp/l"})
+	uid := seedUser(t, c, ctx)
+	chapters := func(n int) []metadata.Chapter {
+		out := make([]metadata.Chapter, n)
+		for i := range out {
+			out[i] = metadata.Chapter{Index: i, Title: fmt.Sprint(i + 1)}
+		}
+		return out
+	}
+	for _, b := range []*Book{
+		// Same audio and quality: 14 chapters (listened to) against 79.
+		{LibraryID: lib.ID, RelPath: "A few", Title: "Dune", Author: "Frank Herbert", Format: "m4b", ContentHash: "h1", Size: 100, Duration: 3600, Chapters: chapters(14)},
+		{LibraryID: lib.ID, RelPath: "B many", Title: "Dune", Author: "Frank Herbert", Format: "m4b", ContentHash: "h1", Size: 100, Duration: 3600, Chapters: chapters(79)},
+		// An m4b with fewer chapters still beats an mp3 with more.
+		{LibraryID: lib.ID, RelPath: "C m4b", Title: "Emma", Author: "Jane Austen", Format: "m4b", ContentHash: "h2", Size: 50, Duration: 600, Chapters: chapters(2)},
+		{LibraryID: lib.ID, RelPath: "D mp3", Title: "Emma", Author: "Jane Austen", Format: "mp3", ContentHash: "h2", Size: 50, Duration: 600, Chapters: chapters(30)},
+		// Equal chapters: the one listened to.
+		{LibraryID: lib.ID, RelPath: "E quiet", Title: "Ulysses", Author: "James Joyce", Format: "m4b", ContentHash: "h3", Size: 70, Duration: 900, Chapters: chapters(5)},
+		{LibraryID: lib.ID, RelPath: "F heard", Title: "Ulysses", Author: "James Joyce", Format: "m4b", ContentHash: "h3", Size: 70, Duration: 900, Chapters: chapters(5)},
+	} {
+		if _, err := c.UpsertBook(ctx, b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, path := range []string{"A few", "F heard"} {
+		if _, err := c.SaveProgress(ctx, uid, Progress{Ref: Ref{LibraryID: lib.ID, Path: path}, Position: 5, Duration: 900}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	groups, err := c.DuplicateGroups(ctx, lib.ID, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept := map[string]string{} // title -> the kept copy
+	for _, g := range groups {
+		kept[g.Books[0].Title] = g.Books[0].Path
+	}
+	want := map[string]string{"Dune": "B many", "Emma": "C m4b", "Ulysses": "F heard"}
+	if !maps.Equal(kept, want) {
+		t.Fatalf("kept copies = %v, want %v", kept, want)
 	}
 }
 
