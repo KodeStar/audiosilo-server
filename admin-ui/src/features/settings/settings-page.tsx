@@ -45,10 +45,10 @@ import { Button, buttonVariants } from '@/components/ui/button';
 import { Card, CardHeader } from '@/components/ui/card';
 import { counted, formatDate, formatNumber, formatRecent } from '@/lib/format';
 import { toastError } from '@/lib/errors';
+import { markOverflowEdges } from '@/lib/overflow-edges';
 import { regionOptions } from '@/lib/regions';
 import { DEFAULT_SERVER_NAME } from '@/lib/server-label';
 import { toast } from '@/lib/toast';
-import { useOverflowEdges } from '@/lib/use-overflow-edges';
 import { cn } from '@/lib/utils';
 import { activeMirror, mirrorLook } from '@/features/health/system-model';
 import {
@@ -116,8 +116,6 @@ export function SettingsPage() {
 
 function SettingsContent() {
   const { t } = useTranslation();
-  // On a phone the topics scroll sideways: an edge with more fades out.
-  const topicsRef = useOverflowEdges();
   const { topic: asked = 'general' } = useSearch({ strict: false }) as { topic?: SettingsPage };
   const settings = useSettings();
   const navigate = useNavigate();
@@ -148,8 +146,9 @@ function SettingsContent() {
     <Page>
       <PageHead title={t('settings.title')} description={t('settings.description')} />
       <div className="grid grid-cols-1 gap-6 md:grid-cols-[210px_minmax(0,1fr)]">
+        {/* On a phone the topics scroll sideways: an edge with more fades out. */}
         <nav
-          ref={topicsRef}
+          ref={markOverflowEdges}
           aria-label={t('settings.topics')}
           className="fade-edges -mx-4 flex gap-1 overflow-x-auto px-4 pb-1 md:mx-0 md:flex-col md:overflow-visible md:p-0"
         >

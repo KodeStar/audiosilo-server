@@ -1,5 +1,3 @@
-import { useCallback } from 'react';
-
 /** Below a pixel of room past an edge is none (scroll positions are fractional). */
 const SLACK = 1;
 
@@ -21,24 +19,23 @@ export function overflowEdges(
  * so the `fade-edges` class fades them out (server#675: on a phone, a strip cut
  * off at a tab's edge read as all there is). A callback, so a strip mounted
  * later (the sub bar's sections after a book page's crumbs) is marked too.
+ * Module-level, so its identity never changes and React runs it once per strip.
  */
-export function useOverflowEdges() {
-  return useCallback((el: HTMLElement | null) => {
-    if (!el) return;
-    const mark = () => {
-      const { start, end } = overflowEdges(el);
-      el.toggleAttribute('data-more-start', start);
-      el.toggleAttribute('data-more-end', end);
-    };
-    mark();
-    el.addEventListener('scroll', mark, { passive: true });
-    // The strip and its items: a label or a badge that changes size moves the edge.
-    const ro = new ResizeObserver(mark);
-    ro.observe(el);
-    for (const child of el.children) ro.observe(child);
-    return () => {
-      el.removeEventListener('scroll', mark);
-      ro.disconnect();
-    };
-  }, []);
+export function markOverflowEdges(el: HTMLElement | null) {
+  if (!el) return;
+  const mark = () => {
+    const { start, end } = overflowEdges(el);
+    el.toggleAttribute('data-more-start', start);
+    el.toggleAttribute('data-more-end', end);
+  };
+  mark();
+  el.addEventListener('scroll', mark, { passive: true });
+  // The strip and its items: a label or a badge that changes size moves the edge.
+  const ro = new ResizeObserver(mark);
+  ro.observe(el);
+  for (const child of el.children) ro.observe(child);
+  return () => {
+    el.removeEventListener('scroll', mark);
+    ro.disconnect();
+  };
 }

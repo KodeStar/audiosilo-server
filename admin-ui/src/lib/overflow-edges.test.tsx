@@ -1,5 +1,5 @@
 import { render } from '@testing-library/react';
-import { overflowEdges, useOverflowEdges } from './use-overflow-edges';
+import { markOverflowEdges, overflowEdges } from './overflow-edges';
 
 // jsdom lays nothing out: the strip's widths and scroll are set by hand.
 
@@ -21,13 +21,13 @@ describe('overflowEdges', () => {
 
 function Strip() {
   return (
-    <nav ref={useOverflowEdges()} data-testid="strip">
+    <nav ref={markOverflowEdges} data-testid="strip">
       <a href="#a">A</a>
     </nav>
   );
 }
 
-describe('useOverflowEdges', () => {
+describe('markOverflowEdges', () => {
   it('marks the strip and follows its scroll', () => {
     const scrollWidth = vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockReturnValue(502);
     const clientWidth = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(356);
