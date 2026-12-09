@@ -322,6 +322,13 @@ describe('progress codes (server#224)', () => {
     const p = { done: 7, total: 61 };
     expect(progressCount(t, p, 'Downloading section 7 of 61', 'en')).toBeUndefined();
     expect(progressCount(t, { done: 1, total: 1200 }, 'Section 1 of 1.200', 'de')).toBeUndefined();
+    // The section under way, one past those done (the LibriVox fetch's).
+    expect(progressCount(t, p, 'Downloading section 8 of 61', 'en')).toBeUndefined();
+    expect(progressCount(t, { done: 60, total: 61 }, 'Section 61 of 61', 'en')).toBeUndefined();
+    // A step naming the total alone keeps the count of those done.
+    expect(progressCount(t, p, 'Checking 61 files', 'en')).toBe(
+      'bridge.jobs.count {"done":"7","total":"61"}',
+    );
     // A step with no numbers, or other ones, keeps the count.
     expect(progressCount(t, p, 'Placing the book', 'en')).toBe(
       'bridge.jobs.count {"done":"7","total":"61"}',
