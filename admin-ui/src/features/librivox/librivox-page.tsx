@@ -289,6 +289,9 @@ function RecordingRow({
   const job = gone ? undefined : tracked.data;
   const open = job ? isOpen(job.state) : r.job !== null;
   const state = job?.state;
+  // The Add button's guards hold while its confirm asks: a fetch opened
+  // meanwhile (another admin's) or a Bridge that stopped taking them closes it.
+  if (confirming && !busy && (Boolean(block) || open)) setConfirming(false);
   const ended = gone || (state !== undefined && !isOpen(state));
   // A job that ends (or is gone) moves the recording (done: it is in the
   // library now), so the work is asked again. The server records a done
