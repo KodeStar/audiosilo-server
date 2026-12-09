@@ -1071,6 +1071,7 @@
   "book.match.seriesSplit_one": "C'è {{n}} altro libro in «{{current}}». Spuntandolo, questo passa da solo a «{{next}}».",
   "book.match.seriesSplit_many": "Ci sono altri {{n}} libri in «{{current}}». Spuntandolo, questo passa da solo a «{{next}}».",
   "book.match.seriesSplit_other": "Ci sono altri {{n}} libri in «{{current}}». Spuntandolo, questo passa da solo a «{{next}}».",
+  "book.match.seriesSplitUnknown": "Non è stato possibile verificare se ci sono altri libri in «{{current}}». Spuntandolo, questo passa da solo a «{{next}}».",
   "book.match.back": "Altri abbinamenti",
   "book.match.accept_one": "Accetta {{count}} campo",
   "book.match.accept_other": "Accetta {{count}} campi",

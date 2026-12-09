@@ -327,22 +327,30 @@ function MatchCompare({
   // A count still loading (or the last proposal's, shown while this one's loads).
   const checkingSplit =
     splitFrom !== undefined && (seriesCount.isPending || seriesCount.isPlaceholderData);
-  // The count includes this book; a count that failed leaves the plan as it is.
+  // The count includes this book. One that failed can't say the book is alone:
+  // the rename starts unticked all the same, saying it couldn't check.
+  const countFailed =
+    splitFrom !== undefined && seriesCount.isError && seriesCount.data === undefined;
   const siblings = splitFrom !== undefined ? Math.max(0, (seriesCount.data ?? 1) - 1) : 0;
-  const take = { ...choices, series: choices.series ?? (siblings > 0 ? false : undefined) };
+  const take = {
+    ...choices,
+    series: choices.series ?? (siblings > 0 || countFailed ? false : undefined),
+  };
   const rows = proposal ? compareRows(detail.fields, proposal, take.series) : [];
   const ticks = new Set(
     rows.filter((r) => r.offered && (take[r.field] ?? r.planned)).map((r) => r.field),
   );
   const seriesNote =
-    siblings > 0 && splitFrom ? (
+    splitFrom && (siblings > 0 || countFailed) ? (
       <span className="mt-1 block text-[12px] font-normal text-warning">
-        {t('book.match.seriesSplit', {
-          count: siblings,
-          n: formatNumber(siblings, lang),
-          current: splitFrom,
-          next: planSeries?.theirs,
-        })}
+        {countFailed
+          ? t('book.match.seriesSplitUnknown', { current: splitFrom, next: planSeries?.theirs })
+          : t('book.match.seriesSplit', {
+              count: siblings,
+              n: formatNumber(siblings, lang),
+              current: splitFrom,
+              next: planSeries?.theirs,
+            })}
       </span>
     ) : undefined;
   const coverUrl = proposal?.cover_url ?? communityCover(picked, rec);

@@ -1179,6 +1179,24 @@ describe('match with community metadata', () => {
       expect(within(compare).queryByText(/other books? (is|are) in/)).toBeNull();
     });
 
+    it('starts unticked, saying it could not check, when the count fails', async () => {
+      const { detail, proposal } = renameTo('Primal Hunter', 'The Primal Hunter');
+      mockFetch(
+        matchRoutes(detail, {
+          'GET /admin/books/match-proposal': { body: proposal },
+          'GET /admin/books/facets': { status: 400, body: { error: 'bad filter' } },
+        }),
+      );
+      const { compare } = await openCompare();
+      expect(
+        await within(compare).findByText(
+          "Couldn't check for other books in “Primal Hunter”. Ticking moves this one to “The Primal Hunter” on its own.",
+        ),
+      ).toBeInTheDocument();
+      expect(within(compare).getByRole('checkbox', { name: 'Accept Series' })).not.toBeChecked();
+      expect(within(compare).getByRole('button', { name: 'Accept 1 field' })).toBeEnabled();
+    });
+
     it('stays ticked, asking nothing, for another spelling of the same series', async () => {
       const { detail, proposal } = renameTo('The Primal-Hunter', 'The Primal Hunter');
       const calls = mockFetch(

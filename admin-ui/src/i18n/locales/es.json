@@ -1071,6 +1071,7 @@
   "book.match.seriesSplit_one": "Hay {{n}} libro más en «{{current}}». Si lo marcas, este pasa solo a «{{next}}».",
   "book.match.seriesSplit_many": "Hay {{n}} libros más en «{{current}}». Si lo marcas, este pasa solo a «{{next}}».",
   "book.match.seriesSplit_other": "Hay {{n}} libros más en «{{current}}». Si lo marcas, este pasa solo a «{{next}}».",
+  "book.match.seriesSplitUnknown": "No se pudo comprobar si hay más libros en «{{current}}». Si lo marcas, este pasa solo a «{{next}}».",
   "book.match.back": "Otras coincidencias",
   "book.match.accept_one": "Aceptar {{count}} campo",
   "book.match.accept_other": "Aceptar {{count}} campos",
