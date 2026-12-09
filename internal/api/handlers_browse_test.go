@@ -73,19 +73,10 @@ func (e *browseEnv) get(t *testing.T, path, tok string, out any) string {
 }
 
 type peopleBody struct {
-	Authors   []catalog.PersonCount `json:"authors"`
-	Narrators []catalog.PersonCount `json:"narrators"`
-	Unknown   int                   `json:"unknown"`
-	// TotalBooks is the pointer so a missing field fails, not reads 0.
-	TotalBooks *int `json:"total_books"`
-}
-
-// totalBooks is a people body's total_books, -1 when it is missing.
-func (p peopleBody) totalBooks() int {
-	if p.TotalBooks == nil {
-		return -1
-	}
-	return *p.TotalBooks
+	Authors    []catalog.PersonCount `json:"authors"`
+	Narrators  []catalog.PersonCount `json:"narrators"`
+	Unknown    int                   `json:"unknown"`
+	TotalBooks int                   `json:"total_books"`
 }
 
 // TestBrowsePeopleScoped: a share-scoped member's authors/narrators count only
@@ -103,8 +94,8 @@ func TestBrowsePeopleScoped(t *testing.T) {
 		t.Fatalf("member authors = %+v unknown=%d, want %+v unknown=1", got.Authors, got.Unknown, want)
 	}
 	// total_books counts the grant's books only (fe#614): A1, A2 and the blank one.
-	if got.totalBooks() != 3 {
-		t.Fatalf("member authors total_books = %d, want 3 (the grant's books)", got.totalBooks())
+	if got.TotalBooks != 3 {
+		t.Fatalf("member authors total_books = %d, want 3 (the grant's books)", got.TotalBooks)
 	}
 	if strings.Contains(body, "merge_suggestions") || strings.Contains(body, "Bob") {
 		t.Fatalf("member authors leaked admin data or an out-of-grant author: %s", body)
@@ -114,8 +105,8 @@ func TestBrowsePeopleScoped(t *testing.T) {
 	if want := []catalog.PersonCount{{Name: "Ned", Books: 1, Duration: 200}, {Name: "Nora", Books: 1, Duration: 100}}; !reflect.DeepEqual(got.Narrators, want) || got.Unknown != 1 {
 		t.Fatalf("member narrators = %+v unknown=%d", got.Narrators, got.Unknown)
 	}
-	if got.totalBooks() != 3 {
-		t.Fatalf("member narrators total_books = %d, want 3", got.totalBooks())
+	if got.TotalBooks != 3 {
+		t.Fatalf("member narrators total_books = %d, want 3", got.TotalBooks)
 	}
 
 	got = peopleBody{}
@@ -124,8 +115,8 @@ func TestBrowsePeopleScoped(t *testing.T) {
 		t.Fatalf("admin authors = %+v unknown=%d", got.Authors, got.Unknown)
 	}
 	// Every book of this library, none of the other's.
-	if got.totalBooks() != 5 {
-		t.Fatalf("admin authors total_books = %d, want 5", got.totalBooks())
+	if got.TotalBooks != 5 {
+		t.Fatalf("admin authors total_books = %d, want 5", got.TotalBooks)
 	}
 	got = peopleBody{}
 	e.get(t, base+"/narrators", e.adminTok, &got)

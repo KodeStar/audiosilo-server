@@ -881,9 +881,8 @@ type PeopleAggregate struct {
 	People      []PersonCount
 	Suggestions []MergeSuggestion
 	Unknown     int // books whose field names nobody (blank, or only joiners)
-	// Books is the aggregate's book count: each book carries one credit, so
-	// the whole credits' counts plus Unknown. Summing People's counts is more
-	// for a co-credited book, which counts for each person it names (fe#614).
+	// Books is the books the aggregate covers, each once (People's counts can
+	// sum to more: a co-credited book counts for each name, fe#614).
 	Books int
 }
 
