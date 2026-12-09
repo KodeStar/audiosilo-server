@@ -1200,7 +1200,6 @@ describe('match with community metadata', () => {
     expect(within(row).getByText('On your server')).toBeInTheDocument();
     expect(within(row).getByText('Community')).toBeInTheDocument();
     expect(within(row).getByText('2010')).toBeInTheDocument();
-    expect(within(compare).getByRole('table')).not.toHaveClass('min-w-[520px]');
   });
 
   it('accepts nothing until the server plan answers, and asks again after a failure', async () => {

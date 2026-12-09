@@ -1,7 +1,7 @@
 import { useCallback, useRef, useState } from 'react';
 import { Radio } from '@base-ui/react/radio';
 import { RadioGroup } from '@base-ui/react/radio-group';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import {
   ArrowRight,
@@ -17,9 +17,9 @@ import { ApiError, api, type MatchBy } from '@/api/client';
 import {
   cachedCommunityCover,
   invalidateBookCover,
-  keys,
   settleBookEdit,
   useAdminBook,
+  useBookCount,
   useCommunityCover,
   useMatchCandidates,
   useMatchProposal,
@@ -314,36 +314,34 @@ function MatchCompare({
   const [busy, setBusy] = useState(false);
   // A series rename that would take the book away from the rest of its series
   // starts unticked (server#669): the count says whether others are there.
-  const splitFrom = proposal
-    ? seriesSplitFrom(compareRows(detail.fields, proposal).find((r) => r.field === 'series'))
+  // The series row is the same whichever way it's ticked (the tick only picks
+  // between the plans' more_series and series_index).
+  const planSeries = proposal
+    ? compareRows(detail.fields, proposal).find((r) => r.field === 'series')
     : undefined;
-  const seriesFilter = { library_id: b.library_id, series: splitFrom ?? '' };
-  const seriesCount = useQuery({
-    queryKey: keys.bookCount(seriesFilter),
-    queryFn: () => api.bookCount(seriesFilter),
-    enabled: splitFrom !== undefined,
-  });
-  const checkingSplit = splitFrom !== undefined && seriesCount.isPending;
+  const splitFrom = seriesSplitFrom(planSeries);
+  const seriesCount = useBookCount(
+    { library_id: b.library_id, series: splitFrom ?? '' },
+    splitFrom !== undefined,
+  );
+  // A count still loading (or the last proposal's, shown while this one's loads).
+  const checkingSplit =
+    splitFrom !== undefined && (seriesCount.isPending || seriesCount.isPlaceholderData);
   // The count includes this book; a count that failed leaves the plan as it is.
   const siblings = splitFrom !== undefined ? Math.max(0, (seriesCount.data ?? 1) - 1) : 0;
-  const takeSeries = choices.series ?? (siblings > 0 ? false : undefined);
-  const rows = proposal ? compareRows(detail.fields, proposal, takeSeries) : [];
+  const take = { ...choices, series: choices.series ?? (siblings > 0 ? false : undefined) };
+  const rows = proposal ? compareRows(detail.fields, proposal, take.series) : [];
   const ticks = new Set(
-    rows
-      .filter(
-        (r) => r.offered && ((r.field === 'series' ? takeSeries : choices[r.field]) ?? r.planned),
-      )
-      .map((r) => r.field),
+    rows.filter((r) => r.offered && (take[r.field] ?? r.planned)).map((r) => r.field),
   );
-  const seriesRow = rows.find((r) => r.field === 'series');
   const seriesNote =
-    siblings > 0 && splitFrom && seriesRow ? (
+    siblings > 0 && splitFrom ? (
       <span className="mt-1 block text-[12px] font-normal text-warning">
         {t('book.match.seriesSplit', {
           count: siblings,
           n: formatNumber(siblings, lang),
           current: splitFrom,
-          next: seriesRow.theirs,
+          next: planSeries?.theirs,
         })}
       </span>
     ) : undefined;
