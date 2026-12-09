@@ -364,10 +364,10 @@ func TestDuplicatePageBookBound(t *testing.T) {
 	}
 }
 
-// TestDuplicateKeepsMoreChapters (server#673): between copies equal in format,
-// files and bitrate the one with more chapters is worth keeping, even over the
-// copy people listen to; quality still beats chapters, and equal chapters fall
-// to listeners.
+// TestDuplicateKeepsMoreChapters (server#673): between copies equal in format
+// and files whose bitrates round to the same kbps the one with more chapters is
+// worth keeping, even over the copy people listen to; quality still beats
+// chapters, and equal chapters fall to listeners.
 func TestDuplicateKeepsMoreChapters(t *testing.T) {
 	t.Parallel()
 	c, ctx := newTestCatalog(t)
@@ -387,6 +387,13 @@ func TestDuplicateKeepsMoreChapters(t *testing.T) {
 		// An m4b with fewer chapters still beats an mp3 with more.
 		{LibraryID: lib.ID, RelPath: "C m4b", Title: "Emma", Author: "Jane Austen", Format: "m4b", ContentHash: "h2", Size: 50, Duration: 600, Chapters: chapters(2)},
 		{LibraryID: lib.ID, RelPath: "D mp3", Title: "Emma", Author: "Jane Austen", Format: "mp3", ContentHash: "h2", Size: 50, Duration: 600, Chapters: chapters(30)},
+		// Copies a few bytes of chapter marks apart (the same kbps): the one with
+		// more chapters, though the other's exact bitrate is higher.
+		{LibraryID: lib.ID, RelPath: "G few", Title: "Halo", Author: "Karen Traviss", Format: "m4b", Size: 886_004_000, Duration: 55860, Chapters: chapters(14)},
+		{LibraryID: lib.ID, RelPath: "H many", Title: "Halo", Author: "Karen Traviss", Format: "m4b", Size: 886_000_000, Duration: 55860, Chapters: chapters(79)},
+		// A bitrate twice the other's still beats more chapters.
+		{LibraryID: lib.ID, RelPath: "I 128k", Title: "Persuasion", Author: "Jane Austen", Format: "m4b", Size: 57_600_000, Duration: 3600, Chapters: chapters(2)},
+		{LibraryID: lib.ID, RelPath: "J 64k", Title: "Persuasion", Author: "Jane Austen", Format: "m4b", Size: 28_800_000, Duration: 3600, Chapters: chapters(30)},
 		// Equal chapters: the one listened to.
 		{LibraryID: lib.ID, RelPath: "E quiet", Title: "Ulysses", Author: "James Joyce", Format: "m4b", ContentHash: "h3", Size: 70, Duration: 900, Chapters: chapters(5)},
 		{LibraryID: lib.ID, RelPath: "F heard", Title: "Ulysses", Author: "James Joyce", Format: "m4b", ContentHash: "h3", Size: 70, Duration: 900, Chapters: chapters(5)},
@@ -408,7 +415,7 @@ func TestDuplicateKeepsMoreChapters(t *testing.T) {
 	for _, g := range groups {
 		kept[g.Books[0].Title] = g.Books[0].Path
 	}
-	want := map[string]string{"Dune": "B many", "Emma": "C m4b", "Ulysses": "F heard"}
+	want := map[string]string{"Dune": "B many", "Emma": "C m4b", "Halo": "H many", "Persuasion": "I 128k", "Ulysses": "F heard"}
 	if !maps.Equal(kept, want) {
 		t.Fatalf("kept copies = %v, want %v", kept, want)
 	}

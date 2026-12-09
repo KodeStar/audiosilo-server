@@ -268,8 +268,8 @@ func (c *Catalog) IssueCounts(ctx context.Context, kinds []string) ([]IssueCount
 // DuplicateGroup is a set of books that look like the same book in one library,
 // or with across (?across=1) a direct pair from two (each copy's AdminBook names
 // its library).
-// Books[0] is the copy worth keeping (format, single file, bitrate, then more
-// chapters, then listeners),
+// Books[0] is the copy worth keeping (format, single file, bitrate, more
+// chapters between bitrates a rounding apart, then listeners: betterCopy),
 // except under dupIDLengthDiffers, where the order says nothing about which to keep.
 type DuplicateGroup struct {
 	// Reason is the strongest claim the group's joins support (dupSet.reason): one
@@ -589,16 +589,27 @@ func findDuplicateSets(ctx context.Context, db rowQuerier, libraryID int64, acro
 }
 
 // betterCopy reports whether a is the copy worth keeping over b: betterQuality,
-// then more chapters (easier to navigate, server#673; kept out of betterQuality,
-// which the cross-library dedup shares), then the one people listen to.
+// except that more chapters (easier to navigate, server#673; kept out of
+// betterQuality, which the cross-library dedup shares) win between copies of
+// one format and file shape whose bitrates round to the same kbps (sameKbps:
+// a few bytes of tags or chapter marks apart, no difference anyone hears),
+// then the one people listen to.
 func betterCopy(a, b dupRow) bool {
-	if better, ok := betterQuality(a.quality(), a.files, b.quality(), b.files); ok {
-		return better
-	}
-	if a.chapters != b.chapters {
+	qa, qb := a.quality(), b.quality()
+	if a.chapters != b.chapters && formatTier(qa.Format) == formatTier(qb.Format) &&
+		(a.files <= 1) == (b.files <= 1) && sameKbps(qa, qb) {
 		return a.chapters > b.chapters
 	}
+	if better, ok := betterQuality(qa, a.files, qb, b.files); ok {
+		return better
+	}
 	return a.listeners > b.listeners
+}
+
+// sameKbps reports whether two copies' bitrates round to the same whole kbps
+// (bitrate is bytes a second, or the size when the length is unknown).
+func sameKbps(a, b Book) bool {
+	return math.Round(bitrate(a)*8/1000) == math.Round(bitrate(b)*8/1000)
 }
 
 // DuplicatePage returns a page of the groups of copies (duplicateSets) with each
