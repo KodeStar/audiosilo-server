@@ -222,3 +222,79 @@ func TestReleaseDateRules(t *testing.T) {
 		}
 	}
 }
+
+// An unnumbered book with no known work and no match holds the member its
+// title names (server#665): "Diary of a Wimpy Kid: Hard Luck (Book 8)" is
+// "Hard Luck", so that volume is neither missing nor the next one, and the
+// slot it holds raises the highest volume held.
+func TestClassifyTitleHoldsUnnumberedBook(t *testing.T) {
+	t.Parallel()
+	s := Series{ID: "wimpy", Name: "Diary of a Wimpy Kid", Members: []catalog.MetaSeriesMember{
+		{WorkID: "w7", Position: "7", Title: "The Third Wheel", ReleaseDate: "2012"},
+		{WorkID: "w8", Position: "8", Title: "Hard Luck", ReleaseDate: "2013"},
+		{WorkID: "w9", Position: "9", Title: "The Long Haul", ReleaseDate: "2014"},
+		{WorkID: "w10", Position: "10", Title: "Old School", ReleaseDate: "2015"},
+	}}
+	seven := OwnedBook{WorkID: "w7"}
+	hardLuck := OwnedBook{Title: "Diary of a Wimpy Kid: Hard Luck (Book 8)", Series: "Diary of a Wimpy Kid"}
+	// Without a title the book holds nothing: 8 is the next volume.
+	check(t, Classify([]Series{s}, []OwnedBook{seven, {Series: "Diary of a Wimpy Kid"}}, now, 90), "w8=missing")
+	// With it, 8 is held and 9 is the next.
+	check(t, Classify([]Series{s}, []OwnedBook{seven, hardLuck}, now, 90), "w9=missing")
+	// Alone it holds 8, so 7 below it is a gap.
+	check(t, Classify([]Series{s}, []OwnedBook{hardLuck}, now, 90), "w7=missing", "w9=missing")
+
+	// A matched book is placed by its match, never by its title.
+	matched := hardLuck
+	matched.WorkID, matched.Matched = "elsewhere", true
+	check(t, Classify([]Series{s}, []OwnedBook{seven, matched}, now, 90), "w8=missing")
+	// A numbered book keeps the position rule: its number, not its title.
+	numbered := hardLuck
+	numbered.Position = 10
+	check(t, Classify([]Series{s}, []OwnedBook{seven, numbered}, now, 90), "w8=missing", "w9=missing")
+}
+
+// The series name is cut with or without "The", so "The Primal Hunter 16: A
+// LitRPG Adventure" in the local series "Primal Hunter" holds the member of
+// that title: a recent release, no longer news. A bare number is never
+// dropped: "Primal Hunter 15" does not hold 16.
+func TestClassifyTitleMatchesItsVolumeOnly(t *testing.T) {
+	t.Parallel()
+	s := Series{ID: "ph", Name: "The Primal Hunter", Members: []catalog.MetaSeriesMember{
+		{WorkID: "p15", Position: "15", Title: "The Primal Hunter 15", ReleaseDate: "2025-11-01"},
+		{WorkID: "p16", Position: "16", Title: "The Primal Hunter 16: A LitRPG Adventure", ReleaseDate: "2026-10-20"},
+	}}
+	fifteen := OwnedBook{WorkID: "p15"}
+	check(t, Classify([]Series{s}, []OwnedBook{fifteen}, now, 90), "p16=released")
+	sixteen := OwnedBook{Title: "The Primal Hunter 16: A LitRPG Adventure", Series: "Primal Hunter"}
+	check(t, Classify([]Series{s}, []OwnedBook{fifteen, sixteen}, now, 90))
+	// The local series spelled without "The", the title with it.
+	short := OwnedBook{Title: "Primal Hunter 16 - A LitRPG Adventure", Series: "Primal Hunter"}
+	check(t, Classify([]Series{s}, []OwnedBook{fifteen, short}, now, 90))
+	wrong := OwnedBook{Title: "Primal Hunter 15", Series: "Primal Hunter"}
+	check(t, Classify([]Series{s}, []OwnedBook{{WorkID: "other"}, wrong}, now, 90), "p16=released")
+}
+
+func TestSameTitle(t *testing.T) {
+	t.Parallel()
+	wimpy := seriesPrefixes("Diary of a Wimpy Kid")
+	ph := seriesPrefixes("The Primal Hunter", "Primal Hunter")
+	for _, tc := range []struct {
+		book, member string
+		prefixes     []string
+		want         bool
+	}{
+		{"Diary of a Wimpy Kid: Hard Luck (Book 8)", "Hard Luck", wimpy, true},
+		{"Hard Luck", "Hard Luck", nil, true},
+		{"Diary of a Wimpy Kid Book 8", "Diary of a Wimpy Kid Book 9", wimpy, false}, // nothing left but the number
+		{"The Diary of a Wimpy Kid: Old School", "Old School", wimpy, true},
+		{"Primal Hunter 15", "The Primal Hunter 16", ph, false},
+		{"The Primal Hunter 16", "Primal Hunter 16", ph, true},
+		{"", "Hard Luck", wimpy, false},
+		{"!!!", "???", nil, false},
+	} {
+		if got := sameTitle(tc.book, tc.member, tc.prefixes); got != tc.want {
+			t.Errorf("sameTitle(%q, %q) = %v, want %v", tc.book, tc.member, got, tc.want)
+		}
+	}
+}

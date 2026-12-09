@@ -3,11 +3,14 @@ package upcoming
 import (
 	"cmp"
 	"math"
+	"regexp"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/kodestar/audiosilo-server/internal/catalog"
 	"github.com/kodestar/audiosilo-server/internal/meta"
+	"github.com/kodestar/audiosilo-server/pkg/match"
 )
 
 // What a local series lacks, worked out from the community series it is (pure:
@@ -29,7 +32,10 @@ import (
 // edition the community files apart): that volume is the admin's, never
 // missing nor a release to announce, while the match still decides which work
 // the book is. A matched work the series lists unnumbered is listed, so holds
-// no slot. A range
+// no slot. A book with neither a known work, a console match nor a position (a
+// book added since the upgrade, before anything matched it) holds the first
+// member its title names (sameTitle, server#665), that member's slot too when
+// it has one. A range
 // (a box set) is held too when every volume inside it is, one book each. Entries
 // are the console's railEntries: one per position, the first member there, and
 // a range entry ("1-3", an omnibus) only on a rail that numbers none of the
@@ -38,19 +44,81 @@ import (
 // though it is a preorder or a release like any member.
 
 // OwnedBook is one book of a local series: its community work ("" when not
-// known), whether that is its recorded console match's (Matched), and its
-// position in the series (a range's end, 0 for none).
+// known), whether that is its recorded console match's (Matched), its
+// position in the series (a range's end, 0 for none), and its title and the
+// local series' name as the book spells it (the title fallback, sameTitle).
 type OwnedBook struct {
 	WorkID      string
 	Matched     bool
 	Position    float64
 	PositionEnd float64
+	Title       string
+	Series      string
 }
 
-// Series is one community series with its members, in series order.
+// Series is one community series (its name, for the title fallback) with its
+// members, in series order.
 type Series struct {
 	ID      string
+	Name    string
 	Members []catalog.MetaSeriesMember
+}
+
+// trailingBookNumber is a title key's trailing "Book 8" ("(Book 8)", "Book #8").
+var trailingBookNumber = regexp.MustCompile(`book[0-9]+$`)
+
+// seriesPrefixes is the title-key prefixes series named names give: each
+// name's key, and the same with a leading "the" (added when the name has none,
+// dropped when it has one), longest first so the longest prefix is cut.
+func seriesPrefixes(names ...string) []string {
+	var out []string
+	for _, n := range names {
+		k := match.SeriesKey(n)
+		if k == "" {
+			continue
+		}
+		out = append(out, k)
+		if rest, ok := strings.CutPrefix(strings.ToLower(strings.TrimSpace(n)), "the "); ok {
+			if rk := match.SeriesKey(rest); rk != "" {
+				out = append(out, rk)
+			}
+		} else {
+			out = append(out, "the"+k)
+		}
+	}
+	slices.SortStableFunc(out, func(a, b string) int { return cmp.Compare(len(b), len(a)) })
+	return out
+}
+
+// titleRest is a title key with a series prefix cut (the longest that fits)
+// and a trailing book number dropped.
+func titleRest(key string, prefixes []string) string {
+	for _, p := range prefixes {
+		if rest, ok := strings.CutPrefix(key, p); ok {
+			key = rest
+			break
+		}
+	}
+	return trailingBookNumber.ReplaceAllString(key, "")
+}
+
+// sameTitle reports whether a local book's title names a series member: their
+// keys (match.SeriesKey: letters and digits, lower case) are equal, or equal
+// and not empty once each has the series' name cut from its front and a
+// trailing "Book <n>" dropped: "Diary of a Wimpy Kid: Hard Luck (Book 8)" is
+// "Hard Luck". A bare number is never dropped, so "Primal Hunter 15" never
+// names "Primal Hunter 16". The player's series page applies the same rule
+// (audiosilo-frontend src/components/series/series-model.ts, titleKey).
+func sameTitle(book, member string, prefixes []string) bool {
+	kb, km := match.SeriesKey(book), match.SeriesKey(member)
+	if kb == "" || km == "" {
+		return false
+	}
+	if kb == km {
+		return true
+	}
+	rb := titleRest(kb, prefixes)
+	return rb != "" && rb == titleRest(km, prefixes)
 }
 
 // span is a place in a series: a position and, for a range, its end (== start
@@ -161,6 +229,26 @@ func classifyOne(s Series, owned []OwnedBook, ownedWorks map[string]bool, now ti
 			held = append(held, span{b.Position, max(b.Position, b.PositionEnd)})
 		}
 	}
+	// An unnumbered book with no known work and no match holds the first
+	// member its title names (sameTitle), as owned for this series.
+	titled := map[string]bool{}
+	for _, b := range owned {
+		if b.WorkID != "" || b.Matched || b.Position > 0 || b.Title == "" {
+			continue
+		}
+		prefixes := seriesPrefixes(s.Name, b.Series)
+		for _, m := range members {
+			if m.WorkID == "" || !sameTitle(b.Title, m.Title, prefixes) {
+				continue
+			}
+			titled[m.WorkID] = true
+			if sp, ok := workSpan[m.WorkID]; ok {
+				held = append(held, sp)
+			}
+			break
+		}
+	}
+	owns := func(work string) bool { return ownedWorks[work] || titled[work] }
 	top := 0.0
 	for _, h := range held {
 		top = max(top, h.end)
@@ -200,7 +288,7 @@ func classifyOne(s Series, owned []OwnedBook, ownedWorks map[string]bool, now ti
 			continue
 		}
 		done[m.WorkID] = true
-		if ownedWorks[m.WorkID] {
+		if owns(m.WorkID) {
 			continue
 		}
 		if sp, ok := workSpan[m.WorkID]; ok && isHeld(sp) {
@@ -224,7 +312,7 @@ func classifyOne(s Series, owned []OwnedBook, ownedWorks map[string]bool, now ti
 				continue
 			}
 			m := members[e.member]
-			if ownedWorks[m.WorkID] || isHeld(e.span) || releaseIsFuture(m.ReleaseDate, now) {
+			if owns(m.WorkID) || isHeld(e.span) || releaseIsFuture(m.ReleaseDate, now) {
 				continue
 			}
 			if _, set := kinds[e.member]; !set {

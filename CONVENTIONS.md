@@ -748,7 +748,10 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   `Classify` (slots by the console's `railEntries` rule; a book with a known work holds that work's span,
   else its own position or range, as does a console-matched book whose work the series doesn't list
   (`OwnedBook.Matched`: that volume is never missing nor announced, the match still its work; one it lists
-  unnumbered holds nothing); kinds in order preorder (future at the date's own precision,
+  unnumbered holds nothing); a book with no known work, no match and no position holds the first member
+  its title names (`sameTitle`, server#665: equal `match.SeriesKey`s, or equal once the series name, with
+  or without "The", is cut from the front and a trailing "Book <n>" dropped; the player's `series-model.ts`
+  keeps the same rule); kinds in order preorder (future at the date's own precision,
   `releaseIsFuture`), released (within `upcoming.window_days`, counted from the date's first day), missing
   (a whole-number interior gap below the highest held, plus the first whole non-preorder slot after it;
   never a fractional position); a work in two series is the first's); `runner.go` is the job; `list.go` the
