@@ -297,26 +297,81 @@ func TestClassifyTitleOneWorkAcrossSeries(t *testing.T) {
 	check(t, Classify([]Series{sa, cosmere}, []OwnedBook{one, four}, now, 90), "x=missing")
 }
 
-func TestSameTitle(t *testing.T) {
+// A book whose title carries "Book <n>" holds only a member at position n (or
+// an unnumbered one) by a loose title, so "Azarinth Healer: A LitRPG
+// Adventure (Book 5)" is not member 1 of that title (which would list 2 as
+// missing), and an exact title wins over a loose one, here or in a later
+// series.
+func TestClassifyTitleBookNumber(t *testing.T) {
+	t.Parallel()
+	five := OwnedBook{Title: "Azarinth Healer: A LitRPG Adventure (Book 5)", Series: "Azarinth Healer"}
+	s := Series{ID: "ah", Name: "Azarinth Healer", Members: []catalog.MetaSeriesMember{
+		{WorkID: "w1", Position: "1", Title: "Azarinth Healer: A LitRPG Adventure", ReleaseDate: "2019"},
+		{WorkID: "w2", Position: "2", Title: "Azarinth Healer: Book Two", ReleaseDate: "2020"},
+		{WorkID: "w5", Position: "5", Title: "Azarinth Healer: Book Five", ReleaseDate: "2026-10-01"},
+	}}
+	// No member is book 5 by title: the book holds nothing (not 1).
+	check(t, Classify([]Series{s}, []OwnedBook{five}, now, 90), "w5=released")
+
+	// An unnumbered member of the loose title comes first; the exact one wins.
+	exact := Series{ID: "ah", Name: "Azarinth Healer", Members: []catalog.MetaSeriesMember{
+		{WorkID: "u", Title: "Azarinth Healer: A LitRPG Adventure", ReleaseDate: "2026-10-02"},
+		{WorkID: "w4", Position: "4", Title: "Azarinth Healer: Book Four", ReleaseDate: "2022"},
+		{WorkID: "w5", Position: "5", Title: "Azarinth Healer: A LitRPG Adventure (Book 5)", ReleaseDate: "2026-10-01"},
+	}}
+	four := OwnedBook{WorkID: "w4"}
+	check(t, Classify([]Series{exact}, []OwnedBook{four, five}, now, 90), "u=released")
+	// Without the exact member, the unnumbered loose one is the book.
+	exact.Members = exact.Members[:2]
+	check(t, Classify([]Series{exact}, []OwnedBook{four, five}, now, 90))
+
+	// A loose title in the first series loses to an exact one in a later one.
+	loose := Series{ID: "lr", Name: "LitRPG Adventures", Members: []catalog.MetaSeriesMember{
+		{WorkID: "x", Title: "A LitRPG Adventure", ReleaseDate: "2026-10-03"},
+	}}
+	// With no exact one anywhere, the loose one is the book.
+	check(t, Classify([]Series{loose, s}, []OwnedBook{five}, now, 90), "w5=released")
+	s.Members[2].Title = five.Title
+	check(t, Classify([]Series{loose, s}, []OwnedBook{five}, now, 90), "x=released", "w1=missing", "w2=missing")
+}
+
+func TestTitleMatch(t *testing.T) {
 	t.Parallel()
 	wimpy := seriesPrefixes("Diary of a Wimpy Kid")
 	ph := seriesPrefixes("The Primal Hunter", "Primal Hunter")
+	ah := seriesPrefixes("Azarinth Healer")
+	jb := seriesPrefixes("Disney Classics")
 	for _, tc := range []struct {
-		book, member string
-		prefixes     []string
-		want         bool
+		book, member, pos string
+		prefixes          []string
+		want              int
 	}{
-		{"Diary of a Wimpy Kid: Hard Luck (Book 8)", "Hard Luck", wimpy, true},
-		{"Hard Luck", "Hard Luck", nil, true},
-		{"Diary of a Wimpy Kid Book 8", "Diary of a Wimpy Kid Book 9", wimpy, false}, // nothing left but the number
-		{"The Diary of a Wimpy Kid: Old School", "Old School", wimpy, true},
-		{"Primal Hunter 15", "The Primal Hunter 16", ph, false},
-		{"The Primal Hunter 16", "Primal Hunter 16", ph, true},
-		{"", "Hard Luck", wimpy, false},
-		{"!!!", "???", nil, false},
+		{"Diary of a Wimpy Kid: Hard Luck (Book 8)", "Hard Luck", "8", wimpy, titleLoose},
+		{"Diary of a Wimpy Kid: Hard Luck (Book 8)", "Hard Luck", "", wimpy, titleLoose},
+		{"Diary of a Wimpy Kid: Hard Luck (Book 8)", "Hard Luck", "7", wimpy, titleNone},
+		{"Diary of a Wimpy Kid: Hard Luck (Book 8)", "Hard Luck", "7-9", wimpy, titleNone},
+		{"Diary of a Wimpy Kid: Hard Luck (Book 8)", "Hard Luck (Book 9)", "", wimpy, titleNone},
+		{"Diary of a Wimpy Kid: Hard Luck (Book 8)", "Hard Luck, Book #8", "", wimpy, titleLoose},
+		{"Hard Luck, Book #8.", "Hard Luck", "8", wimpy, titleLoose},
+		{"Hard Luck", "Hard Luck (Book 8)", "8", wimpy, titleLoose},
+		{"Hard Luck (Book 8)", "Hard Luck (Book 8)", "3", wimpy, titleExact},
+		{"Hard Luck", "Hard Luck", "", nil, titleExact},
+		{"Diary of a Wimpy Kid Book 8", "Diary of a Wimpy Kid Book 9", "9", wimpy, titleNone}, // nothing left but the number
+		{"The Diary of a Wimpy Kid: Old School", "Old School", "10", wimpy, titleLoose},
+		{"Primal Hunter 15", "The Primal Hunter 16", "16", ph, titleNone},
+		{"The Primal Hunter 16", "Primal Hunter 16", "16", ph, titleLoose},
+		{"Azarinth Healer: A LitRPG Adventure (Book 5)", "Azarinth Healer: A LitRPG Adventure", "1", ah, titleNone},
+		{"Azarinth Healer: A LitRPG Adventure (Book 5)", "Azarinth Healer: A LitRPG Adventure", "5", ah, titleLoose},
+		{"Azarinth Healer: A LitRPG Adventure (Book 5)", "Azarinth Healer: Book Five", "5", ah, titleNone},
+		{"The Jungle Book 2", "The Jungle Book 2", "14", jb, titleExact},
+		{"The Jungle Book 2", "The Jungle Book 3", "", jb, titleNone},
+		{"The Jungle Book 2", "The Jungle Book", "1", jb, titleNone},
+		{"Notebook 2", "Notebook 3", "", nil, titleNone}, // "Book" only as a word of its own
+		{"", "Hard Luck", "", wimpy, titleNone},
+		{"!!!", "???", "", nil, titleNone},
 	} {
-		if got := sameTitle(tc.book, tc.member, tc.prefixes); got != tc.want {
-			t.Errorf("sameTitle(%q, %q) = %v, want %v", tc.book, tc.member, got, tc.want)
+		if got := titleMatch(tc.book, tc.member, tc.pos, tc.prefixes); got != tc.want {
+			t.Errorf("titleMatch(%q, %q, %q) = %v, want %v", tc.book, tc.member, tc.pos, got, tc.want)
 		}
 	}
 }

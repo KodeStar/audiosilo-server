@@ -749,10 +749,11 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   else its own position or range, as does a console-matched book whose work the series doesn't list
   (`OwnedBook.Matched`: that volume is never missing nor announced, the match still its work; one it lists
   unnumbered holds nothing); a book with no known work, no match and no position is the first member
-  its title names in the first series naming one, held in every series listing it (`titledWorks`,
-  `sameTitle`, server#665: equal `match.SeriesKey`s, or equal once the series name, with
-  or without "The", is cut from the front and a trailing "Book <n>" dropped; the player's `series-model.ts`
-  keeps the same rule); kinds in order preorder (future at the date's own precision,
+  its title names exactly in the first series naming one, else the first it names loosely, held in every
+  series listing it (`titledWorks`, `titleMatch`, server#665: exact is equal `match.SeriesKey`s; loose is
+  equal once the series name, with or without "The", is cut from the front and a trailing "Book <n>"
+  ("Book" a word of its own) dropped, and then only a member at position n or unnumbered, whose own
+  "Book <m>" is n if it has one; the player's `series-model.ts` keeps the same rule); kinds in order preorder (future at the date's own precision,
   `releaseIsFuture`), released (within `upcoming.window_days`, counted from the date's first day), missing
   (a whole-number interior gap below the highest held, plus the first whole non-preorder slot after it;
   never a fractional position); a work in two series is the first's); `runner.go` is the job; `list.go` the

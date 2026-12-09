@@ -5,6 +5,7 @@ import (
 	"math"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -34,8 +35,8 @@ import (
 // the book is. A matched work the series lists unnumbered is listed, so holds
 // no slot. A book with neither a known work, a console match nor a position (a
 // book added since the upgrade, before anything matched it) is the first
-// member its title names (sameTitle, server#665) in the first series naming
-// one (titledWorks), held as a known work is. A range
+// member its title names (titleMatch, server#665: an exact title before a
+// loose one), held as a known work is. A range
 // (a box set) is held too when every volume inside it is, one book each. Entries
 // are the console's railEntries: one per position, the first member there, and
 // a range entry ("1-3", an omnibus) only on a rail that numbers none of the
@@ -46,7 +47,7 @@ import (
 // OwnedBook is one book of a local series: its community work ("" when not
 // known), whether that is its recorded console match's (Matched), its
 // position in the series (a range's end, 0 for none), and its title and the
-// local series' name as the book spells it (the title fallback, sameTitle).
+// local series' name as the book spells it (the title fallback, titleMatch).
 type OwnedBook struct {
 	WorkID      string
 	Matched     bool
@@ -64,8 +65,9 @@ type Series struct {
 	Members []catalog.MetaSeriesMember
 }
 
-// trailingBookNumber is a title key's trailing "Book 8" ("(Book 8)", "Book #8").
-var trailingBookNumber = regexp.MustCompile(`book[0-9]+$`)
+// bookNumber is a title's trailing "Book <n>" ("(Book 8)", ", Book #8.",
+// "Book 8"), "Book" a word of its own: "Notebook 2" carries none.
+var bookNumber = regexp.MustCompile(`(?i)(?:^|[^\p{L}\p{N}])book[^\p{L}\p{N}]*([0-9]+)[^\p{L}\p{N}]*$`)
 
 // seriesPrefixes is the title-key prefixes series named names give: each
 // name's key, and the same with a leading "the" (added when the name has none,
@@ -91,35 +93,68 @@ func seriesPrefixes(names ...string) []string {
 	return out
 }
 
-// titleRest is a title key with a series prefix cut (the longest that fits)
-// and a trailing book number dropped.
-func titleRest(key string, prefixes []string) string {
+// titleParts is a title as the title fallback reads it: its key
+// (match.SeriesKey: letters and digits, lower case), its trailing "Book <n>"'s
+// number (0 for none), and its rest: the key of the title without that
+// "Book <n>", with a series prefix cut (the longest that fits).
+type titleParts struct {
+	key, rest string
+	book      int
+}
+
+func readTitle(title string, prefixes []string) titleParts {
+	t := titleParts{key: match.SeriesKey(title)}
+	stem := title
+	if m := bookNumber.FindStringSubmatchIndex(title); m != nil {
+		if n, err := strconv.Atoi(title[m[2]:m[3]]); err == nil && n > 0 {
+			stem, t.book = title[:m[0]], n
+		}
+	}
+	t.rest = match.SeriesKey(stem)
 	for _, p := range prefixes {
-		if rest, ok := strings.CutPrefix(key, p); ok {
-			key = rest
+		if rest, ok := strings.CutPrefix(t.rest, p); ok {
+			t.rest = rest
 			break
 		}
 	}
-	return trailingBookNumber.ReplaceAllString(key, "")
+	return t
 }
 
-// sameTitle reports whether a local book's title names a series member: their
-// keys (match.SeriesKey: letters and digits, lower case) are equal, or equal
-// and not empty once each has the series' name cut from its front and a
-// trailing "Book <n>" dropped: "Diary of a Wimpy Kid: Hard Luck (Book 8)" is
-// "Hard Luck". A bare number is never dropped, so "Primal Hunter 15" never
+// How a book's title names a series member (titleMatch).
+const (
+	titleNone  = iota
+	titleLoose // the same rest, the numbers agreeing
+	titleExact // the same key
+)
+
+// titleMatch is how a local book's title names a series member at position
+// pos: exact when their keys are equal; loose when their rests are equal and
+// not empty, and, when the book's title carries "Book <n>", the member sits at
+// position n (or has none) and its own title carries no other number. So
+// "Diary of a Wimpy Kid: Hard Luck (Book 8)" names "Hard Luck" at 8, while
+// "Azarinth Healer: A LitRPG Adventure (Book 5)" never names the member at 1
+// of that title. A bare number is never dropped, so "Primal Hunter 15" never
 // names "Primal Hunter 16". The player's series page applies the same rule
-// (audiosilo-frontend src/components/series/series-model.ts, titleKey).
-func sameTitle(book, member string, prefixes []string) bool {
-	kb, km := match.SeriesKey(book), match.SeriesKey(member)
-	if kb == "" || km == "" {
-		return false
+// (audiosilo-frontend src/components/series/series-model.ts,
+// sameSeriesTitle).
+func titleMatch(book, member, pos string, prefixes []string) int {
+	b, m := readTitle(book, prefixes), readTitle(member, prefixes)
+	switch {
+	case b.key == "" || m.key == "":
+		return titleNone
+	case b.key == m.key:
+		return titleExact
+	case b.rest == "" || b.rest != m.rest:
+		return titleNone
+	case b.book == 0:
+		return titleLoose
+	case m.book != 0 && m.book != b.book:
+		return titleNone
 	}
-	if kb == km {
-		return true
+	if sp, ok := parseSpan(pos); ok && (!samePos(sp.start, sp.end) || !samePos(sp.start, float64(b.book))) {
+		return titleNone
 	}
-	rb := titleRest(kb, prefixes)
-	return rb != "" && rb == titleRest(km, prefixes)
+	return titleLoose
 }
 
 // span is a place in a series: a position and, for a range, its end (== start
@@ -207,24 +242,37 @@ func Classify(series []Series, owned []OwnedBook, now time.Time, window int) []c
 
 // titledWorks is the works the title fallback gives the books with no known
 // work, no match and no position: each book's one work, the first member its
-// title names (sameTitle) in the first series naming one, so a book is one
-// work in every series (as a work two series list is the first's), never a
-// different member in each, and a series that lists that work holds it too.
+// title names exactly (titleMatch) in the first series naming one, else the
+// first it names loosely, so a book is one work in every series (as a work
+// two series list is the first's), never a different member in each, and a
+// series that lists that work holds it too.
 func titledWorks(series []Series, owned []OwnedBook) map[string]bool {
 	out := map[string]bool{}
 	for _, b := range owned {
 		if b.WorkID != "" || b.Matched || b.Position > 0 || b.Title == "" {
 			continue
 		}
+		work := "" // the exact member's, else the first loose one's
 	book:
 		for _, s := range series {
 			prefixes := seriesPrefixes(s.Name, b.Series)
 			for _, m := range s.Members {
-				if m.WorkID != "" && sameTitle(b.Title, m.Title, prefixes) {
-					out[m.WorkID] = true
+				if m.WorkID == "" {
+					continue
+				}
+				switch titleMatch(b.Title, m.Title, m.Position, prefixes) {
+				case titleExact:
+					work = m.WorkID
 					break book
+				case titleLoose:
+					if work == "" {
+						work = m.WorkID
+					}
 				}
 			}
+		}
+		if work != "" {
+			out[work] = true
 		}
 	}
 	return out
