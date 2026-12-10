@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/kodestar/audiosilo-server/internal/catalog"
 	"github.com/kodestar/audiosilo-server/internal/meta"
@@ -96,7 +97,9 @@ func seriesPrefixes(names ...string) []string {
 // titleParts is a title as the title fallback reads it: its key
 // (match.SeriesKey: letters and digits, lower case), its trailing "Book <n>"'s
 // number (0 for none), and its rest: the key with a series prefix cut (the
-// longest that fits), then that "Book <n>" dropped. The prefix goes first, so
+// longest that fits), then that "Book <n>" dropped, then a series name ending
+// what is left (seriesSuffix) dropped when something stays: "Hard Luck -
+// Diary of a Wimpy Kid, Book 8" leaves "hardluck". The prefix goes first, so
 // a series whose name ends in "Book" keeps its own word: "Jungle Book 2" in
 // "The Jungle Book" leaves "2", as "The Jungle Book 2" does.
 type titleParts struct {
@@ -113,13 +116,46 @@ func readTitle(title string, prefixes []string) titleParts {
 			break
 		}
 	}
+	head := title // the title before its "Book <n>"
 	if m := bookNumber.FindStringSubmatchIndex(title); m != nil {
 		if n, err := strconv.Atoi(title[m[2]:m[3]]); err == nil && n > 0 {
 			t.book = n
 			t.rest = strings.TrimSuffix(t.rest, match.SeriesKey(title[m[0]:]))
+			head = title[:m[0]]
+		}
+	}
+	// Scanned only when some series name could still end the rest (the
+	// player's guard): the same answer as always scanning, without a key per
+	// word of every title titledWorks compares.
+	if slices.ContainsFunc(prefixes, func(p string) bool { return len(t.rest) > len(p) && strings.HasSuffix(t.rest, p) }) {
+		if s := seriesSuffix(head, prefixes); s != "" && len(t.rest) > len(s) {
+			t.rest = strings.TrimSuffix(t.rest, s)
 		}
 	}
 	return t
+}
+
+// seriesSuffix is the key of the longest series name (one of prefixes) that
+// ends head as whole words after at least one other word, "" for none: "Diary
+// of a Wimpy Kid" in "Hard Luck - Diary of a Wimpy Kid," or "The Meltdown:
+// Diary of a Wimpy Kid", whatever joins them (" - ", ": ", ", ", a space). A
+// name inside a word ("Wing" in "Redwing") or mid-title is never one. The
+// player's seriesTitleSuffix (series-model.ts) to the letter: a word starts at
+// a letter, mark or number (\p{L}, \p{M}, \p{N}) after any other rune, so a
+// decomposed accent ("Cafe\u0301wing") never breaks a word.
+func seriesSuffix(head string, prefixes []string) string {
+	seen, prev := false, false // a word seen before; the previous rune a word's
+	for i, r := range head {
+		word := unicode.IsLetter(r) || unicode.IsMark(r) || unicode.IsNumber(r)
+		if word && seen && !prev {
+			if k := match.SeriesKey(head[i:]); slices.Contains(prefixes, k) {
+				return k
+			}
+		}
+		seen = seen || word
+		prev = word
+	}
+	return ""
 }
 
 // How a book's title names a series member (titleMatch).
@@ -133,7 +169,8 @@ const (
 // pos: exact when their keys are equal; loose when their rests are equal and
 // not empty, and, when the book's title carries "Book <n>", the member sits at
 // position n (or has none) and its own title carries no other number. So
-// "Diary of a Wimpy Kid: Hard Luck (Book 8)" names "Hard Luck" at 8, while
+// "Diary of a Wimpy Kid: Hard Luck (Book 8)" and "Hard Luck - Diary of a Wimpy
+// Kid, Book 8" name "Hard Luck" at 8, while
 // "Azarinth Healer: A LitRPG Adventure (Book 5)" never names the member at 1
 // of that title. A bare number is never dropped, so "Primal Hunter 15" never
 // names "Primal Hunter 16". The player's series page applies the same rule
