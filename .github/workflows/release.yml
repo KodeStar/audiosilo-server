@@ -20,6 +20,9 @@ on:
       web_version:
         description: web player image tag to embed (default latest)
         default: latest
+      tag:
+        description: an existing v* tag to build and release (re-runs a tag's release with this workflow file; empty = the dispatched ref)
+        default: ''
 
 permissions:
   contents: write # create the GitHub Release + upload assets
@@ -27,11 +30,14 @@ permissions:
 
 jobs:
   goreleaser:
-    runs-on: ubuntu-latest
+    # Pinned: on ubuntu-latest (26.04) qemu-user-static is only a virtual package and the
+    # arm64 step below fails (v2.7.0's tag run). Move on once that step is reworked.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0 # GoReleaser needs full history + tags
+          ref: ${{ github.event.inputs.tag || github.ref }}
 
       - uses: actions/setup-go@v7
         with:
