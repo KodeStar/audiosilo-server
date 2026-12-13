@@ -1047,3 +1047,32 @@ func TestJudgeRecordingFollowsHint(t *testing.T) {
 		}
 	}
 }
+
+func TestPreviewPreservesCataloguedAlternateTitle(t *testing.T) {
+	c := meta.MatchCandidate{WorkID: "potter", Title: "Harry Potter and the Philosopher's Stone", AlternateTitles: []string{"Harry Potter and the Sorcerer's Stone"}}
+	for _, tc := range []struct {
+		title     string
+		wantWrite bool
+	}{
+		{"Harry Potter and the Sorcerer’s Stone (Full-Cast Edition)", false},
+		{"Harry Potter and the Sorcerer's Stone", false},
+		{"Harry Potter and the Sorcerer's Stone: The Sequel", true},
+		{"A completely different book", true},
+	} {
+		st := state(map[string]string{"title": tc.title}, nil, false)
+		got := Preview(st, &c, nil)
+		_, wrote := got.Set[catalog.FieldTitle]
+		if wrote != tc.wantWrite {
+			t.Errorf("%q: title write = %v, want %v", tc.title, wrote, tc.wantWrite)
+		}
+		if got.Values[catalog.FieldTitle] != c.Title {
+			t.Errorf("canonical title not offered for %q", tc.title)
+		}
+		if !tc.wantWrite {
+			fill := Plan(ScopeFill, st, Propose(&c, nil))
+			if _, wrote := fill.Set[catalog.FieldTitle]; wrote {
+				t.Errorf("fill changed alternate title %q", tc.title)
+			}
+		}
+	}
+}

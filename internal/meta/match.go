@@ -122,17 +122,18 @@ func (q MatchQuery) limit() int {
 
 // MatchCandidate is one community work a book might be.
 type MatchCandidate struct {
-	WorkID         string           `json:"work_id"`
-	Title          string           `json:"title"`
-	Subtitle       string           `json:"subtitle,omitempty"`
-	Authors        []MetaPersonRef  `json:"authors"`
-	Language       string           `json:"language,omitempty"`
-	FirstPublished string           `json:"first_published,omitempty"`
-	Description    string           `json:"description,omitempty"`
-	Series         []MatchSeries    `json:"series"`
-	CoverURL       string           `json:"cover_url,omitempty"`
-	WebURL         string           `json:"web_url"`
-	Recordings     []MatchRecording `json:"recordings"`
+	WorkID          string           `json:"work_id"`
+	Title           string           `json:"title"`
+	AlternateTitles []string         `json:"alternate_titles,omitempty"`
+	Subtitle        string           `json:"subtitle,omitempty"`
+	Authors         []MetaPersonRef  `json:"authors"`
+	Language        string           `json:"language,omitempty"`
+	FirstPublished  string           `json:"first_published,omitempty"`
+	Description     string           `json:"description,omitempty"`
+	Series          []MatchSeries    `json:"series"`
+	CoverURL        string           `json:"cover_url,omitempty"`
+	WebURL          string           `json:"web_url"`
+	Recordings      []MatchRecording `json:"recordings"`
 	// RecordingID names the recording an ASIN/ISBN lookup resolved to.
 	RecordingID string `json:"recording_id,omitempty"`
 	// PlainBook says the book's own text doesn't state it is a dramatized production,
@@ -1021,7 +1022,7 @@ func hasMatchFacts(v url.Values) bool {
 func (s *Service) toCandidate(d *upstreamWorkDetail, facts map[string]*seriesFacts, cover, region, foundBy string) *MatchCandidate {
 	series := newWorkSeries(d, facts)
 	c := &MatchCandidate{
-		WorkID: d.ID, Title: d.Title, Subtitle: d.Subtitle, Authors: toPersonRefs(d.Authors),
+		WorkID: d.ID, Title: d.Title, AlternateTitles: d.AlternateTitles, Subtitle: d.Subtitle, Authors: toPersonRefs(d.Authors),
 		Language: d.Language, FirstPublished: d.FirstPublished, Description: d.Description,
 		Series: series.of(""), CoverURL: cover, WebURL: s.workURL(d.ID), Recordings: []MatchRecording{},
 	}
