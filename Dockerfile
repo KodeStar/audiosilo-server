@@ -86,7 +86,7 @@ FROM --platform=$WEB_PLATFORM ${WEB_IMAGE} AS web
 
 # --- final image ---------------------------------------------------------------
 # Track the current stable Alpine (3.20 went EOL in April 2026).
-FROM alpine:3.24
+FROM alpine:3.25
 RUN apk add --no-cache ca-certificates ffmpeg su-exec
 COPY --from=build /out/audiosilo /usr/local/bin/audiosilo
 COPY --from=web   /web           /app/web
