@@ -26,6 +26,7 @@ import { formatDate, formatHours, formatRelative } from '@/lib/format';
 import { relBaseName } from '@/lib/paths';
 import { toast } from '@/lib/toast';
 import {
+  isNarrationEbook,
   READALONG_BRIDGE_VERSION,
   readalongDialogView,
   type ReadalongBridge,
@@ -193,7 +194,7 @@ function EstimateBody({
   const hours = e.figures && e.asr_hours > 0 ? e.asr_hours : null;
   // The ebook is (or will be) written from the narration's transcript: it
   // can't fail to match it.
-  const narration = e.from_narration === true || e.ebook?.source === 'transcript';
+  const narration = e.from_narration === true || isNarrationEbook(e.ebook);
   const upTo = (key: string) =>
     hours === null ? <NoEstimate /> : t(key, { what: formatHours(hours * 3600, lang) });
   return (

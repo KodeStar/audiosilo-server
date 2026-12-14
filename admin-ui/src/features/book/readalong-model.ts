@@ -1,5 +1,6 @@
 import type {
   AdminBook,
+  AdminBookEbook,
   AdminLibrary,
   BridgeJob,
   ReadalongEstimate,
@@ -53,6 +54,13 @@ export function readalongBridge(
   return paired ? 'offline' : 'none';
 }
 
+/** Whether ebook is the EPUB the Bridge made from the book's narration (catalog.Ebook.Narration). */
+export function isNarrationEbook(
+  ebook: Pick<AdminBookEbook, 'source'> | null | undefined,
+): boolean {
+  return ebook?.source === 'transcript';
+}
+
 /**
  * Whether a read-along for this book would be made from its narration, as the
  * server decides it (api.narrationReadalong): no real ebook (none, or the one
@@ -65,7 +73,7 @@ export function narrationReadalong(
   book: Pick<AdminBook, 'ebook'>,
 ): boolean {
   return (
-    (!book.ebook || book.ebook.source === 'transcript') &&
+    (!book.ebook || isNarrationEbook(book.ebook)) &&
     library?.kind === 'books' &&
     library.readalong_from_narration === true &&
     server?.bridge?.features.includes(FEATURE_READALONG_NARRATION) === true

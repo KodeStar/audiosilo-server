@@ -10,6 +10,7 @@ import { Card, CardHeader } from '@/components/ui/card';
 import { formatBytes, formatDuration, formatNumber } from '@/lib/format';
 import { joinLibraryPath } from '@/lib/paths';
 import { detectionKey, fileName, sortFiles } from './book-model';
+import { isNarrationEbook } from './readalong-model';
 
 /** Rows shown before "and N more files". */
 const MAX_ROWS = 6;
@@ -20,8 +21,7 @@ export function FilesCard({ detail }: { detail: AdminBookDetail }) {
   const lang = i18n.resolvedLanguage ?? 'en';
   const b = detail.book;
   // Bridge Phase 3d: an EPUB the Bridge wrote from the narration says so.
-  const ebookLabel =
-    b.ebook?.source === 'transcript' ? 'book.files.ebookNarration' : 'book.files.ebook';
+  const ebookLabel = isNarrationEbook(b.ebook) ? 'book.files.ebookNarration' : 'book.files.ebook';
   const files = sortFiles(detail.files ?? []);
   const rows = files.slice(0, MAX_ROWS);
   const kbps = (bitrate: number) =>
