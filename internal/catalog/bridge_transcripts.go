@@ -31,16 +31,14 @@ func (c *Catalog) PutBridgeTranscripts(ctx context.Context, rows []BridgeTranscr
 		if _, err := tx.ExecContext(ctx, `DELETE FROM bridge_transcripts`); err != nil {
 			return err
 		}
-		for _, r := range rows {
-			if _, err := tx.ExecContext(ctx,
-				`INSERT INTO bridge_transcripts(library_id, rel_path, until)
-				 SELECT ?1, ?2, ?3 WHERE EXISTS(SELECT 1 FROM libraries WHERE id = ?1)
-				 ON CONFLICT(library_id, rel_path) DO UPDATE SET until = MAX(until, excluded.until)`,
-				r.LibraryID, r.Path, r.Until.UTC().Format(time.RFC3339)); err != nil {
-				return err
-			}
-		}
-		return nil
+		return execEach(ctx, tx,
+			`INSERT INTO bridge_transcripts(library_id, rel_path, until)
+			 SELECT ?1, ?2, ?3 WHERE EXISTS(SELECT 1 FROM libraries WHERE id = ?1)
+			 ON CONFLICT(library_id, rel_path) DO UPDATE SET until = MAX(until, excluded.until)`,
+			len(rows), func(i int) ([]any, error) {
+				r := rows[i]
+				return []any{r.LibraryID, r.Path, r.Until.UTC().Format(time.RFC3339)}, nil
+			})
 	})
 }
 

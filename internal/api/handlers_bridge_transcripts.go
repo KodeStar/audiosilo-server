@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 	"time"
 
@@ -47,18 +48,18 @@ func (a *API) handleBridgeTranscripts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(body.Books) > maxBridgeTranscripts {
-		writeErrorCode(w, http.StatusBadRequest, codeTooLarge, "at most 20000 books")
+		writeErrorCode(w, http.StatusBadRequest, codeTooLarge, fmt.Sprintf("at most %d books", maxBridgeTranscripts))
 		return
 	}
 	rows := make([]catalog.BridgeTranscript, 0, len(body.Books))
 	for _, b := range body.Books {
-		p := catalog.CleanRelPath(b.Path)
-		until, err := time.Parse(time.RFC3339, b.Until)
-		switch {
-		case len(b.Path) > catalog.MaxPathBytes:
-			writeError(w, http.StatusBadRequest, msgPathTooLong)
+		p, status, msg := cleanedPath(b.Path)
+		if status != 0 {
+			writeError(w, status, msg)
 			return
-		case b.LibraryID <= 0 || p == "" || err != nil:
+		}
+		until, err := time.Parse(time.RFC3339, b.Until)
+		if b.LibraryID <= 0 || err != nil {
 			writeError(w, http.StatusBadRequest, "each book needs a library_id, a path and an RFC 3339 until")
 			return
 		}
