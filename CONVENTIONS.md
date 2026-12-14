@@ -51,7 +51,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   coverage guard (`wire_coverage_test.go`) fails on a field of those types, or a key those functions write,
   that no golden carries: seed it, in a variant case of its own (`wire_variants_test.go`) when it would change
   another case's shape, or list it in `wireUnseen` with the reason.
-- **Migrations are append-only**: add `internal/store/migrations/000N_*.sql`;
+- **Migrations are append-only**: add `internal/store/migrations/NNNN_*.sql`;
   never edit an applied migration. Applied names are tracked in `schema_migrations`.
   The executor sorts filenames and skips exact recorded names, allowing a missing lower-numbered
   migration to arrive later. Phase F1 owns 0053 and podcast downloads own 0054; neither depends on the other.

@@ -267,8 +267,9 @@ func (a *API) handleRedeem(w http.ResponseWriter, r *http.Request) {
 	rc, err := a.auth.ResolveAuthCode(r.Context(), req.Code)
 	if err != nil {
 		// A refused code is charged; a database that failed to answer (the
-		// code's read, its account's, an open replay's) is a 500 that tells a
-		// guess nothing, as at exchange.
+		// code's read, its account's, an open replay's) is a 500, uncharged, as
+		// at exchange. Only a real code is read past the first, so it takes a
+		// database failure, not a guess, for a 500 to follow one.
 		if !errors.Is(err, auth.ErrInvalidCode) {
 			writeError(w, http.StatusInternalServerError, "could not check the auth code")
 			return
@@ -321,12 +322,12 @@ func writeInviteError(w http.ResponseWriter, err error, fallback string) {
 // write the session burns no use and answers 500, uncharged (only a token
 // the lookup found valid reaches that write; a guess is charged unless the
 // database fails to answer its lookup, a 500 that tells it nothing). An
-// invite's device that sent device_id and lost the answer may send the same
-// token and device_id once more within a minute, before it presents the
-// bearer: the original session's bearer is rotated, no use claimed, no
-// sign-in reported again. An older server refuses device_id with 400
-// "pairing_token is required", spending nothing, and the player resends
-// without it.
+// invite's device that sent device_id and lost the answer may send a token of
+// the same invite (the one it used, or one redeemed again) and device_id once
+// more within a minute, before it presents the bearer: the original session's
+// bearer is rotated, no use claimed, no sign-in reported again. An older
+// server refuses device_id with 400 "pairing_token is required", spending
+// nothing, and the player resends without it.
 func (a *API) handleExchange(w http.ResponseWriter, r *http.Request) {
 	ip := clientIP(r)
 	if !allowAttempt(w, a.redeemLimiter, ip) {
