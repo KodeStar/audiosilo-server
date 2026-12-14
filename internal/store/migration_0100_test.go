@@ -6,8 +6,9 @@ import (
 )
 
 // 0100 keys invite exchanges on the invite code: a device's two records (two
-// pairing tokens of one code, the server#621 bug) keep the newest session, and
-// deleting the code drops its records.
+// pairing tokens of one code, the server#621 bug) keep the newest session, a
+// record through a revoked pairing token (a rotation not yet swept) is not
+// carried over, and deleting the code drops its records.
 func TestMigration0100InviteExchangesByCode(t *testing.T) {
 	t.Parallel()
 	dsn, exec, closeRaw := openBefore(t, "0100")
@@ -16,9 +17,11 @@ func TestMigration0100InviteExchangesByCode(t *testing.T) {
 	exec(`INSERT INTO tokens(id, user_id, token_hash, kind, created_at, auth_code_id) VALUES
  (1, 1, 'p1', 'pairing', 't', 1), (2, 1, 'p2', 'pairing', 't', 1), (3, 1, 'p3', 'pairing', 't', 2),
  (11, 1, 's1', 'session', 't', NULL), (12, 1, 's2', 'session', 't', NULL), (13, 1, 's3', 'session', 't', NULL),
- (14, 1, 's4', 'session', 't', NULL)`)
+ (14, 1, 's4', 'session', 't', NULL), (15, 1, 's5', 'session', 't', NULL), (16, 1, 's6', 'session', 't', NULL)`)
+	exec(`INSERT INTO tokens(id, user_id, token_hash, kind, created_at, auth_code_id, revoked) VALUES (4, 1, 'p4', 'pairing', 't', 1, 1)`)
 	exec(`INSERT INTO invite_exchanges(pairing_id, device_hash, session_id, retry_until) VALUES
- (1, 'dev', 11, NULL), (2, 'dev', 12, 'later'), (2, 'other', 13, NULL), (3, 'dev', 14, NULL)`)
+ (1, 'dev', 11, NULL), (2, 'dev', 12, 'later'), (2, 'other', 13, NULL), (3, 'dev', 14, NULL),
+ (4, 'dev', 15, NULL), (4, 'rotated', 16, NULL)`)
 	closeRaw()
 	db, err := Open(t.Context(), dsn)
 	if err != nil {

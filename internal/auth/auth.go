@@ -1068,7 +1068,9 @@ func supersedeActiveInvites(ctx context.Context, ex sqlExecer, userID int64, now
 // originally granted (so resending a nearly-/already-expired invite yields a
 // usable one). Pairing tokens linked to the code are revoked in the same
 // transaction - the row survives rotation, so the delete cascade never fires -
-// which disconnects any QR still on screen from the old secret. Only invite-kind
+// which disconnects any QR still on screen from the old secret, and its invite
+// exchanges (the devices that used it, their replays) are dropped with its uses.
+// Only invite-kind
 // codes rotate (recovery codes are user-owned); a missing or non-invite id
 // returns ErrNotFound. The user's other still-redeemable invites are retired,
 // keeping one active invite per user. An invite whose user is a kid is
@@ -1128,7 +1130,14 @@ func (s *Service) RotateAuthCode(ctx context.Context, id int64) (Minted, error) 
 			userID, CodeInvite, id, s.ts()); err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE tokens SET revoked = 1 WHERE auth_code_id = ?`, id)
+		if _, err := tx.ExecContext(ctx, `UPDATE tokens SET revoked = 1 WHERE auth_code_id = ?`, id); err != nil {
+			return err
+		}
+		// The exchanges of the old secret go with its uses: a device that paired
+		// through it claims a use of the renewed invite like any other, and no
+		// replay carries over (invite_exchanges is keyed on the code, which the
+		// rotation keeps).
+		_, err = tx.ExecContext(ctx, `DELETE FROM invite_exchanges WHERE code_id = ?`, id)
 		return err
 	}); err != nil {
 		return Minted{}, err
@@ -1278,9 +1287,10 @@ type RedeemedCode struct {
 }
 
 // UsesRemaining reports how many more devices can pair via this code, or nil
-// for unlimited. Always >= 1: ResolveAuthCode (the only constructor) rejects
-// exhausted codes. Advisory: concurrent exchanges may consume uses after it is
-// computed.
+// for unlimited. At least 1, except 0 for a used-up invite ResolveAuthCode (the
+// only constructor) lets through while one of its exchanges can be replayed
+// (replayOpen): only that device's replay comes of it. Advisory: concurrent
+// exchanges may consume uses after it is computed.
 func (rc *RedeemedCode) UsesRemaining() *int {
 	if rc.MaxUses == 0 {
 		return nil

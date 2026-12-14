@@ -197,14 +197,18 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   works through any pairing token of the invite: a player that reloads, redeems the code
   again and exchanges the new token with the same key gets its session back, never a second
   use (server#621). `ResolveAuthCode` lets a used-up invite redeem while one of its exchanges
-  can still be replayed (`replayOpen`), so a single-use invite recovers too; any other device's
-  claim through that token is refused as used up. Outside a replay, a further or late exchange
+  can still be replayed (`replayOpen`; `uses_remaining` 0), so a single-use invite recovers too;
+  any other device's claim through that token is refused as used up. A redeem the database
+  fails to answer is a 500, uncharged; only a refused code charges `redeemLimiter`. Outside a
+  replay, a further or late exchange
   by that device gets 401 `invite_used_by_this_device` while its session from the invite
   lives; once that session has ended (signed out, revoked, expired) the device claims a use
   like any other and the record follows the new session.
   Linked pairing tokens die with their code: delete/
   supersede/recovery-regeneration cascade (`ON DELETE CASCADE`), rotate revokes
-  them explicitly. Recovery decouples
+  them explicitly and drops the code's `invite_exchanges` with its uses (a renewed invite
+  starts afresh for every device; 0100 carried over no record of a revoked pairing token).
+  Recovery decouples
   re-auth from invitation: a signed-out/password-less user mints a recovery code from
   the player's Settings (`POST /auth/recovery`) and re-pairs without an admin. Recovery
   mint/redeem and `POST /auth/password` are gated by `accountLimiter` and **refused for

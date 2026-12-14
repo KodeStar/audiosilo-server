@@ -568,3 +568,41 @@ func TestPruneKeepsTheInvitesTokensThroughTheReplay(t *testing.T) {
 		t.Fatalf("prune after the minute: %d, %v; want both tokens", n, err)
 	}
 }
+
+// A renewed invite (RotateAuthCode: the same code row, its uses reset) starts
+// afresh for the devices that used its old secret: one whose session from it
+// still lives claims a use of the new secret, neither replaying the old
+// secret's exchange nor refused as this device's.
+func TestRotatedInviteForgetsItsExchanges(t *testing.T) {
+	t.Parallel()
+	s, ctx := newTestService(t)
+	u := mustUser(t, s, ctx, "listener", "", RoleUser)
+	code, err := s.CreateAuthCode(ctx, u.ID, "invite", 1, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := s.ConsumePairing(ctx, pairThrough(t, s, ctx, code), "phone", testInviteDevice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	codes, err := s.ListAuthCodes(ctx, u.ID)
+	if err != nil || len(codes) != 1 {
+		t.Fatalf("codes: %+v, %v", codes, err)
+	}
+	minted, err := s.RotateAuthCode(ctx, codes[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Inside the old exchange's minute: a record carried over would replay it.
+	again, err := s.ConsumePairing(ctx, pairThrough(t, s, ctx, minted.Code), "phone", testInviteDevice)
+	if err != nil || again.Replayed || again.CodeKind != CodeInvite {
+		t.Fatalf("the renewed invite on the same device: replayed %t, kind %q, %v; want a fresh use", again.Replayed, again.CodeKind, err)
+	}
+	if got := usesOf(t, s, u.ID); got != 1 {
+		t.Fatalf("uses after the renewed invite's claim = %d, want 1", got)
+	}
+	// The rotation ends no session: the old secret's still works.
+	if _, err := s.ResolveToken(ctx, first.Token, KindSession); err != nil {
+		t.Fatalf("the old secret's session: %v", err)
+	}
+}
