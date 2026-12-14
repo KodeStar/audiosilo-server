@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -461,5 +463,35 @@ func TestPromoteStagedResumesAndStaleDownloadsGo(t *testing.T) {
 		if _, err := os.Stat(gone); !os.IsNotExist(err) {
 			t.Errorf("%s still there: %v", filepath.Base(gone), err)
 		}
+	}
+}
+
+// A download follows redirects only to https: a hop to plain http is refused
+// and nothing is extracted, while an https hop is followed.
+func TestFetchArchiveRefusesAnHTTPRedirect(t *testing.T) {
+	t.Parallel()
+	zipped := buildZip(t, map[string]string{binName("ffprobe"): "FFPROBE"})
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(zipped) }))
+	defer plain.Close()
+	hop := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, plain.URL+"/ffprobe.zip", http.StatusFound)
+	}))
+	defer hop.Close()
+	dir := t.TempDir()
+	if err := fetchArchive(t.Context(), hop.URL+"/ffprobe.zip", "zip", "", dir); err == nil || !strings.Contains(err.Error(), "not https") {
+		t.Fatalf("a redirect to http: %v, want refused", err)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+		t.Fatalf("a refused redirect wrote %d files", len(entries))
+	}
+	next, err := http.NewRequest(http.MethodGet, "https://example.com/ffprobe.zip", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := httpsRedirectsOnly(next, make([]*http.Request, 9)); err != nil {
+		t.Fatalf("an https redirect: %v", err)
+	}
+	if err := httpsRedirectsOnly(next, make([]*http.Request, 10)); err == nil {
+		t.Fatal("an eleventh redirect was followed")
 	}
 }

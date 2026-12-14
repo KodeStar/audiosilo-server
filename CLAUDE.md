@@ -60,7 +60,7 @@ the pinned web image by `scripts/fetch-web-player.sh`) so `/web` works with no
 `web_dir`. **ffmpeg/ffprobe are NOT bundled** (large, and usually already present):
 `internal/launcher.resolveTools` prefers a local copy (explicit `--ffmpeg`/`--ffprobe`
 path → next to the binary → `$PATH`) and, only if none is found, auto-downloads a
-cached static build into `<data>/tools` (`internal/toolfetch`, HTTPS, self-checked
+cached static build into `<data>/tools` (`internal/toolfetch`, HTTPS, redirects https only, self-checked
 by running `-version`; degrades gracefully offline and retries next start). Native
 GUI installers + a system-tray launcher are not planned (DISTRIBUTION.md: no desktop
 installers).

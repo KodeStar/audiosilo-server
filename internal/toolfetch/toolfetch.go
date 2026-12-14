@@ -404,7 +404,7 @@ func fetchArchive(ctx context.Context, url, kind, wantSHA256, destDir string) er
 	if err != nil {
 		return err
 	}
-	client := &http.Client{Timeout: 5 * time.Minute}
+	client := &http.Client{Timeout: 5 * time.Minute, CheckRedirect: httpsRedirectsOnly}
 	resp, err := client.Do(req)
 	if err != nil {
 		return err
@@ -440,6 +440,19 @@ func fetchArchive(ctx context.Context, url, kind, wantSHA256, destDir string) er
 	default:
 		return fmt.Errorf("unknown archive kind %q", kind)
 	}
+}
+
+// httpsRedirectsOnly is the download client's redirect policy: the default cap
+// of 10, and never a hop to anything but https, so a pinned https URL can't be
+// sent to plain http (a BtbN asset carries no checksum).
+func httpsRedirectsOnly(req *http.Request, via []*http.Request) error {
+	if req.URL.Scheme != "https" {
+		return fmt.Errorf("redirect to %s refused: not https", req.URL.Redacted())
+	}
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	return nil
 }
 
 // extractZip writes only the ffmpeg/ffprobe binaries from a zip stream into
