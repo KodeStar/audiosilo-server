@@ -953,7 +953,12 @@ func (a *API) handleCreateLibrary(w http.ResponseWriter, r *http.Request) {
 	a.audit(r, "library.create", created.Name, map[string]any{"root": created.Root})
 	// Kick off an initial scan in the background; browsing works immediately.
 	a.startScan(r, *created, library.TriggerManual)
-	writeJSON(w, http.StatusCreated, created)
+	// The switch is json:"-" on catalog.Library (no player sees it), so the
+	// answer names it as the PATCH's does.
+	writeJSON(w, http.StatusCreated, struct {
+		*catalog.Library
+		ReadalongFromNarration bool `json:"readalong_from_narration"`
+	}{Library: created, ReadalongFromNarration: created.ReadalongFromNarration})
 }
 
 // handleUpdateLibrary edits a library: name, root, default view, scan schedule,

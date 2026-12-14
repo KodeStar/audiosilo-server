@@ -515,4 +515,10 @@ func TestLibraryNarrationSwitch(t *testing.T) {
 		!strings.Contains(body, `"code":"invalid_library_kind"`) {
 		t.Fatalf("podcasts at create: %d %s", code, body)
 	}
+	// A books library created with it on says so, as the PATCH's answer does.
+	if code, body := n.as(t, clientConsole, "POST", "/api/v1/admin/libraries", n.adminTok,
+		fmt.Sprintf(`{"name":"More books","root":%q,"readalong_from_narration":true}`, t.TempDir())); code != http.StatusCreated ||
+		!strings.Contains(body, `"readalong_from_narration":true`) {
+		t.Fatalf("books at create: %d %s", code, body)
+	}
 }
