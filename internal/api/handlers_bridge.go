@@ -111,13 +111,13 @@ func (a *API) chainNarrationReadalong(ctx context.Context, job bridge.Job) {
 	if err != nil || lib.Kind != catalog.KindBooks || !lib.ReadalongFromNarration {
 		return // gone, a podcasts library, or switched off: nothing to chain
 	}
-	book, err := a.cat.GetBookByPath(ctx, lib.ID, *job.Path)
-	if err != nil {
-		return // gone or moved since the job: the console offers Make read-along
-	}
 	h, err := a.bridge.LastHeartbeat(ctx)
+	if err != nil || h == nil || !h.NarrationReadalong() {
+		return // a Bridge that can't make it: no book to look up
+	}
+	book, err := a.cat.GetBookByPath(ctx, lib.ID, *job.Path)
 	if err != nil || !narrationReadalong(lib, book, h) {
-		return
+		return // gone or moved since the job (the console offers Make read-along), or it has a real ebook
 	}
 	nj := bridge.NewJob{Kind: bridge.KindReadalong, LibraryID: &lib.ID, Path: &book.RelPath, Params: json.RawMessage(`{}`)}
 	if job.RequestedBy != nil {
