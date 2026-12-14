@@ -244,6 +244,7 @@ func ResetAdmin(ctx context.Context, dataDir, username string, w io.Writer) erro
 	defer func() { _ = db.Close() }()
 
 	authSvc := auth.New(db, time.Now)
+	cat := catalog.New(db, time.Now)
 	u, err := pickAdmin(ctx, authSvc, username)
 	if err != nil {
 		return err
@@ -268,7 +269,7 @@ func ResetAdmin(ctx context.Context, dataDir, username string, w io.Writer) erro
 			// running it again is the way back in. The Audit log records the
 			// revoke (server#681), so the run leaves a trace even when nobody
 			// runs it again; a failed write is added to the answer.
-			auditErr := catalog.New(db, time.Now).RecordAudit(ctx, catalog.AuditEvent{
+			auditErr := cat.RecordAudit(ctx, catalog.AuditEvent{
 				Via: catalog.ViaSystem, Action: auditAuthCodeRevokedCLI, Target: u.Username,
 			})
 			err = fmt.Errorf("the auth code printed at first start is revoked, but setting the new password failed (run reset-admin again): %w", err)
@@ -294,7 +295,7 @@ func ResetAdmin(ctx context.Context, dataDir, username string, w io.Writer) erro
 	// The console's Audit log shows the reset (server#674): whoever has the
 	// server's terminal can take over an admin account, and the other admins
 	// should see that it happened. A failed write is a warning, the reset stands.
-	auditErr := catalog.New(db, time.Now).RecordAudit(ctx, catalog.AuditEvent{
+	auditErr := cat.RecordAudit(ctx, catalog.AuditEvent{
 		Via: catalog.ViaSystem, Action: auditPasswordResetCLI, Target: u.Username,
 		Details: map[string]any{"sessions_ended": ended, "auth_code_revoked": revoked},
 	})
