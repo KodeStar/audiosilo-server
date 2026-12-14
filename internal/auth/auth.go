@@ -609,7 +609,7 @@ func (s *Service) resolve(ctx context.Context, secret string, p Presence, media 
 	// refuses the replay, so no request acts on, or mints by row id through, a
 	// bearer the replay then rotates. A failed touch fails the request (the 503
 	// of a token not checked). Every other touch is best effort.
-	wrote, err := s.touch(ctx, row.id, hash, row.kind, p, slideTo, u.MemberKind)
+	wrote, err := s.touch(ctx, row.id, hash, row.kind, p, slideTo, u)
 	if row.kind == KindSession && !row.lastSeen.Valid {
 		if err != nil {
 			return nil, Credential{}, err
@@ -630,16 +630,21 @@ func (s *Service) resolve(ctx context.Context, secret string, p Presence, media 
 // past (?8, now as s.ts() writes it; expires_at is RFC3339 UTC, so it compares
 // as text). A token signed out since its read is left as it is. The address is
 // written only while the account's member kind is still the one the request
-// was read under (?9, NULL for no household member): a grown-up switched to a
+// was read under (?9, NULL for no household member) in the household it was
+// read under (?11, the owner's id; NULL for none): a grown-up switched to a
 // kid between a request's read and its touch has their addresses forgotten
 // (clearKidCredentials), and the touch must not write back the one the
-// grown-up's request came from for their owner to see (server#217). The next
-// request, read as a kid, records it. A bearer hash (?10, "" for any) touches
+// grown-up's request came from for their owner to see (server#217); nor may a
+// kid's request read before a move to another owner's household (the same
+// kind, its addresses cleared too) show the new owner the address the kid had
+// in the old one (server#504). The next request, read as it is now, records
+// it. A bearer hash (?10, "" for any) touches
 // the row only while it still holds that bearer: an invite replay may rotate a
 // never-presented session's bearer between a request's read and its touch
 // (resolve).
 const touchRowSQL = `UPDATE tokens SET last_seen = ?1,
-        last_ip = CASE WHEN ?2 <> '' AND (SELECT member_kind FROM users WHERE id = tokens.user_id) IS ?9
+        last_ip = CASE WHEN ?2 <> '' AND EXISTS (SELECT 1 FROM users WHERE id = tokens.user_id
+                                                  AND member_kind IS ?9 AND managed_by IS ?11)
                        THEN ?2 ELSE last_ip END,
         client_app = CASE WHEN ?3 = '' THEN client_app ELSE ?3 END,
         client_version = CASE WHEN ?3 = '' THEN client_version ELSE ?4 END,
@@ -649,20 +654,29 @@ const touchRowSQL = `UPDATE tokens SET last_seen = ?1,
 
 // touch writes token id's touch (touchRowSQL), of kind, as p reports the
 // request and moving a cast token's expiry to slideTo ("" leaves it), the
-// address only while the account's member kind is still readAs (the User the
-// request was read as: its MemberKind), and only while the row still holds the
+// address only while the account's member kind and owner are still readAs's
+// (the User the request was read as; nil when the touch records no address),
+// and only while the row still holds the
 // bearer hash ("" for any). It reports whether it wrote the row. It is
 // user state: it leaves the content generation, and so every cache keyed on
 // it, where it was (store.DB.ExecUserState); a caller holding the token's
 // cached row drops it. A cast token's last_seen is in milliseconds (castStamp).
-func (s *Service) touch(ctx context.Context, id int64, hash, kind string, p Presence, slideTo string, readAs *string) (bool, error) {
+func (s *Service) touch(ctx context.Context, id int64, hash, kind string, p Presence, slideTo string, readAs *User) (bool, error) {
 	stamp := s.ts()
 	if kind == KindCast {
 		stamp = s.castStamp()
 	}
-	// readAs nil binds NULL: no household member.
+	// nil binds NULL: no household member, no owner.
+	var memberKind *string
+	var owner *int64
+	if readAs != nil {
+		memberKind = readAs.MemberKind
+		if readAs.ManagedBy != nil {
+			owner = &readAs.ManagedBy.ID
+		}
+	}
 	res, err := s.db.ExecUserState(ctx, touchRowSQL,
-		stamp, p.IP, p.Client.App, p.Client.Version, p.Client.Platform, id, slideTo, s.ts(), readAs, hash)
+		stamp, p.IP, p.Client.App, p.Client.Version, p.Client.Platform, id, slideTo, s.ts(), memberKind, hash, owner)
 	if err != nil {
 		return false, err
 	}
