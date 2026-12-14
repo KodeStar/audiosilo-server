@@ -2670,6 +2670,7 @@
   "audit.action.user.recovery_clear": "Einen Wiederherstellungscode entfernt",
   "audit.action.user.sign_out_everywhere": "Ein Konto überall abgemeldet",
   "audit.action.user.end_keys": "API-Schlüssel und Kalenderlink eines Kontos beendet",
+  "audit.action.user.auth_code_revoked_cli": "Gedruckten Auth-Code über die Befehlszeile beendet (das neue Passwort wurde nicht gesetzt)",
   "audit.action.user.password_reset_cli": "Admin-Passwort über die Befehlszeile zurückgesetzt",
   "audit.action.invite.create": "Eine Einladung erstellt",
   "audit.action.invite.rotate": "Einen Einladungslink erneuert",

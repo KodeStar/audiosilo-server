@@ -4884,7 +4884,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   so the retries of a start whose migrations failed part way never push out the copy of the database
   as the older server left it); a failed copy is a warning and the start carries on. **Audit log** (`catalog/audit.go`,
   `api/handlers_audit.go`): `audit_events` (0019; actor id + name copied, no FK; `via` session/api/system;
-  no IP), written by `API.audit` after an admin change succeeds (best effort) and by `reset-admin` (`user.password_reset_cli`, see First-run setup), kept 365 days / 100k rows
+  no IP), written by `API.audit` after an admin change succeeds (best effort) and by `reset-admin` (`user.password_reset_cli`, or `user.auth_code_revoked_cli` when only its code revoke went through; see First-run setup), kept 365 days / 100k rows
   (`PruneAudit`, daily in `launcher.retention`); scans and job cancels are not audited (Jobs history has
   them), backup downloads are. Never a secret in details: a password change reads `set`/`cleared`, a
   destination's address and secret only as `address_changed`/`secret_changed`. **Notifications**
@@ -6100,7 +6100,9 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   (the console's rule: every session, pairing code and remembered browser ends), records it in the audit
   log (`user.password_reset_cli`, via `system`, the username as target, details `sessions_ended` and
   `auth_code_revoked`; a failed write is a printed warning, the reset stands; server#674) and prints the
-  password once. On Windows a word of the printed command that isn't plain is written for PowerShell, and the hint
+  password once. When the printed code went but setting the password then failed, it records
+  `user.auth_code_revoked_cli` (same via and target, best effort; a failed write is added to the error)
+  before answering with the error, so the revoke leaves a trace (server#681). On Windows a word of the printed command that isn't plain is written for PowerShell, and the hint
   then says so, "(in PowerShell)": single quotes (nothing expands there: a `$` or a `%` in a path stays,
   and a quote inside is doubled, the typographic ones PowerShell reads as one included), a quoted binary
   path behind the call operator `&`, and a word with a comma or an `@` quoted too (PowerShell splits the

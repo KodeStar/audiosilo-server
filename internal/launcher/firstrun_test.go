@@ -355,6 +355,57 @@ func TestResetAdminWhenTheRevokeFails(t *testing.T) {
 	}
 }
 
+// The first-run code ended but the password write then failing still leaves a
+// trace (server#681): one audit row saying the printed code was ended, the old
+// password still working, and the answer naming a failed audit write too.
+func TestResetAdminWhenThePasswordWriteFails(t *testing.T) {
+	for _, auditFails := range []bool{false, true} {
+		ctx := context.Background()
+		dir, running := resetDir(t, "admin")
+		admin, err := running.Authenticate(ctx, "admin", "old-password-admin")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := running.CreateAuthCode(ctx, admin.ID, auth.InitialAdminCodeLabel, 0, 0); err != nil {
+			t.Fatal(err)
+		}
+		db, err := store.Open(ctx, filepath.Join(dir, "audiosilo.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = db.Close() })
+		triggers := []string{`CREATE TRIGGER no_password BEFORE UPDATE OF password_hash ON users BEGIN SELECT RAISE(ABORT, 'refused'); END`}
+		if auditFails {
+			triggers = append(triggers, `CREATE TRIGGER no_audit BEFORE INSERT ON audit_events BEGIN SELECT RAISE(ABORT, 'refused'); END`)
+		}
+		for _, q := range triggers {
+			if _, err := db.ExecContext(ctx, q); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var out bytes.Buffer
+		err = ResetAdmin(ctx, dir, "", &out)
+		if err == nil || !strings.Contains(err.Error(), "revoked, but setting the new password failed") ||
+			strings.Contains(err.Error(), "Audit log failed too") != auditFails {
+			t.Fatalf("audit write fails %t: err = %v", auditFails, err)
+		}
+		if _, err := running.Authenticate(ctx, "admin", "old-password-admin"); err != nil {
+			t.Errorf("the old password stopped working: %v", err)
+		}
+		events := auditEvents(t, db)
+		if auditFails {
+			if len(events) != 0 {
+				t.Errorf("audit rows past a refused write: %+v", events)
+			}
+			continue
+		}
+		if len(events) != 1 || events[0].Action != "user.auth_code_revoked_cli" || events[0].Via != catalog.ViaSystem ||
+			events[0].ActorID != nil || events[0].Target != "admin" {
+			t.Errorf("audit rows = %+v, want one user.auth_code_revoked_cli by the system on admin", events)
+		}
+	}
+}
+
 // A first-run code the admin rotated in the console was never printed (D4,
 // server#391): reset-admin finds the printed one by the id and stamp the first
 // start recorded, so the rotated code keeps pairing and the answer says

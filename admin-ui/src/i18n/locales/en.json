@@ -2670,6 +2670,7 @@
   "audit.action.user.recovery_clear": "Removed a recovery code",
   "audit.action.user.sign_out_everywhere": "Signed an account out everywhere",
   "audit.action.user.end_keys": "Ended an account's API keys and calendar link",
+  "audit.action.user.auth_code_revoked_cli": "Ended the printed auth code from the command line (the new password wasn't set)",
   "audit.action.user.password_reset_cli": "Reset an admin password from the command line",
   "audit.action.invite.create": "Created an invite",
   "audit.action.invite.rotate": "Renewed an invite link",

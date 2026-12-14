@@ -2852,6 +2852,7 @@
   "audit.action.user.recovery_clear": "Quitó un código de recuperación",
   "audit.action.user.sign_out_everywhere": "Cerró la sesión de una cuenta en todas partes",
   "audit.action.user.end_keys": "Anuló las claves de API y el enlace de calendario de una cuenta",
+  "audit.action.user.auth_code_revoked_cli": "Anuló el código de autorización impreso desde la línea de comandos (no se estableció la nueva contraseña)",
   "audit.action.user.password_reset_cli": "Restableció una contraseña de administrador desde la línea de comandos",
   "audit.action.invite.create": "Creó una invitación",
   "audit.action.invite.rotate": "Renovó el enlace de una invitación",

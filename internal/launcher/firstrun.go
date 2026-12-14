@@ -187,7 +187,8 @@ func (e *UsageError) Error() string { return e.msg }
 // write, so a session it already checked is refused only once its row is read
 // again: at the server's next content write, or a minute after it last read
 // the row (auth's maxCachedTokenAge). It records the reset in the audit log
-// (auditPasswordResetCLI) and touches
+// (auditPasswordResetCLI; auditAuthCodeRevokedCLI when the code went but the
+// password could not be set) and touches
 // nothing else: no config.yaml written, no folder made, a file that isn't an
 // AudioSilo database (an empty one included) refused before it is opened for
 // writing, and a database an older release left (migrations pending) refused
@@ -264,8 +265,17 @@ func ResetAdmin(ctx context.Context, dataDir, username string, w io.Writer) erro
 	if err != nil {
 		if revoked {
 			// The code is gone and the password unchanged: say so, and that
-			// running it again is the way back in.
-			return fmt.Errorf("the auth code printed at first start is revoked, but setting the new password failed (run reset-admin again): %w", err)
+			// running it again is the way back in. The Audit log records the
+			// revoke (server#681), so the run leaves a trace even when nobody
+			// runs it again; a failed write is added to the answer.
+			auditErr := catalog.New(db, time.Now).RecordAudit(ctx, catalog.AuditEvent{
+				Via: catalog.ViaSystem, Action: auditAuthCodeRevokedCLI, Target: u.Username,
+			})
+			err = fmt.Errorf("the auth code printed at first start is revoked, but setting the new password failed (run reset-admin again): %w", err)
+			if auditErr != nil {
+				return fmt.Errorf("%w (recording the revoke in the console's Audit log failed too: %v)", err, auditErr)
+			}
+			return err
 		}
 		return err
 	}
@@ -298,6 +308,10 @@ func ResetAdmin(ctx context.Context, dataDir, username string, w io.Writer) erro
 
 // auditPasswordResetCLI is reset-admin's audit action (server#674).
 const auditPasswordResetCLI = "user.password_reset_cli"
+
+// auditAuthCodeRevokedCLI is reset-admin's audit action when it ended the
+// printed auth code but setting the password then failed (server#681).
+const auditAuthCodeRevokedCLI = "user.auth_code_revoked_cli"
 
 // pickAdmin is the admin reset-admin resets: the one named, else the only one
 // enabled (a disabled admin can't sign in with a new password, so it neither

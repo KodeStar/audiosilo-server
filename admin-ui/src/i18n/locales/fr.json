@@ -2852,6 +2852,7 @@
   "audit.action.user.recovery_clear": "A supprimé un code de récupération",
   "audit.action.user.sign_out_everywhere": "A déconnecté un compte partout",
   "audit.action.user.end_keys": "A révoqué les clés d'API et le lien d'agenda d'un compte",
+  "audit.action.user.auth_code_revoked_cli": "A révoqué le code d'authentification affiché en ligne de commande (le nouveau mot de passe n'a pas été défini)",
   "audit.action.user.password_reset_cli": "A réinitialisé un mot de passe administrateur en ligne de commande",
   "audit.action.invite.create": "A créé une invitation",
   "audit.action.invite.rotate": "A renouvelé le lien d'une invitation",

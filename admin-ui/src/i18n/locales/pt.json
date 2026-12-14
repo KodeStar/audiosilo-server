@@ -2852,6 +2852,7 @@
   "audit.action.user.recovery_clear": "Removeu um código de recuperação",
   "audit.action.user.sign_out_everywhere": "Terminou a sessão de uma conta em todo o lado",
   "audit.action.user.end_keys": "Revogou as chaves de API e a ligação de calendário de uma conta",
+  "audit.action.user.auth_code_revoked_cli": "Revogou o código de autenticação impresso pela linha de comandos (a nova palavra-passe não foi definida)",
   "audit.action.user.password_reset_cli": "Redefiniu uma palavra-passe de administrador pela linha de comandos",
   "audit.action.invite.create": "Criou um convite",
   "audit.action.invite.rotate": "Renovou a ligação de um convite",
