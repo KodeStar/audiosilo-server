@@ -79,8 +79,53 @@ func (a *API) SetBridge(b *bridge.Service) {
 				a.log.Warn("audible: recording a sync or poll failed", "job", job.ID, "kind", job.Kind, "err", err)
 			}
 		}
+		if (job.Kind == bridge.KindSidecars || job.Kind == bridge.KindDetectChapters) && job.State == bridge.StateDone {
+			a.chainNarrationReadalong(ctx, job)
+		}
 	}
 	b.ModuleOn = a.moduleOn
+}
+
+// narrationReadalong reports whether a readalong.align job on book (in lib)
+// makes its read-along from the narration (Bridge Phase 3d): the book has no
+// real ebook (none, or one made from the narration), its books library's switch
+// is on, and the Bridge (h, its last heartbeat) runs readalong.align from the
+// narration (bridge.Status.NarrationReadalong).
+func narrationReadalong(lib *catalog.Library, book *catalog.Book, h *bridge.Heartbeat) bool {
+	return (book.Ebook == nil || book.Ebook.Narration()) && lib.Kind == catalog.KindBooks && lib.ReadalongFromNarration &&
+		h != nil && h.NarrationReadalong()
+}
+
+// chainNarrationReadalong queues a readalong.align job for the book of job, a
+// generate or detect job that ended done, when its read-along is made from the
+// narration (narrationReadalong; BRIDGE-PLAN.md Phase 3d decision 2: generate
+// and detect write it at their end): its own job, so it has its own estimate,
+// cancel, failure and notice, and the Bridge reuses the run's transcript. One
+// already open is the job (Enqueue's dedupe). Queued for whoever asked for job.
+// A failure is logged: the admin can still Make read-along.
+func (a *API) chainNarrationReadalong(ctx context.Context, job bridge.Job) {
+	if job.LibraryID == nil || job.Path == nil {
+		return
+	}
+	lib, err := a.cat.GetLibrary(ctx, *job.LibraryID)
+	if err != nil || lib.Kind != catalog.KindBooks || !lib.ReadalongFromNarration {
+		return // gone, a podcasts library, or switched off: nothing to chain
+	}
+	book, err := a.cat.GetBookByPath(ctx, lib.ID, *job.Path)
+	if err != nil {
+		return // gone or moved since the job: the console offers Make read-along
+	}
+	h, err := a.bridge.LastHeartbeat(ctx)
+	if err != nil || !narrationReadalong(lib, book, h) {
+		return
+	}
+	nj := bridge.NewJob{Kind: bridge.KindReadalong, LibraryID: &lib.ID, Path: &book.RelPath, Params: json.RawMessage(`{}`)}
+	if job.RequestedBy != nil {
+		nj.RequestedBy = job.RequestedBy.ID
+	}
+	if _, _, err := a.bridge.Enqueue(ctx, nj); err != nil {
+		a.log.Warn("queue the read-along from the narration failed", "job", job.ID, "library", lib.ID, "path", book.RelPath, "err", err)
+	}
 }
 
 // bridgeKinds: the Bridge's own routes take a bridge token and nothing else, and
@@ -354,7 +399,7 @@ func (a *API) handleBridgeBook(w http.ResponseWriter, r *http.Request) {
 	if p != "" {
 		// What a job about the book reads (a path was asked for: never the
 		// mapping check's sample).
-		facts, err := a.bridgeBookFacts(r.Context(), book)
+		facts, err := a.bridgeBookFacts(r.Context(), lib, book)
 		if err != nil {
 			a.writeCatalogError(w, err, "bridge book failed", "could not load the book")
 			return
@@ -367,7 +412,8 @@ func (a *API) handleBridgeBook(w http.ResponseWriter, r *http.Request) {
 // bridgeBook is a book's facts for a Bridge job (GET /bridge/libraries/{id}/book
 // with a path): the effective values, its credits split as the server reads
 // them (names.Split), its series position as stored ("" for none), its
-// community work id when known (bridgeBookFacts; "" otherwise) and its ebook.
+// community work id when known (bridgeBookFacts; "" otherwise), its ebook, its
+// library's read-along from the narration switch and its chapters.
 type bridgeBook struct {
 	Title       string   `json:"title"`
 	Authors     []string `json:"authors"`
@@ -380,8 +426,24 @@ type bridgeBook struct {
 	WorkID      string   `json:"work_id"`
 	// Ebook is the book's ebook as the server indexed it (Book.ebook: the
 	// reader's, the one a readalong.align job aligns), omitted when it has
-	// none (Phase 3c; an older Bridge ignores it).
+	// none (Phase 3c; an older Bridge ignores it). One made from the narration
+	// carries source "transcript" (Phase 3d).
 	Ebook *catalog.Ebook `json:"ebook,omitempty"`
+	// ReadalongFromNarration is the book's library's switch now (Phase 3d: a
+	// readalong.align job on a book with no real ebook builds one from the
+	// narration only while it is on; read at the job's start and end, so a
+	// change after queueing counts). Always false for a podcasts library.
+	ReadalongFromNarration bool `json:"readalong_from_narration"`
+	// Chapters are the book's chapters as /item sends them, each with its
+	// title and its start in whole-book seconds (metadata.Chapter.BookOffset):
+	// a narration EPUB's sections (Phase 3d; an older Bridge ignores them).
+	Chapters []bridgeChapter `json:"chapters"`
+}
+
+// bridgeChapter is one of bridgeBook's chapters.
+type bridgeChapter struct {
+	Title string  `json:"title"`
+	Start float64 `json:"start"`
 }
 
 // bridgeBookFacts is book's bridgeBook. The work id is the one /meta and the
@@ -392,11 +454,16 @@ type bridgeBook struct {
 // this for every job, and a book nobody has looked up yet simply has none. A
 // failure to read the match is the error, so the Bridge asks again rather than
 // take "no work" for an answer.
-func (a *API) bridgeBookFacts(ctx context.Context, book *catalog.Book) (bridgeBook, error) {
+func (a *API) bridgeBookFacts(ctx context.Context, lib *catalog.Library, book *catalog.Book) (bridgeBook, error) {
 	out := bridgeBook{
 		Title: book.Title, Authors: orEmpty(names.Split(book.Author)), Narrators: orEmpty(names.Split(book.Narrator)),
 		Series: book.Series, SeriesIndex: catalog.FormatSeriesRange(book.SeriesIndex, book.SeriesIndexEnd),
 		ASIN: book.ASIN, ISBN: book.ISBN, Duration: book.Duration, Ebook: book.Ebook,
+		ReadalongFromNarration: lib.Kind == catalog.KindBooks && lib.ReadalongFromNarration,
+		Chapters:               make([]bridgeChapter, len(book.Chapters)),
+	}
+	for i, ch := range book.Chapters {
+		out.Chapters[i] = bridgeChapter{Title: ch.Title, Start: ch.BookOffset}
 	}
 	if !a.metadataOn() {
 		return out, nil
@@ -1050,7 +1117,7 @@ func (a *API) handleAdminBridgeQueue(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case nj.LibraryID != nil && nj.Path != nil:
-		_, book, ok := a.adminBridgeBook(w, r, *nj.LibraryID, *nj.Path, "bridge queue failed")
+		lib, book, ok := a.adminBridgeBook(w, r, *nj.LibraryID, *nj.Path, "bridge queue failed")
 		if !ok {
 			return
 		}
@@ -1075,8 +1142,17 @@ func (a *API) handleAdminBridgeQueue(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if nj.Kind == bridge.KindReadalong && book.Ebook == nil {
-			writeErrorCode(w, http.StatusConflict, "no_ebook", "this book has no ebook to align with its narration")
-			return
+			// None of its own: made from the narration while the library's
+			// switch is on and the Bridge can (Phase 3d), else refused.
+			h, err := a.bridge.LastHeartbeat(r.Context())
+			if err != nil {
+				a.writeCatalogError(w, err, "bridge queue failed", "could not read the bridge")
+				return
+			}
+			if !narrationReadalong(lib, book, h) {
+				writeErrorCode(w, http.StatusConflict, "no_ebook", "this book has no ebook to align with its narration")
+				return
+			}
 		}
 		if nj.Kind == bridge.KindDetectChapters {
 			// Checked in the enqueue's transaction: an edit or a chapter

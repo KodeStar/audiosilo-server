@@ -127,7 +127,7 @@ func TestReadalongIndex(t *testing.T) {
 		t.Errorf("no book: %v", err)
 	}
 	due, err := c.ReadalongEbooksDue(ctx, lib.ID, "")
-	if err != nil || len(due) != 1 || due[0] != (EbookDue{BookPath: "Mapped", EbookPath: "Mapped/b.epub", IsFolder: true}) {
+	if err != nil || len(due) != 1 || due[0] != (EbookDue{BookPath: "Mapped", Ebook: Ebook{Path: "Mapped/b.epub"}, IsFolder: true}) {
 		t.Fatalf("due = %+v, %v", due, err)
 	}
 	if due, _ := c.ReadalongEbooksDue(ctx, lib.ID, "NoMap"); len(due) != 0 {

@@ -59,7 +59,7 @@ func TestBridgeHeartbeatSetup(t *testing.T) {
 		Accepts []string `json:"accepts"`
 	}
 	decodeInto(t, reply, &r)
-	if !slices.Equal(r.Accepts, []string{"setup", "claim_min_priority", "internet_reachable"}) {
+	if !slices.Equal(r.Accepts, []string{"setup", "claim_min_priority", "internet_reachable", "readalong_narration"}) {
 		t.Fatalf("accepts = %s", reply)
 	}
 	// No setup sent: none shown.

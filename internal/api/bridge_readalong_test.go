@@ -147,7 +147,8 @@ func TestBridgeReadalongEstimate(t *testing.T) {
 	got := estimate(mistbornBook)
 	// 3600.25 s of audio at 900 s per audio hour: 0.25 h.
 	want := map[string]string{"kind": `"readalong.align"`, "asr_hours": `0.25`, "figures": `true`, "writable": `true`,
-		"ebook": fmt.Sprintf(`{"path":%q,"size":%d}`, mistbornBook+"/Mistborn.epub", len(epub)), "readalong": `null`}
+		"ebook": fmt.Sprintf(`{"path":%q,"size":%d}`, mistbornBook+"/Mistborn.epub", len(epub)), "readalong": `null`,
+		"from_narration": `false`, "transcripts": `null`}
 	for k, v := range want {
 		if string(got[k]) != v {
 			t.Errorf("%s = %s, want %s", k, got[k], v)

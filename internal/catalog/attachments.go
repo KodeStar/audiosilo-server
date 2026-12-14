@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"path"
 	"slices"
 
 	"github.com/kodestar/audiosilo-meta/pkg/model"
@@ -91,10 +92,14 @@ func recapListExpr(col string) string {
 const attachmentsUncheckedExpr = `(attachments_indexed_at IS NOT indexed_at)`
 
 // writeAttachments replaces book id's book_attachments row with files, inside
-// tx: none when there is nothing to store. It reports whether the chapters
-// column changed (came, went or says something else), the one file the book's
-// effective row reads.
+// tx: none when there is nothing to store, and records its narration EPUB on
+// the book row (books.narration_ebook_*: none clears them). It reports whether
+// the chapters column changed (came, went or says something else), the one
+// file the book's effective row reads.
 func writeAttachments(ctx context.Context, tx *sql.Tx, id int64, files metadata.AttachmentFiles, now string) (chaptersChanged bool, err error) {
+	if err := writeNarrationEbook(ctx, tx, id, files.NarrationEbook); err != nil {
+		return false, err
+	}
 	var was string
 	err = tx.QueryRowContext(ctx, `DELETE FROM book_attachments WHERE book_id = ? RETURNING chapters`, id).Scan(&was)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -132,6 +137,23 @@ func writeAttachments(ctx context.Context, tx *sql.Tx, id int64, files metadata.
 		 VALUES(?,?,?,?,?,?,?,?)`,
 		id, chars, recaps, desc, chapters, prov, readalong, now)
 	return chapters != was, err
+}
+
+// writeNarrationEbook records book id's narration EPUB (n, nil for none) on its
+// row, inside tx. Only the attachments' writers call it: the real ebook's
+// columns are the scan's ebook readers', and which of the two is the book's
+// ebook is decided when it is read (effectiveEbookPath).
+func writeNarrationEbook(ctx context.Context, tx *sql.Tx, id int64, n *metadata.NarrationEbook) error {
+	var p, sig string
+	var size int64
+	if n != nil && n.Path != "" {
+		p, size, sig = n.Path, n.Size, ebookSig(path.Base(n.Path), n.Size, n.ModTime)
+	}
+	_, err := tx.ExecContext(ctx,
+		`UPDATE books SET narration_ebook_path = ?1, narration_ebook_size = ?2, narration_ebook_sig = ?3
+		  WHERE id = ?4 AND (narration_ebook_path != ?1 OR narration_ebook_size != ?2 OR narration_ebook_sig != ?3)`,
+		p, size, sig, id)
+	return err
 }
 
 // encodeAttachment is a book_attachments column's value: v as JSON, "" for nil.

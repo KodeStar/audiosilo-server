@@ -51,9 +51,26 @@ func credentialFrom(ctx context.Context) auth.Credential {
 }
 
 // withCredential returns ctx carrying the authenticated user and the credential
-// that proved it (userFrom, credentialFrom).
+// that proved it (userFrom, credentialFrom), and whether that credential sees a
+// book's EPUB made from its narration (catalog.WithNarrationEbooks,
+// seesNarrationEbooks), which every catalog read of a book applies.
 func withCredential(ctx context.Context, u *auth.User, cred auth.Credential) context.Context {
+	ctx = catalog.WithNarrationEbooks(ctx, seesNarrationEbooks(cred))
 	return context.WithValue(context.WithValue(ctx, userKey, u), credentialKey, cred)
+}
+
+// seesNarrationEbooks is the narration EPUB's old-client gate for a credential
+// (Bridge Phase 3d): the Bridge sees one (its jobs read the book's ebook), a
+// cast receiver never does, anything else by its client
+// (auth.SeesNarrationEbooks).
+func seesNarrationEbooks(cred auth.Credential) bool {
+	switch cred.Kind {
+	case auth.KindBridge:
+		return true
+	case auth.KindCast:
+		return false
+	}
+	return auth.SeesNarrationEbooks(cred.Client)
 }
 
 // writeJSON writes v as JSON with the given status.
@@ -274,6 +291,8 @@ func (a *API) writeCatalogError(w http.ResponseWriter, err error, op, genericMsg
 		writeErrorCode(w, 400, "invalid_kind", "Kind must be books or podcasts.")
 	case errors.Is(err, catalog.ErrKindImmutable):
 		writeErrorCode(w, 400, "kind_immutable", "Library kind cannot be changed.")
+	case errors.Is(err, catalog.ErrNarrationKind):
+		writeErrorCode(w, 400, "invalid_library_kind", "Read-along from the narration is for a books library.")
 	case errors.Is(err, catalog.ErrLibraryGrant):
 		// A path edit on a library grant's share (server#254): its folders change
 		// by granting or revoking the library on the person's page.

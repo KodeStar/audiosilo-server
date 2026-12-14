@@ -194,6 +194,10 @@ const AcceptClaimMinPriority = "claim_min_priority"
 // AcceptInternetReachable names the optional outbound connectivity report.
 const AcceptInternetReachable = "internet_reachable"
 
+// AcceptReadalongNarration names the optional readalong_narration flag
+// (Status.ReadalongNarration, Phase 3d).
+const AcceptReadalongNarration = "readalong_narration"
+
 // HeartbeatAccepts advertises optional heartbeat blocks and claim options.
 // A Bridge sends one of these only after negotiation with this server. A
 // claim's query flag that an older server can safely ignore needs none and is
@@ -201,5 +205,5 @@ const AcceptInternetReachable = "internet_reachable"
 // held there, as before. The same holds for /bridge/progress's refuse_stale=1
 // (the Bridge reads its feed again after a refused cursor).
 func HeartbeatAccepts() []string {
-	return []string{AcceptSetup, AcceptClaimMinPriority, AcceptInternetReachable}
+	return []string{AcceptSetup, AcceptClaimMinPriority, AcceptInternetReachable, AcceptReadalongNarration}
 }

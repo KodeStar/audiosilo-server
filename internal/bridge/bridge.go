@@ -38,8 +38,10 @@ type Service struct {
 	RecordPodcastOutage func(context.Context, *sql.Tx) (func(), error)
 
 	// OnEnded hears every committed terminal transition, on a context with a
-	// budget of its own (foldContext). It must return at once; wake background
-	// work rather than re-entering the queue here.
+	// budget of its own (foldContext), with no lock held. It must return at
+	// once; wake background work rather than re-entering the queue here. The one
+	// exception is a single Enqueue of a follow-on job (Phase 3d's read-along from
+	// the narration, api.chainNarrationReadalong), bounded by that budget.
 	OnEnded func(ctx context.Context, job Job)
 
 	// OnTransition, when set (at wiring, before the first request), hears about

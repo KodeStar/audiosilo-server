@@ -101,7 +101,7 @@ func (a *API) handleReadalong(w http.ResponseWriter, r *http.Request) {
 	idx, err := a.cat.BookReadalongAt(ctx, lib.ID, book.RelPath)
 	var digest string
 	if err == nil {
-		digest, err = a.scanner.EbookDigestNow(ctx, *lib, idx, book.RelPath, book.Ebook.Path, book.IsFolder, a.fileWait)
+		digest, err = a.scanner.EbookDigestNow(ctx, *lib, idx, book, a.fileWait)
 	}
 	switch {
 	case metadata.TransientFault(err):
@@ -180,7 +180,7 @@ func (a *API) readalongUnchanged(w http.ResponseWriter, r *http.Request, lib *ca
 		!slices.Contains(strings.Split(idx.AttachmentsSig, ","), metadata.AttachmentSignature(metadata.AttachmentReadalong, info)) {
 		return false
 	}
-	digest, err := a.scanner.EbookDigestNow(ctx, *lib, idx, book.RelPath, book.Ebook.Path, book.IsFolder, a.fileWait)
+	digest, err := a.scanner.EbookDigestNow(ctx, *lib, idx, book, a.fileWait)
 	switch {
 	case metadata.GaveUp(err) || metadata.TransientFault(err):
 		// The full answer would wait on the same ebook again for its 503.
@@ -227,16 +227,16 @@ func (a *API) readalongOfBook(ctx context.Context, lib *catalog.Library, book *c
 	if book.Ebook == nil {
 		return nil
 	}
-	return a.readalongOf(ctx, lib, book.RelPath, book.IsFolder, book.Ebook.Path,
-		catalog.BookAudioFiles(book.RelPath, book.IsFolder, book.Duration, book.Files))
+	return a.readalongOf(ctx, lib, book, catalog.BookAudioFiles(book.RelPath, book.IsFolder, book.Duration, book.Files))
 }
 
-// readalongOf is Book.readalong for a book with an ebook (its own path, whether
-// it is a folder book, its ebook's path, and its audio files as a map names
-// them: catalog.BookAudioFiles): nil when it has no valid map in the index, the
-// ebook's digest library.Scanner.EbookDigestNow's. A failure is logged and
-// reads as no block: the book's page must still answer.
-func (a *API) readalongOf(ctx context.Context, lib *catalog.Library, bookPath string, folder bool, ebookPath string, files []metadata.ReadalongFile) *catalog.Readalong {
+// readalongOf is Book.readalong for a book with an ebook (book: its own path,
+// whether it is a folder book and its ebook; files its audio files as a map
+// names them: catalog.BookAudioFiles): nil when it has no valid map in the
+// index, the ebook's digest library.Scanner.EbookDigestNow's. A failure is
+// logged and reads as no block: the book's page must still answer.
+func (a *API) readalongOf(ctx context.Context, lib *catalog.Library, book *catalog.Book, files []metadata.ReadalongFile) *catalog.Readalong {
+	bookPath, ebookPath := book.RelPath, book.Ebook.Path
 	idx, err := a.cat.BookReadalongAt(ctx, lib.ID, bookPath)
 	if err != nil {
 		a.log.Warn("read read-along state failed", "library", lib.ID, "path", bookPath, "err", err)
@@ -245,7 +245,7 @@ func (a *API) readalongOf(ctx context.Context, lib *catalog.Library, bookPath st
 	if idx.Head == nil {
 		return nil
 	}
-	sha, err := a.scanner.EbookDigestNow(ctx, *lib, idx, bookPath, ebookPath, folder, a.fileWait)
+	sha, err := a.scanner.EbookDigestNow(ctx, *lib, idx, book, a.fileWait)
 	if err != nil {
 		// An ebook gone since the last scan is no read-along, not a failure.
 		if !errors.Is(err, library.ErrNoEbook) && !errors.Is(err, fs.ErrNotExist) {

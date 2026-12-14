@@ -25,7 +25,9 @@ const AttachmentsDir = ".audiosilo"
 // (model.Characters, model.Recaps, model.Description); chapters.json is the
 // chapters the Bridge found in the narration of a book with none of its own
 // (ChapterList, Phase 1d); bridge.json says what made them; readalong.json is
-// the book's read-along map (Phase 3c: only its head is read, ReadalongHead).
+// the book's read-along map (Phase 3c: only its head is read, ReadalongHead);
+// readalong.epub is the EPUB the Bridge built from the narration of a book with
+// no ebook of its own (Phase 3d, NarrationEbook: only looked at, never parsed).
 const (
 	AttachmentCharacters  = "characters.json"
 	AttachmentRecaps      = "recaps.json"
@@ -33,15 +35,17 @@ const (
 	AttachmentChapters    = "chapters.json"
 	AttachmentBridge      = "bridge.json"
 	AttachmentReadalong   = "readalong.json"
+	// AttachmentNarrationEbook is the EPUB made from the narration.
+	AttachmentNarrationEbook = "readalong.epub"
 )
 
 // AttachmentNames are the known attachment names, in the order a signature
 // lists them. A signature lists only the names a book has, and adding
 // description.json and chapters.json kept the others in their order, as did
-// appending readalong.json last, so a book without them keeps the signature it
-// had before the names were known.
+// appending readalong.json and then readalong.epub last, so a book without them
+// keeps the signature it had before the names were known.
 var AttachmentNames = []string{AttachmentCharacters, AttachmentRecaps, AttachmentDescription, AttachmentChapters,
-	AttachmentBridge, AttachmentReadalong}
+	AttachmentBridge, AttachmentReadalong, AttachmentNarrationEbook}
 
 // The bounds an attachment is checked against: the pipeline's real output is a
 // few hundred KB at most, so these only stop a file that isn't the pipeline's
@@ -96,9 +100,13 @@ type AttachmentFiles struct {
 	Chapters    *ChapterList
 	Provenance  *AttachmentProvenance
 	Readalong   *ReadalongHead
+	// NarrationEbook is a readable readalong.epub (Phase 3d); it is stored on
+	// the book row (books.narration_ebook_*), not in book_attachments.
+	NarrationEbook *NarrationEbook
 }
 
-// Empty reports whether there is nothing to store.
+// Empty reports whether there is nothing to store in book_attachments (the
+// narration EPUB is the book row's, so it is no part of it).
 func (f AttachmentFiles) Empty() bool {
 	return f.Characters == nil && f.Recaps == nil && f.Description == nil && f.Chapters == nil &&
 		f.Provenance == nil && f.Readalong == nil

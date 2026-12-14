@@ -37,7 +37,7 @@ func (c *Catalog) Search(ctx context.Context, query string, scopes []Scope, limi
 	defer rows.Close()
 	var cands []candidate
 	for rows.Next() {
-		cand, err := scanCandidate(rows, len(cands))
+		cand, err := scanCandidate(ctx, rows, len(cands))
 		if err != nil {
 			return nil, err
 		}

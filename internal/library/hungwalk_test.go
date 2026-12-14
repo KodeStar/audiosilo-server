@@ -268,7 +268,7 @@ func TestScanTagAndHashReadsOnAHeldShareGiveUp(t *testing.T) {
 	if _, ok := suspectFromTags(ctx, *lib, b, 100*time.Millisecond); ok {
 		t.Error("the suspect check on a held share read the tags, want it left for the next scan")
 	}
-	if _, err := s.EbookDigestNow(ctx, *lib, catalog.ReadalongIndexed{}, "Book", "Book/Book.epub", true, 100*time.Millisecond); !metadata.GaveUp(err) {
+	if _, err := s.EbookDigestNow(ctx, *lib, catalog.ReadalongIndexed{}, ebookBook("Book", "Book/Book.epub", true), 100*time.Millisecond); !metadata.GaveUp(err) {
 		t.Errorf("the ebook's digest on a held share = %v, want a look given up on", err)
 	}
 	if took := time.Since(start); took > 10*time.Second {
@@ -279,7 +279,7 @@ func TestScanTagAndHashReadsOnAHeldShareGiveUp(t *testing.T) {
 	if _, ok := suspectFromTags(ctx, *lib, b, time.Minute); !ok {
 		t.Error("the suspect check once the share answers did not read the tags")
 	}
-	if sha, err := s.EbookDigestNow(ctx, *lib, catalog.ReadalongIndexed{}, "Book", "Book/Book.epub", true, time.Minute); err != nil || sha == "" {
+	if sha, err := s.EbookDigestNow(ctx, *lib, catalog.ReadalongIndexed{}, ebookBook("Book", "Book/Book.epub", true), time.Minute); err != nil || sha == "" {
 		t.Errorf("the ebook's digest once the share answers = %q, %v; want it hashed", sha, err)
 	}
 }

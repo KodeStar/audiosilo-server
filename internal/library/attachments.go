@@ -180,6 +180,9 @@ func (s *Scanner) readAttachments(ctx context.Context, lib catalog.Library, b *c
 	}
 	dir, prefix := attachmentsPlace(b)
 	for _, name := range metadata.AttachmentSigNames(sig) {
+		if name == metadata.AttachmentNarrationEbook && lib.Kind == catalog.KindPodcasts {
+			continue // never an episode's ebook: its signature is kept, the file never read
+		}
 		rel := path.Join(dir, metadata.AttachmentsDir, prefix+name)
 		p := absOf(lib, rel)
 		// The read fills a copy: a read given up on may still end later.
@@ -200,6 +203,9 @@ func (s *Scanner) readAttachments(ctx context.Context, lib catalog.Library, b *c
 			continue
 		}
 		files = got
+		if name == metadata.AttachmentNarrationEbook && files.NarrationEbook != nil {
+			files.NarrationEbook.Path = rel
+		}
 	}
 	return files, true
 }
@@ -221,6 +227,8 @@ func readAttachment(files *metadata.AttachmentFiles, name, root, p string) (err 
 		files.Provenance, err = metadata.ReadProvenance(root, p)
 	case metadata.AttachmentReadalong:
 		files.Readalong, err = metadata.ReadReadalong(root, p)
+	case metadata.AttachmentNarrationEbook:
+		files.NarrationEbook, err = metadata.ReadNarrationEbook(root, p)
 	}
 	return err
 }
@@ -243,6 +251,9 @@ type AttachmentsHeld struct {
 	// Readalong: a read-along map whose head checked (Phase 3c; an older
 	// Bridge ignores it).
 	Readalong bool `json:"readalong"`
+	// NarrationEbook: a readable EPUB made from the narration (Phase 3d,
+	// readalong.epub; an older Bridge ignores it).
+	NarrationEbook bool `json:"narration_ebook"`
 }
 
 // RefreshAttachments reads the .audiosilo/ attachments of the indexed book at
@@ -291,7 +302,8 @@ func (s *Scanner) RefreshAttachments(ctx context.Context, lib catalog.Library, r
 	}
 	return &AttachmentsRefresh{Path: book.RelPath, Attachments: AttachmentsHeld{Characters: files.Characters != nil,
 		Recaps: files.Recaps != nil, Description: files.Description != nil, Chapters: files.Chapters != nil,
-		Bridge: files.Provenance != nil, Readalong: files.Readalong != nil}}, nil
+		Bridge: files.Provenance != nil, Readalong: files.Readalong != nil,
+		NarrationEbook: files.NarrationEbook != nil}}, nil
 }
 
 // attachmentsOfWalk sets each book's attachments signature from the .audiosilo

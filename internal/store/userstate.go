@@ -144,6 +144,10 @@ var userStateTables = map[string]tableRule{
 	// columns, its rows) moves the generation.
 	"match_runs":      {free: []string{"done"}},
 	"match_run_items": {rows: true},
+	// The books whose transcripts the Bridge holds (PUT /bridge/transcripts,
+	// migration 0101): a hint read only by the read-along estimate, never by a
+	// content cache, so a report after every Bridge job empties no list.
+	"bridge_transcripts": {rows: true},
 }
 
 // userStateRules is userStateTables with each column rule's watched columns,

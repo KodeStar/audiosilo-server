@@ -128,13 +128,16 @@ func (e *listEntry) cost() int { return cap(e.body) + cap(e.gz) + listEntryCost 
 // listCacheKey is the key of an answer to r computed for scopes and extra (what
 // else the answer is computed from besides the database, such as the Health
 // summary's kinds and offline libraries): the path, the raw query string, the
-// scopes and extra, hashed (the scopes of a member with many paths would
-// otherwise make a long key). Written with %q and %#v, which spell out every
+// scopes, whether the caller sees narration EPUBs
+// (catalog.NarrationEbooksVisible: an old player's list and a new one's never
+// share an entry) and extra, hashed (the scopes of a member with many paths
+// would otherwise make a long key). Written with %q and %#v, which spell out every
 // byte (JSON would turn bytes that aren't UTF-8 into U+FFFD, so two scopes
 // naming such paths could share a key) and every field, so a field added to
 // catalog.Scope joins the key by itself.
 func listCacheKey(r *http.Request, scopes []catalog.Scope, extra ...any) [sha256.Size]byte {
-	return sha256.Sum256(fmt.Appendf(nil, "%q %q %#v %#v", r.URL.Path, r.URL.RawQuery, scopes, extra))
+	return sha256.Sum256(fmt.Appendf(nil, "%q %q %#v %t %#v", r.URL.Path, r.URL.RawQuery, scopes,
+		catalog.NarrationEbooksVisible(r.Context()), extra))
 }
 
 // cachedList is the list cache's lookup for one of the handlers it serves: gen
