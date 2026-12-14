@@ -266,6 +266,13 @@ func (a *API) handleRedeem(w http.ResponseWriter, r *http.Request) {
 	}
 	rc, err := a.auth.ResolveAuthCode(r.Context(), req.Code)
 	if err != nil {
+		// A refused code is charged; a database that failed to answer (the
+		// code's read, its account's, an open replay's) is a 500 that tells a
+		// guess nothing, as at exchange.
+		if !errors.Is(err, auth.ErrInvalidCode) {
+			writeError(w, http.StatusInternalServerError, "could not check the auth code")
+			return
+		}
 		a.redeemLimiter.Fail(ip)
 		writeInviteError(w, err, "invalid or expired auth code")
 		return

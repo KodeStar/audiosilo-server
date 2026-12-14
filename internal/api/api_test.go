@@ -785,6 +785,34 @@ func TestInviteExchangeRetryAfterARedeem(t *testing.T) {
 	}
 }
 
+// A redeem the database fails to answer (here the read of a used-up invite's
+// open replay) is a 500 that charges nothing, not a refusal: eleven of them
+// leave the address able to redeem.
+func TestRedeemDatabaseFailureIsNotARefusal(t *testing.T) {
+	t.Parallel()
+	e := newTestEnv(t)
+	code, err := e.auth.CreateAuthCode(t.Context(), e.adminID, "invite", 1, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, pair, _ := e.redeemCode(t, code)
+	if resp, b := e.exchangeAs(t, pair, "phone", "device-random-key-0123456789"); resp.StatusCode != http.StatusOK {
+		t.Fatalf("exchange: %d %s", resp.StatusCode, b)
+	}
+	if _, err := e.db.ExecContext(t.Context(), `ALTER TABLE invite_exchanges RENAME TO invite_exchanges_gone`); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 11 {
+		if resp, b := e.do(t, "POST", "/api/v1/auth/redeem", "", `{"code":"`+code+`"}`); resp.StatusCode != http.StatusInternalServerError ||
+			resp.Header.Get(headerUnauthorized) != "" {
+			t.Fatalf("redeem %d with the replay read failing = %d %s, want 500", i+1, resp.StatusCode, b)
+		}
+	}
+	if status, _, _ := e.redeemCode(t, e.authCode); status != http.StatusOK {
+		t.Fatalf("a good code after the failures = %d, want 200 (nothing charged)", status)
+	}
+}
+
 // A logout admitted by the middleware must sign out that device even when
 // an invite replay rotates its bearer before the handler's durable write.
 func TestLogoutAcrossInviteReplay(t *testing.T) {
