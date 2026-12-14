@@ -3301,7 +3301,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   `ipLimiter` (~50/s, burst 200, per IP). The health probes `/healthz` and
   `/api/v1/healthz` (`healthPatterns`) spend nothing: a container's healthcheck asks from the loopback
   address an untrusted proxy on the same host shares with everyone, and one probe answers every request
-  within `healthReuse` (a second; one ping at a time, detached from the request), server#217.
+  within `healthReuse` (a second; one ping at a time, detached from every request, each caller waiting on it only as long as its own request lasts, server#552), server#217.
   Each limiter's idle TTL is two refills, from a minute up to a day. rateLimit
   marks a request it charged (`addressCharged`), so requireAuth never charges it
   again and limits per credential any request rateLimit didn't. The brute-force

@@ -177,11 +177,21 @@ const healthReuse = time.Second
 // (server#217).
 var healthPatterns = []string{"GET /healthz", "GET /api/v1/healthz"}
 
-// healthProbe is the last /healthz database probe and when it ran.
+// healthProbe is the last /healthz database probe, when it ran, and the one
+// under way (nil when none). ping, when set (tests), stands in for the
+// database's.
 type healthProbe struct {
-	mu  sync.Mutex
-	at  time.Time
-	err error
+	mu     sync.Mutex
+	at     time.Time
+	err    error
+	flight *healthFlight
+	ping   func(context.Context) error
+}
+
+// healthFlight is one database probe under way: done closes once err is set.
+type healthFlight struct {
+	done chan struct{}
+	err  error
 }
 
 // handleHealth reports whether the database is reachable for reads. Public and
@@ -199,20 +209,43 @@ func (a *API) handleHealth(w http.ResponseWriter, r *http.Request) {
 
 // probeHealth pings the database, or answers with the last ping when it is
 // under healthReuse old. One ping at a time: callers meanwhile wait for its
-// answer. The ping is detached from the asking request, so a caller that goes
-// away can't leave a failure for the others.
+// answer, each only as long as its own request lasts (server#552: a caller that
+// goes away returns its context's error at once). The ping runs on its own,
+// detached from every asking request under healthTimeout, so a caller that goes
+// away neither cuts it short nor leaves a failure for the others.
 func (a *API) probeHealth(ctx context.Context) error {
 	p := &a.health
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	if time.Since(p.at) < healthReuse {
-		return p.err
+		err := p.err
+		p.mu.Unlock()
+		return err
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), healthTimeout)
-	defer cancel()
-	p.err = a.cat.Ping(ctx)
-	p.at = time.Now()
-	return p.err
+	f := p.flight
+	if f == nil {
+		f = &healthFlight{done: make(chan struct{})}
+		p.flight = f
+		ping := p.ping
+		if ping == nil {
+			ping = a.cat.Ping
+		}
+		go func() {
+			pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), healthTimeout)
+			defer cancel()
+			f.err = ping(pctx)
+			p.mu.Lock()
+			p.err, p.at, p.flight = f.err, time.Now(), nil
+			p.mu.Unlock()
+			close(f.done)
+		}()
+	}
+	p.mu.Unlock()
+	select {
+	case <-f.done:
+		return f.err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // handleRedeem validates an auth code and returns a pairing token plus a QR
