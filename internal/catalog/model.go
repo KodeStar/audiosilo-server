@@ -41,6 +41,10 @@ type Library struct {
 	// MetadataSource is where its books' title, author, series and position come
 	// from first (MetadataFromTags or MetadataFromPath); an admin setting too.
 	MetadataSource string `json:"-"`
+	// ReadalongFromNarration lets the Bridge make a read-along for a book with
+	// no ebook of its own, from its narration (Bridge Phase 3d; a books library
+	// only, off by default); an admin setting, off the player wire too.
+	ReadalongFromNarration bool `json:"-"`
 }
 
 // A library's MetadataSource: the files' tags first (the default), or the folder

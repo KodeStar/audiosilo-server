@@ -1003,6 +1003,9 @@ func (a *API) Handler() http.Handler {
 	mux.Handle("GET "+bridgeClaimPath, a.requireBridge(a.handleBridgeClaim))
 	mux.Handle("PATCH /api/v1/bridge/jobs/{id}", a.requireBridge(a.handleBridgeUpdate))
 	mux.Handle("POST /api/v1/bridge/rescan", a.requireBridge(a.handleBridgeRescan))
+	// The books whose transcripts the Bridge holds (Phase 3d, the read-along
+	// estimate's hint; handlers_bridge_transcripts.go).
+	mux.Handle("PUT /api/v1/bridge/transcripts", a.requireBridge(a.handleBridgeTranscripts))
 	// Audible (Bridge Phase 4a, handlers_audible.go): the accounts the Bridge
 	// signed in to, their titles, who an account may be mapped to, a library's
 	// books for the matching and an ASIN backfill. Not behind the module's

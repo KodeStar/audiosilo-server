@@ -450,7 +450,7 @@ func (c *Catalog) booksByPaths(ctx context.Context, out map[string]Book, q strin
 	}
 	defer rows.Close()
 	for rows.Next() {
-		b, err := scanBook(rows)
+		b, err := scanBook(ctx, rows)
 		if err != nil {
 			return err
 		}
@@ -1088,7 +1088,7 @@ func deleteBook(ctx context.Context, tx *sql.Tx, id int64) error {
 const bookBaseCols = `id, library_id, rel_path, is_folder, title, author, series, series_key,
 	series_index, series_index_end, more_series, narrator, duration, asin, isbn, cover_path, format, codec, size, mtime,
 	added_at, content_hash, published, has_cover, cover_art, cover_color, attachments_sig,
-	subtitle, publisher, language, abridged, genres, tags, ebook_path, ebook_size`
+	subtitle, publisher, language, abridged, genres, tags, ebook_path, ebook_size, narration_ebook_path, narration_ebook_size`
 
 // bookCols is a Book's columns selected FROM books (unaliased), work_id last.
 var bookCols = prefixCols("books.")
@@ -1152,18 +1152,20 @@ func idKeyExpr(t string) string {
 
 // bookDest returns the scan destinations for bookCols, in order, so every query
 // selecting bookCols (plain, prefixed or derived) scans it the same way; finish,
-// called after the scan, derives the cover fields, the series list and the
-// labels from the columns behind them.
-func bookDest(b *Book) (dest []any, finish func()) {
-	var more, art, color, attachments, genres, tags, ebookPath string
-	var ebookSize int64
+// called after the scan, derives the cover fields, the series list, the labels
+// and the ebook from the columns behind them (effectiveEbook: a narration EPUB
+// only for a caller ctx says sees one).
+func bookDest(ctx context.Context, b *Book) (dest []any, finish func()) {
+	var more, art, color, attachments, genres, tags, ebookPath, narrationPath string
+	var ebookSize, narrationSize int64
 	return []any{&b.ID, &b.LibraryID, &b.RelPath, &b.IsFolder, &b.Title, &b.Author,
 			&b.Series, &b.SeriesKey, &b.SeriesIndex, &b.SeriesIndexEnd, &more, &b.Narrator, &b.Duration, &b.ASIN, &b.ISBN,
 			&b.CoverPath, &b.Format, &b.Codec, &b.Size, &b.MTime, &b.AddedAt, &b.ContentHash,
 			&b.Published, &b.HasCover, &art, &color, &attachments,
-			&b.Subtitle, &b.Publisher, &b.Language, &b.Abridged, &genres, &tags, &ebookPath, &ebookSize, &b.WorkID},
+			&b.Subtitle, &b.Publisher, &b.Language, &b.Abridged, &genres, &tags, &ebookPath, &ebookSize,
+			&narrationPath, &narrationSize, &b.WorkID},
 		func() {
-			b.Ebook = ebookOf(ebookPath, ebookSize)
+			b.Ebook = effectiveEbook(ebookPath, ebookSize, narrationPath, narrationSize, NarrationEbooksVisible(ctx))
 			b.Genres, b.Tags = ParseLabels(genres), ParseLabels(tags)
 			b.CoverVersion = CoverVersion(art)
 			b.GeneratedParts = sigParts(attachments)
@@ -1179,19 +1181,22 @@ func bookDest(b *Book) (dest []any, finish func()) {
 		}
 }
 
-func scanBook(row interface{ Scan(...any) error }) (*Book, error) {
+func scanBook(ctx context.Context, row interface{ Scan(...any) error }) (*Book, error) {
 	var b Book
-	if err := scanBookInto(row, &b); err != nil {
+	if err := scanBookInto(ctx, row, &b); err != nil {
 		return nil, err
 	}
 	return &b, nil
 }
 
-// scanBookRow scans one row of bookCols into b: queryRows' callback for books.
-func scanBookRow(r *sql.Rows, b *Book) error { return scanBookInto(r, b) }
+// bookRows is queryRows' callback for books read for ctx's caller: it scans one
+// row of bookCols into b.
+func bookRows(ctx context.Context) func(r *sql.Rows, b *Book) error {
+	return func(r *sql.Rows, b *Book) error { return scanBookInto(ctx, r, b) }
+}
 
-func scanBookInto(row interface{ Scan(...any) error }, b *Book) error {
-	dest, finish := bookDest(b)
+func scanBookInto(ctx context.Context, row interface{ Scan(...any) error }, b *Book) error {
+	dest, finish := bookDest(ctx, b)
 	if err := row.Scan(dest...); err != nil {
 		return err
 	}
@@ -1363,7 +1368,7 @@ func (c *Catalog) bookPathAt(ctx context.Context, libraryID int64, relPath strin
 // single-book read loads).
 func (c *Catalog) GetBook(ctx context.Context, id int64) (*Book, error) {
 	var b Book
-	dest, finish := bookDest(&b)
+	dest, finish := bookDest(ctx, &b)
 	err := c.db.QueryRowContext(ctx,
 		`SELECT `+bookCols+`, description, chapters_source, tag_asin, tag_isbn, tag_language,
 		        COALESCE((SELECT h.asin FROM book_hints h `+bookHintWhere+`), ''),
@@ -1555,7 +1560,7 @@ func (c *Catalog) ListBooks(ctx context.Context, opt ListOptions) (*Page, error)
 
 	page := &Page{}
 	for rows.Next() {
-		b, err := scanBook(rows)
+		b, err := scanBook(ctx, rows)
 		if err != nil {
 			return nil, err
 		}
@@ -1642,7 +1647,7 @@ func (c *Catalog) RecentBooks(ctx context.Context, scopes []Scope, limit int) ([
 	defer rows.Close()
 	var cands []candidate
 	for rows.Next() {
-		cand, err := scanCandidate(rows, len(cands))
+		cand, err := scanCandidate(ctx, rows, len(cands))
 		if err != nil {
 			return nil, err
 		}

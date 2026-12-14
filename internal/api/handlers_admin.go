@@ -766,7 +766,10 @@ type adminLibrary struct {
 	ScanSchedule   string   `json:"scan_schedule"`
 	IgnorePatterns []string `json:"ignore_patterns"`
 	MetadataSource string   `json:"metadata_source"`
-	NextScanAt     string   `json:"next_scan_at,omitempty"`
+	// ReadalongFromNarration: the Bridge may make a read-along for a book with
+	// no ebook from its narration (Bridge Phase 3d; false for a podcasts library).
+	ReadalongFromNarration bool   `json:"readalong_from_narration"`
+	NextScanAt             string `json:"next_scan_at,omitempty"`
 }
 
 func (a *API) handleAdminListLibraries(w http.ResponseWriter, r *http.Request) {
@@ -807,6 +810,8 @@ func (a *API) adminLibraries(ctx context.Context) ([]adminLibrary, error) {
 			ScanSchedule:   l.ScanSchedule,
 			IgnorePatterns: l.IgnorePatterns,
 			MetadataSource: l.MetadataSource,
+
+			ReadalongFromNarration: l.ReadalongFromNarration,
 		}
 		if at, ok := next[l.ID]; ok {
 			out[i].NextScanAt = at.UTC().Format(time.RFC3339)
@@ -880,6 +885,8 @@ type libraryRequest struct {
 	ScanSchedule   *string   `json:"scan_schedule"`
 	IgnorePatterns *[]string `json:"ignore_patterns"`
 	MetadataSource *string   `json:"metadata_source"`
+	// ReadalongFromNarration is a books library's only (400 invalid_library_kind).
+	ReadalongFromNarration *bool `json:"readalong_from_narration"`
 }
 
 // changes are the fields an edit sent, for the audit log.
@@ -899,13 +906,17 @@ func (req libraryRequest) changes() map[string]any {
 	if req.MetadataSource != nil {
 		d["metadata_source"] = *req.MetadataSource
 	}
+	if req.ReadalongFromNarration != nil {
+		d["readalong_from_narration"] = *req.ReadalongFromNarration
+	}
 	return d
 }
 
 // patch is the request as a validated edit (library.ValidatePatch's errors).
 func (req libraryRequest) patch() (catalog.LibraryPatch, error) {
 	p := catalog.LibraryPatch{Kind: req.Kind, Name: req.Name, Root: req.Root, DefaultView: req.DefaultView,
-		ScanSchedule: req.ScanSchedule, IgnorePatterns: req.IgnorePatterns, MetadataSource: req.MetadataSource}
+		ScanSchedule: req.ScanSchedule, IgnorePatterns: req.IgnorePatterns, MetadataSource: req.MetadataSource,
+		ReadalongFromNarration: req.ReadalongFromNarration}
 	return p, library.ValidatePatch(&p)
 }
 
@@ -942,11 +953,17 @@ func (a *API) handleCreateLibrary(w http.ResponseWriter, r *http.Request) {
 	a.audit(r, "library.create", created.Name, map[string]any{"root": created.Root})
 	// Kick off an initial scan in the background; browsing works immediately.
 	a.startScan(r, *created, library.TriggerManual)
-	writeJSON(w, http.StatusCreated, created)
+	// The switch is json:"-" on catalog.Library (no player sees it), so the
+	// answer names it as the PATCH's does.
+	writeJSON(w, http.StatusCreated, struct {
+		*catalog.Library
+		ReadalongFromNarration bool `json:"readalong_from_narration"`
+	}{Library: created, ReadalongFromNarration: created.ReadalongFromNarration})
 }
 
 // handleUpdateLibrary edits a library: name, root, default view, scan schedule,
-// ignore rules and metadata source. A new root or new ignore rules make the index
+// ignore rules, metadata source and read-along from the narration (a books
+// library's only: 400 invalid_library_kind). A new root or new ignore rules make the index
 // stale, so either queues a rescan, returned as `job`; browsing still works
 // immediately. A new metadata source re-resolves the books before it answers.
 // A library config.yaml declares keeps the name and folder declared there: every
@@ -1020,9 +1037,10 @@ func (a *API) handleUpdateLibrary(w http.ResponseWriter, r *http.Request) {
 	// is run again later), so the console says so rather than "updated".
 	resp := struct {
 		*catalog.Library
-		Job       *library.Job `json:"job,omitempty"`
-		Resolving bool         `json:"resolving,omitempty"`
-	}{Library: updated, Resolving: resolving}
+		ReadalongFromNarration bool         `json:"readalong_from_narration"`
+		Job                    *library.Job `json:"job,omitempty"`
+		Resolving              bool         `json:"resolving,omitempty"`
+	}{Library: updated, ReadalongFromNarration: updated.ReadalongFromNarration, Resolving: resolving}
 	if changes.Scan {
 		// The folders kept open under its old root are let go of now, not
 		// when they have gone unused a moment: that root can be unmounted

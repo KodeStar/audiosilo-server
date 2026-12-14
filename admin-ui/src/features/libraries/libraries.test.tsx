@@ -104,6 +104,57 @@ describe('libraries', () => {
     expect(body).not.toHaveProperty('ignore_patterns');
   });
 
+  it('turns read-along from the narration on for a books library, and sends it only when changed', async () => {
+    const calls = mockFetch(
+      routes({
+        'PATCH /admin/libraries/1': {
+          body: {
+            id: 1,
+            name: 'Fiction',
+            root: '/mnt/tank/fiction',
+            readalong_from_narration: true,
+          },
+        },
+      }),
+    );
+    renderApp('/library/libraries');
+    const user = userEvent.setup();
+    const edit = async () => {
+      await user.click(await screen.findByRole('button', { name: 'Actions for Fiction' }));
+      await user.click(await screen.findByRole('menuitem', { name: 'Edit library...' }));
+      return screen.findByRole('dialog', { name: 'Edit Fiction' });
+    };
+    const patches = () =>
+      calls.filter((c) => c.method === 'PATCH' && c.path === '/admin/libraries/1');
+    let dialog = await edit();
+    const narration = within(dialog).getByRole('switch', { name: 'Read-along from the narration' });
+    expect(narration).not.toBeChecked();
+    // Unchanged: not named.
+    await user.click(within(dialog).getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(patches()).toHaveLength(1));
+    expect(patches()[0].body).not.toHaveProperty('readalong_from_narration');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    dialog = await edit();
+    await user.click(within(dialog).getByRole('switch', { name: 'Read-along from the narration' }));
+    await user.click(within(dialog).getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(patches()).toHaveLength(2));
+    expect(patches()[1].body).toMatchObject({ readalong_from_narration: true });
+  });
+
+  it('offers no read-along from the narration for a podcasts library', async () => {
+    mockFetch(
+      routes({
+        'GET /admin/libraries': { body: { libraries: libraries([{ kind: 'podcasts' }]) } },
+      }),
+    );
+    renderApp('/library/libraries');
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Actions for Fiction' }));
+    await user.click(await screen.findByRole('menuitem', { name: 'Edit library...' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Edit Fiction' });
+    expect(within(dialog).queryByRole('switch')).toBeNull();
+  });
+
   it('places a localized root overlap error at the folder field', async () => {
     mockFetch(
       routes({

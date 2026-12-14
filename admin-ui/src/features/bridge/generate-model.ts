@@ -63,6 +63,11 @@ export const KIND_READALONG = 'readalong.align';
 /** The read-along job's stage that lines up the ebook with the narration (after transcription). */
 export const READALONG_ALIGNING = 'readalong_aligning';
 export const FEATURE_READALONG = 'readalong';
+/**
+ * The Bridge makes a read-along from a book's narration when it has no ebook
+ * (Bridge Phase 3d: it writes an EPUB from the transcript too).
+ */
+export const FEATURE_READALONG_NARRATION = 'readalong_narration';
 
 /**
  * A read-along's coverage (0 to 1) rounded down to a whole percent, as the

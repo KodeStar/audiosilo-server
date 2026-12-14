@@ -143,39 +143,47 @@ func (c *Catalog) BookReadalongAt(ctx context.Context, libraryID int64, bookPath
 }
 
 // EbookDue is a book whose ebook the scan should hash: it has a read-along
-// map, and no digest for the ebook it has now (HashedSig: the signature of the
-// file the stored digest was computed for, "" for none).
+// map, and no digest for the ebook it has now (Ebook: its real one, else the
+// one made from its narration; HashedSig: the signature of the file the
+// stored digest was computed for, "" for none).
 type EbookDue struct {
 	BookPath  string
-	EbookPath string
+	Ebook     Ebook
 	IsFolder  bool
 	HashedSig string
 }
 
 // ReadalongEbooksDue lists the books of a library with a stored read-along map
-// and an ebook whose digest isn't current (never hashed, or hashed for a file
-// that changed since: ebook_hashed_sig != ebook_sig), narrowed to the book at
+// and an ebook (effectiveEbookPath: the real one, else the narration EPUB)
+// whose digest isn't current (never hashed, or hashed for another file or a
+// file that changed since: ebook_hashed_sig != its signature), narrowed to the book at
 // bookPath when it isn't "". Only these are hashed: hashing every ebook of a
 // library would read it whole over a network share. octet_length reads the
 // column's length from the record header, never its value.
 func (c *Catalog) ReadalongEbooksDue(ctx context.Context, libraryID int64, bookPath string) ([]EbookDue, error) {
-	q := `SELECT b.rel_path, b.ebook_path, b.is_folder, b.ebook_hashed_sig
+	q := `SELECT b.rel_path, b.ebook_path, b.narration_ebook_path, b.is_folder, b.ebook_hashed_sig
 	        FROM book_attachments a JOIN books b ON b.id = a.book_id
-	       WHERE b.library_id = ? AND octet_length(a.readalong) > 0 AND b.ebook_path != ''
-	         AND b.ebook_hashed_sig != b.ebook_sig`
+	       WHERE b.library_id = ? AND octet_length(a.readalong) > 0 AND ` + effectiveEbookPath("b.") + ` != ''
+	         AND b.ebook_hashed_sig != ` + effectiveEbookSig("b.")
 	args := []any{libraryID}
 	if bookPath != "" {
 		q += ` AND b.rel_path = ?`
 		args = append(args, bookPath)
 	}
 	return queryRows(ctx, c.db, func(rows *sql.Rows, d *EbookDue) error {
-		return rows.Scan(&d.BookPath, &d.EbookPath, &d.IsFolder, &d.HashedSig)
+		var realPath, narration string
+		if err := rows.Scan(&d.BookPath, &realPath, &narration, &d.IsFolder, &d.HashedSig); err != nil {
+			return err
+		}
+		d.Ebook = *effectiveEbook(realPath, 0, narration, 0, true) // the WHERE keeps one
+		return nil
 	}, q, args...)
 }
 
 // SetEbookDigest records the sha256 of the book at bookPath's ebook (ebookPath),
 // computed for the file whose signature (EbookSig) is sig, only while the row
-// still names that ebook (ebook_path = ebookPath) and still holds the digest the
+// still names that ebook (effectiveEbookPath = ebookPath: a real ebook arriving
+// meanwhile is another) and still holds the digest the
 // caller found stale (ebook_hashed_sig = was, ReadalongIndexed.HashedSig or
 // EbookDue.HashedSig as read before hashing): a slow hash of an older file
 // never overwrites a digest another caller recorded meanwhile, of the newer one.
@@ -187,7 +195,7 @@ func (c *Catalog) ReadalongEbooksDue(ctx context.Context, libraryID int64, bookP
 func (c *Catalog) SetEbookDigest(ctx context.Context, libraryID int64, bookPath, ebookPath, was, sig, sha256 string) (bool, error) {
 	result, err := c.db.ExecContext(ctx,
 		`UPDATE books SET ebook_sha256 = ?, ebook_hashed_sig = ?
-		  WHERE library_id = ? AND rel_path = ? AND ebook_path = ? AND ebook_hashed_sig = ?`,
+		  WHERE library_id = ? AND rel_path = ? AND `+effectiveEbookPath("")+` = ? AND ebook_hashed_sig = ?`,
 		sha256, sig, libraryID, bookPath, ebookPath, was)
 	if err != nil {
 		return false, err

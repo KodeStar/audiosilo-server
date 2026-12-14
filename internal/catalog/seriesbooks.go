@@ -77,7 +77,7 @@ func (c *Catalog) SeriesBooks(ctx context.Context, scopes []Scope, names []strin
 	defer rows.Close()
 	var out []Book
 	for rows.Next() {
-		b, err := scanBook(rows)
+		b, err := scanBook(ctx, rows)
 		if err != nil {
 			return nil, err
 		}
@@ -123,7 +123,7 @@ func (c *Catalog) seriesMembers(ctx context.Context, scopes []Scope, keys []stri
 	for len(ids) > 0 { // every match (ids come unordered), then the order and the cap
 		part := ids[:min(len(ids), 500)]
 		ids = ids[len(part):]
-		more, err := queryRows(ctx, c.db, scanBookRow, `SELECT `+prefixCols("b.")+` FROM books b CROSS JOIN libraries l ON l.id = b.library_id
+		more, err := queryRows(ctx, c.db, bookRows(ctx), `SELECT `+prefixCols("b.")+` FROM books b CROSS JOIN libraries l ON l.id = b.library_id
 			 WHERE l.kind='books' AND b.id IN (`+placeholders(len(part))+`) ORDER BY l.sort_order, l.name, l.id, b.rel_path`, part...)
 		if err != nil {
 			return nil, err
@@ -254,7 +254,7 @@ func (c *Catalog) nextInOneSeries(ctx context.Context, libraryID int64, relPath 
 	for rows.Next() {
 		var b Book
 		var pos float64
-		dest, finish := bookDest(&b)
+		dest, finish := bookDest(ctx, &b)
 		if err := rows.Scan(append(dest, &pos)...); err != nil {
 			return nil, false, err
 		}
@@ -348,7 +348,7 @@ func (c *Catalog) EarlierInSeries(ctx context.Context, libraryID int64, book *Bo
 	var out []SeriesMember
 	for rows.Next() {
 		var m SeriesMember
-		dest, finish := bookDest(&m.Book)
+		dest, finish := bookDest(ctx, &m.Book)
 		if err := rows.Scan(append(dest, &m.Position, &m.PositionEnd)...); err != nil {
 			return nil, err
 		}

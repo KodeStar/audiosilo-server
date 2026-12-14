@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"context"
 	"database/sql"
 	"sort"
 	"strings"
@@ -69,9 +70,9 @@ const dedupJoins = `
 	JOIN libraries l ON l.id = b.library_id`
 
 // scanCandidate scans a row selected as prefixCols("b.") + dedupCols.
-func scanCandidate(rows *sql.Rows, rankIdx int) (candidate, error) {
+func scanCandidate(ctx context.Context, rows *sql.Rows, rankIdx int) (candidate, error) {
 	var c candidate
-	dest, finish := bookDest(&c.book)
+	dest, finish := bookDest(ctx, &c.book)
 	if err := rows.Scan(append(dest, &c.sortOrder, &c.libName, &c.fileCount)...); err != nil {
 		return candidate{}, err
 	}

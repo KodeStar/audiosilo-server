@@ -1,11 +1,9 @@
 package library
 
 import (
-	"archive/zip"
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -34,7 +32,7 @@ import (
 //     of it on a case-insensitive one); a link to a file inside the library
 //     counts, as the Bridge follows one.
 //
-// The one it finds must also be readable (readableEpub), as the Bridge falls
+// The one it finds must also be readable (metadata.ReadableEpub), as the Bridge falls
 // back to the audio for an epub it can't read (not a zip, a corrupt one, or one
 // naming no META-INF/container.xml).
 //
@@ -233,7 +231,7 @@ func ebookFound(root, rel string, info fs.FileInfo) catalog.EbookReading {
 
 // checkEbook finishes a candidate (r: its path and signature; Path "" for none)
 // into what is recorded: Path kept only when it is a readable epub (a regular
-// file inside the library, readableEpub). One that isn't (unreadable, a link out
+// file inside the library, metadata.ReadableEpub). One that isn't (unreadable, a link out
 // of the library or to nothing, anything but a regular file) is recorded by its
 // signature alone, so a scan that finds its book unchanged doesn't open it again
 // until it changes. ok is false when it couldn't be read right now (Unread, gone
@@ -259,7 +257,7 @@ func checkEbook(ctx context.Context, root string, r catalog.EbookReading, timeou
 			return catalog.EbookReading{}, err
 		}
 		defer func() { _ = f.Close() }()
-		readable, err := readableEpub(f, info.Size())
+		readable, err := metadata.ReadableEpub(f, info.Size())
 		if err != nil {
 			return catalog.EbookReading{}, err
 		}
@@ -295,20 +293,50 @@ func OpenEbook(root, rel string, noLink bool) (*os.File, fs.FileInfo, error) {
 	return openEbook(root, rel, noLink, func(full string) (*os.File, error) { return metadata.OpenBelow(root, full) })
 }
 
-// OpenEbookBounded is OpenEbook as one metadata.Bounded call (ctx, at most
-// timeout, counted on the ebook's mount): its looks and open, on a share that
-// stopped answering, are given up on (metadata.GaveUp) rather than holding the
-// caller, a file opened after that closed.
-func OpenEbookBounded(ctx context.Context, root, rel string, noLink bool, timeout time.Duration) (*os.File, fs.FileInfo, error) {
+// OpenBookEbook opens the ebook of book (book.Ebook non-nil) for reading, with
+// its info: a real ebook by OpenEbook's rules (a folder book's never a link), an
+// EPUB made from the narration (book.Ebook.Narration) where the Bridge writes it
+// (attachmentFile: the book's real .audiosilo folder, not ignored), a regular
+// file never through a link, once open still the file the look found
+// (metadata.OpenAttachmentFile). ContentJoin refuses a hidden folder, so the
+// narration EPUB is found by its book, never by its stored path. ErrNoEbook when
+// no such file is there, fs.ErrNotExist when nothing is; any other error is one
+// reading it right now.
+func OpenBookEbook(lib catalog.Library, book *catalog.Book) (*os.File, fs.FileInfo, error) {
+	if !book.Ebook.Narration() {
+		return OpenEbook(lib.Root, book.Ebook.Path, book.IsFolder)
+	}
+	file, err := attachmentFile(lib, book.RelPath, book.IsFolder, metadata.AttachmentNarrationEbook, ErrNoEbook)
+	if err != nil {
+		return nil, nil, err
+	}
+	return metadata.OpenAttachmentFile(lib.Root, file, ErrNoEbook)
+}
+
+// OpenBookEbookBounded is OpenBookEbook as one metadata.Bounded call (ctx, at
+// most timeout, counted on the ebook's mount): its looks and open, on a share
+// that stopped answering, are given up on (metadata.GaveUp) rather than holding
+// the caller, a file opened after that closed.
+func OpenBookEbookBounded(ctx context.Context, lib catalog.Library, book *catalog.Book, timeout time.Duration) (*os.File, fs.FileInfo, error) {
 	type opened struct {
 		f    *os.File
 		info fs.FileInfo
 	}
-	o, err := metadata.Bounded(ctx, filepath.Join(root, filepath.FromSlash(rel)), timeout, func() (opened, error) {
-		f, info, err := OpenEbook(root, rel, noLink)
+	o, err := metadata.Bounded(ctx, absOf(lib, book.Ebook.Path), timeout, func() (opened, error) {
+		f, info, err := OpenBookEbook(lib, book)
 		return opened{f, info}, err
 	}, func(o opened) { _ = o.f.Close() })
 	return o.f, o.info, err
+}
+
+// statBookEbook is the info of book's ebook as OpenBookEbook would open it, not
+// opened: a real ebook's by lookEbook, a narration EPUB's never through a link.
+func statBookEbook(lib catalog.Library, book *catalog.Book) (fs.FileInfo, error) {
+	if !book.Ebook.Narration() {
+		_, info, err := lookEbook(lib.Root, book.Ebook.Path, book.IsFolder)
+		return info, err
+	}
+	return statAttachment(lib, book.RelPath, book.IsFolder, metadata.AttachmentNarrationEbook, ErrNoEbook)
 }
 
 // openEbook is OpenEbook opening the file it found with open (a test's swaps the
@@ -368,36 +396,6 @@ func lookEbook(root, rel string, noLink bool) (string, fs.FileInfo, error) {
 	return "", nil, err
 }
 
-// readableEpub is the cheap stand-in for the Bridge's check (generate.readEpub,
-// audiosilo-meta's extract.ReadMetadata, which opens the zip and parses the OPF
-// that META-INF/container.xml names): r (size bytes) is a zip whose directory
-// lists META-INF/container.xml. Like the Bridge it judges neither DRM nor
-// META-INF/encryption.xml: publishers obfuscate fonts with it in DRM-free books,
-// and a really encrypted book parks ebook_unreadable on the Bridge, saying so.
-// Only the zip's central directory is read, never an entry, so a large epub
-// costs a few reads. A file that isn't a readable epub is (false, nil); a read
-// the disk fails (an *fs.PathError, os.File's: a flaky mount) is an error, which
-// the scan looks at again rather than recording.
-func readableEpub(r io.ReaderAt, size int64) (bool, error) {
-	zr, err := zip.NewReader(r, size)
-	if err != nil {
-		var diskErr *fs.PathError
-		if errors.As(err, &diskErr) {
-			return false, err
-		}
-		// Any other error (not a zip, a truncated or corrupt one, an insecure
-		// entry name) is the archive's own, one the Bridge's zip.OpenReader
-		// would refuse too.
-		return false, nil
-	}
-	for _, e := range zr.File {
-		if e.Name == "META-INF/container.xml" {
-			return true, nil
-		}
-	}
-	return false, nil
-}
-
 // RefreshEbook records the ebook of book (its index row, book.Ebook non-nil)
 // again when the file at its path has changed since the index read it (another
 // signature: an EPUB replaced in place), so ebook.size follows the file without
@@ -409,13 +407,15 @@ func readableEpub(r io.ReaderAt, size int64) (bool, error) {
 // recorded: a recorded none is never read again here, so Read would wait for the
 // next scan, while the next request reads the file again. A file gone, or one
 // that can't be read right now, is left for the next scan; a failure to record
-// is logged. The look and the check are metadata.Bounded calls given wait, the
+// is logged. An EPUB made from the narration is left alone: the attachments'
+// readers record it (the Bridge's rescan, the scan). The look and the check
+// are metadata.Bounded calls given wait, the
 // caller's (a request's, well under its own time: the scan's probe time is a
 // whole request's, and a book on a share that stopped answering would then
 // answer nothing, where what is stored is right there).
 func (s *Scanner) RefreshEbook(ctx context.Context, lib catalog.Library, book *catalog.Book, wait time.Duration) {
-	if book.Ebook == nil {
-		return
+	if book.Ebook == nil || book.Ebook.Narration() {
+		return // none, or one the attachments' readers own (RefreshAttachments, the scan)
 	}
 	rel := book.Ebook.Path
 	info, err := metadata.Bounded(ctx, absOf(lib, rel), wait, func() (fs.FileInfo, error) {

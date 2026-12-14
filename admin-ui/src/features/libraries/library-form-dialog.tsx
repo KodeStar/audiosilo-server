@@ -33,6 +33,7 @@ import { Field } from '@/components/ui/field';
 import { describedBy } from '@/lib/a11y';
 import { Input } from '@/components/ui/input';
 import { NativeSelect } from '@/components/ui/native-select';
+import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import { errorMessage, fieldMessage } from '@/lib/errors';
 import { absoluteBaseName, absoluteCrumbs, isAbsolutePath } from '@/lib/paths';
@@ -65,6 +66,9 @@ const schema = z.object({
   source: z.enum(METADATA_SOURCES),
   // A new podcast library only: grant it to every listener (BRIDGE-07).
   everyone: z.boolean(),
+  // A books library only: the Bridge may make a read-along from a book's
+  // narration when it has no ebook (Bridge Phase 3d).
+  narration: z.boolean(),
 });
 type Values = z.infer<typeof schema>;
 
@@ -131,6 +135,7 @@ function LibraryForm({ library, onDone }: { library?: AdminLibrary; onDone: () =
       ignore: patternsToText(library?.ignore_patterns ?? []),
       source: library?.metadata_source ?? 'tags',
       everyone: true,
+      narration: library?.readalong_from_narration ?? false,
     },
   });
   const { errors, isSubmitting } = form.formState;
@@ -189,7 +194,18 @@ function LibraryForm({ library, onDone }: { library?: AdminLibrary; onDone: () =
     const settings = {
       kind: v.kind,
       scan_schedule: joinSchedule(v.schedule, v.time),
-      ...(v.kind === 'books' ? { ignore_patterns: patterns, metadata_source: v.source } : {}),
+      ...(v.kind === 'books'
+        ? {
+            ignore_patterns: patterns,
+            metadata_source: v.source,
+            // Sent only when it changes: a server without the option refuses
+            // a body naming it (unknown fields are 400), so a save that leaves
+            // it alone never names it.
+            ...(v.narration !== (library?.readalong_from_narration ?? false)
+              ? { readalong_from_narration: v.narration }
+              : {}),
+          }
+        : {}),
     };
     const place = { name: v.name, root: v.folder };
     try {
@@ -455,6 +471,33 @@ function LibraryForm({ library, onDone }: { library?: AdminLibrary; onDone: () =
                   ))}
                 </NativeSelect>
               </Field>
+              <div className="flex flex-col gap-1 border-t pt-4">
+                <div className="flex items-center justify-between gap-4">
+                  <label
+                    htmlFor="library-narration"
+                    className="text-[13.5px] font-semibold"
+                    id="library-narration-label"
+                  >
+                    {t('libraries.form.narration')}
+                  </label>
+                  <Controller
+                    control={form.control}
+                    name="narration"
+                    render={({ field }) => (
+                      <Switch
+                        id="library-narration"
+                        checked={field.value}
+                        onCheckedChange={(c) => field.onChange(Boolean(c))}
+                        aria-labelledby="library-narration-label"
+                        aria-describedby="library-narration-desc"
+                      />
+                    )}
+                  />
+                </div>
+                <p id="library-narration-desc" className="text-[12.5px] text-muted-foreground">
+                  {t('libraries.form.narrationHint')}
+                </p>
+              </div>
             </>
           ) : null}
         </DialogBody>

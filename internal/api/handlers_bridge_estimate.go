@@ -51,6 +51,9 @@ type bridgeEstimate struct {
 	// while the contributions module is off); its kind says which. Omitted for
 	// neither.
 	OpenJob *bridge.Job `json:"open_job,omitempty"`
+	// ReadalongFollows: a generate job ending done would queue a read-along
+	// from the narration for the book (Phase 3d, narrationReadalong).
+	ReadalongFollows bool `json:"readalong_follows"`
 }
 
 // estimateHas is what a book already has: community content (its community
@@ -143,7 +146,8 @@ func (a *API) handleAdminBridgeEstimate(w http.ResponseWriter, r *http.Request) 
 	}
 
 	out := bridgeEstimate{Kind: kind, LibraryID: lib.ID, Path: book.RelPath, DurationSeconds: book.Duration,
-		Writable: h.Writable(lib.ID), CanDescribe: h.Online(time.Now()) && h.Offers(bridge.KindDescribe), Earlier: []earlierBook{}}
+		Writable: h.Writable(lib.ID), CanDescribe: h.Online(time.Now()) && h.Offers(bridge.KindDescribe), Earlier: []earlierBook{},
+		ReadalongFollows: narrationReadalong(lib, book, h)}
 	if !brief {
 		out.Ebook = library.BookEbook(lib.Root, book.RelPath, book.IsFolder)
 	}
@@ -295,15 +299,32 @@ func (a *API) earlierWithoutRecaps(ctx context.Context, book *catalog.Book, st b
 // book's ebook (null for none: the job would be refused no_ebook), its
 // read-along now (Book.readalong, null for none) and any open job that a new
 // one would be (the book's open read-along job) or would wait for (an open
-// generate or detect job: bridge.Service.Blocker).
+// generate or detect job: bridge.Service.Blocker). Phase 3d: from_narration
+// says the job makes the read-along from the narration (narrationReadalong: the
+// book has no real ebook, its library's switch is on and the Bridge can; ebook
+// is then null or the one made from the narration, source "transcript"), and
+// transcripts whether the Bridge still holds the book's transcript (null from
+// a Bridge that makes no read-along from the narration, which never reports,
+// and when the report can't be read: not known).
 type readalongEstimate struct {
-	Kind      string             `json:"kind"`
-	ASRHours  float64            `json:"asr_hours"`
-	Figures   bool               `json:"figures"`
-	Writable  bool               `json:"writable"`
-	Ebook     *catalog.Ebook     `json:"ebook"`
-	Readalong *catalog.Readalong `json:"readalong"`
-	OpenJob   *bridge.Job        `json:"open_job,omitempty"`
+	Kind          string               `json:"kind"`
+	ASRHours      float64              `json:"asr_hours"`
+	Figures       bool                 `json:"figures"`
+	Writable      bool                 `json:"writable"`
+	Ebook         *catalog.Ebook       `json:"ebook"`
+	Readalong     *catalog.Readalong   `json:"readalong"`
+	OpenJob       *bridge.Job          `json:"open_job,omitempty"`
+	FromNarration bool                 `json:"from_narration"`
+	Transcripts   *transcriptsEstimate `json:"transcripts"`
+}
+
+// transcriptsEstimate is the read-along estimate's transcripts: held while the
+// Bridge's last report (PUT /bridge/transcripts) keeps the book's transcript
+// past now, until then (null when not held). A hint: the job's own check at its
+// start decides.
+type transcriptsEstimate struct {
+	Held  bool    `json:"held"`
+	Until *string `json:"until"`
 }
 
 // writeReadalongEstimate answers the read-along estimate for book (h the
@@ -312,8 +333,22 @@ func (a *API) writeReadalongEstimate(w http.ResponseWriter, r *http.Request, lib
 	ctx := r.Context()
 	cost := h.EstimateSidecars(book.Duration, false)
 	out := readalongEstimate{Kind: bridge.KindReadalong, ASRHours: cost.ASRHours, Figures: cost.Figures,
-		Writable: h.Writable(lib.ID), Ebook: book.Ebook}
+		Writable: h.Writable(lib.ID), Ebook: book.Ebook, FromNarration: narrationReadalong(lib, book, h)}
 	out.Readalong = a.readalongOfBook(ctx, lib, book)
+	if h.NarrationReadalong() {
+		// A hint, like readalong: a failure to read it is logged and answers
+		// null (not known), never fails the estimate.
+		until, ok, err := a.cat.BridgeTranscriptUntil(ctx, lib.ID, book.RelPath)
+		switch {
+		case err != nil:
+			a.log.Warn("read bridge transcripts failed", "library", lib.ID, "path", book.RelPath, "err", err)
+		case ok && until.After(time.Now()):
+			at := until.UTC().Format(time.RFC3339)
+			out.Transcripts = &transcriptsEstimate{Held: true, Until: &at}
+		default:
+			out.Transcripts = &transcriptsEstimate{}
+		}
+	}
 	var err error
 	if out.OpenJob, err = a.openOrBlocker(ctx, bridge.KindReadalong, lib.ID, book.RelPath); err != nil {
 		a.writeCatalogError(w, err, "bridge estimate failed", "could not read the jobs")

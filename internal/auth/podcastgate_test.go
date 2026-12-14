@@ -33,3 +33,33 @@ func TestPodcastPlayerMinVersionShipped(t *testing.T) {
 		t.Fatalf("PodcastPlayerMinVersion = %q, want 2.2.0", PodcastPlayerMinVersion)
 	}
 }
+
+// TestNarrationEbookGate is the narration EPUB's gate (playerAtLeast at
+// NarrationEbookPlayerMinVersion): allowed for the console, a dev player and a
+// 2.8.0 player or later (a 2.8.0 pre-release too); denied for a 2.7.x player, a
+// watch, a client that sent no header and anything else.
+func TestNarrationEbookGate(t *testing.T) {
+	if NarrationEbookPlayerMinVersion != "2.8.0" {
+		t.Fatalf("NarrationEbookPlayerMinVersion = %q, want 2.8.0", NarrationEbookPlayerMinVersion)
+	}
+	for _, tc := range []struct {
+		app, version string
+		want         bool
+	}{
+		{"AudioSilo Admin", "", true}, {"AudioSilo", "dev", true}, {"AudioSilo", "2.8.0", true},
+		{"AudioSilo", "2.8.0-rc.1", true}, {"AudioSilo", "2.8.1", true}, {"AudioSilo", "3.0.0", true},
+		{"AudioSilo", "2.7.1", false}, {"AudioSilo", "2.7.99", false}, {"AudioSilo", "2.2.0", false},
+		{"AudioSilo", "", false}, {"AudioSilo", "2.8", false},
+		{"audiosilo-watch", "2.8.0", false}, {"AudioSilo Bridge", "2.8.0", false}, {"", "", false},
+	} {
+		if got := SeesNarrationEbooks(ClientInfo{App: tc.app, Version: tc.version}); got != tc.want {
+			t.Errorf("%s/%s = %t, want %t", tc.app, tc.version, got, tc.want)
+		}
+	}
+	old := NarrationEbookPlayerMinVersion
+	defer func() { NarrationEbookPlayerMinVersion = old }()
+	NarrationEbookPlayerMinVersion = ""
+	if SeesNarrationEbooks(ClientInfo{App: "AudioSilo", Version: "9.0.0"}) {
+		t.Error("an empty minimum: a released player sees narration EPUBs")
+	}
+}

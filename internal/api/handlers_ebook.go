@@ -25,8 +25,10 @@ const ebookCSP = "sandbox; default-src 'none'"
 // session or an API key, never ?token=, and there is no URL token for it): the
 // web player fetches it with its bearer header and hands the bytes to the
 // reader. Only the file the scan recorded for the book is served, opened fresh
-// by library.OpenEbook (a regular file inside the library, the very one its path
-// leads to; a folder book's never a link): a book with none, a path that names
+// by library.OpenBookEbook (a regular file inside the library, the very one its
+// path leads to; a folder book's never a link; one made from the narration in
+// the book's real .audiosilo folder, never a link, and only for a player that
+// sees one, catalog.NarrationEbooksVisible): a book with none, a path that names
 // anything but a book (a track, the epub itself, a folder above), a podcast, or
 // a file gone or changed into anything else since the scan is 404; a book
 // outside the caller's scope is 403. The open is a metadata.Bounded call
@@ -58,7 +60,7 @@ func (a *API) handleEbook(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, msgNoEbook)
 		return
 	}
-	f, info, err := library.OpenEbookBounded(r.Context(), lib.Root, book.Ebook.Path, book.IsFolder, a.streamWait)
+	f, info, err := library.OpenBookEbookBounded(r.Context(), *lib, book, a.streamWait)
 	switch {
 	case metadata.GaveUp(err) || metadata.TransientFault(err):
 		if r.Context().Err() == nil {

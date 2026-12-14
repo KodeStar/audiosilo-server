@@ -394,7 +394,8 @@ func (a *API) writeBookPage(w http.ResponseWriter, r *http.Request, lib *catalog
 		d.CommunityMatch.WebURL = a.meta.WorkURL(d.CommunityMatch.WorkID)
 	}
 	if b.Ebook != nil {
-		d.Book.Readalong = a.readalongOf(r.Context(), lib, b.Path, b.IsFolder, b.Ebook.Path, adminAudioFiles(d))
+		d.Book.Readalong = a.readalongOf(r.Context(), lib, &catalog.Book{RelPath: b.Path, IsFolder: b.IsFolder, Ebook: b.Ebook},
+			adminAudioFiles(d))
 	}
 	a.adminRemuxes(r.Context(), lib, d.Files, warm)
 	writeJSON(w, http.StatusOK, d)

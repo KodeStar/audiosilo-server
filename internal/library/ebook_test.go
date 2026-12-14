@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"golang.org/x/text/unicode/norm"
+
+	"github.com/kodestar/audiosilo-server/internal/metadata"
 )
 
 // epubBytes is a zip holding the named entries (empty bodies but container.xml's):
@@ -179,20 +181,20 @@ func (diskFailing) ReadAt([]byte, int64) (int, error) {
 // changes; the archive's own faults are (false, nil).
 func TestReadableEpubDiskError(t *testing.T) {
 	t.Parallel()
-	if ok, err := readableEpub(diskFailing{}, 4096); ok || err == nil {
-		t.Errorf("a failing disk: readableEpub = %v, %v; want an error", ok, err)
+	if ok, err := metadata.ReadableEpub(diskFailing{}, 4096); ok || err == nil {
+		t.Errorf("a failing disk: ReadableEpub = %v, %v; want an error", ok, err)
 	}
 	for name, body := range map[string][]byte{
 		"not a zip":    []byte(strings.Repeat("x", 64)),
 		"no container": epubBytes(t, "mimetype", "content.opf"),
 	} {
-		if ok, err := readableEpub(bytes.NewReader(body), int64(len(body))); ok || err != nil {
-			t.Errorf("%s: readableEpub = %v, %v; want false, nil", name, ok, err)
+		if ok, err := metadata.ReadableEpub(bytes.NewReader(body), int64(len(body))); ok || err != nil {
+			t.Errorf("%s: ReadableEpub = %v, %v; want false, nil", name, ok, err)
 		}
 	}
 	valid := epubBytes(t, minimalEpub...)
-	if ok, err := readableEpub(bytes.NewReader(valid), int64(len(valid))); !ok || err != nil {
-		t.Errorf("a valid epub: readableEpub = %v, %v; want true, nil", ok, err)
+	if ok, err := metadata.ReadableEpub(bytes.NewReader(valid), int64(len(valid))); !ok || err != nil {
+		t.Errorf("a valid epub: ReadableEpub = %v, %v; want true, nil", ok, err)
 	}
 }
 

@@ -825,7 +825,7 @@ func (c *Catalog) NextPodcastEpisode(ctx context.Context, lib int64, path string
 	}
 	k := episodeKeyOf(published, season, episode, path)
 	filter, filterArgs := pathFilterSQL("b.rel_path", scope)
-	b, err := scanBook(c.db.QueryRowContext(ctx, `SELECT `+prefixCols("b.")+` FROM podcast_episodes e JOIN books b ON b.id=e.book_id WHERE e.library_id=? AND e.show_path=? AND (e.removed_at='' OR e.present=1) AND (`+episodeKeySQL+`) > (?,?,?,?) AND `+filter+` ORDER BY `+episodeOrderSQL("ASC")+` LIMIT 1`,
+	b, err := scanBook(ctx, c.db.QueryRowContext(ctx, `SELECT `+prefixCols("b.")+` FROM podcast_episodes e JOIN books b ON b.id=e.book_id WHERE e.library_id=? AND e.show_path=? AND (e.removed_at='' OR e.present=1) AND (`+episodeKeySQL+`) > (?,?,?,?) AND `+filter+` ORDER BY `+episodeOrderSQL("ASC")+` LIMIT 1`,
 		append([]any{lib, show, k.Published, k.Season, k.Episode, k.Path}, filterArgs...)...))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil

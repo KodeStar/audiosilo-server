@@ -36,6 +36,7 @@ func wireVariantCases(t *testing.T, m *wireMainEnv) []wireCase {
 	s := newWireDivergedEnv(t)
 	u := newWireUnmatchedEnv(t)
 	b := newWireBundleEnv(t)
+	n := newNarrationEnv(t)
 	libRoute := "/api/v1/libraries/" + strconv.FormatInt(m.lib.ID, 10)
 	return []wireCase{
 		{name: "me-owner", route: "GET /api/v1/me (an account of its own, no household member)",
@@ -52,6 +53,15 @@ func wireVariantCases(t *testing.T, m *wireMainEnv) []wireCase {
 			types: wireAt[catalog.Page]("$")},
 		{name: "item-readalong-stale", route: "GET /api/v1/libraries/{id}/item?path=<a book whose read-along map is stale>",
 			body:  wireCall(m.testEnv, "GET", bookURL(m.lib.ID, "item", mistbornBook), m.samTok, ""),
+			types: wireBookTypes},
+		{name: "item-narration-ebook", route: "GET /api/v1/libraries/{id}/item?path=<a book whose ebook is made from its narration> (a 2.8.0 player)",
+			body: func(t *testing.T) string {
+				code, body := n.as(t, clientNew, "GET", bookURL(n.lib.ID, "item", cradleBook), n.samTok, "")
+				if code != http.StatusOK {
+					t.Fatalf("item = %d %s", code, body)
+				}
+				return body
+			},
 			types: wireBookTypes},
 		{name: "error", route: "GET /api/v1/libraries/{id}/item?path=<no book> (the error envelope)",
 			body: func(t *testing.T) string {

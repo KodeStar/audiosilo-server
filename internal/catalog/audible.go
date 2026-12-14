@@ -1321,7 +1321,7 @@ func (c *Catalog) BridgeBooks(ctx context.Context, libraryID int64, after string
 	defer func() { _ = rows.Close() }()
 	out := []Book{}
 	for rows.Next() {
-		b, err := scanBook(rows)
+		b, err := scanBook(ctx, rows)
 		if err != nil {
 			return nil, "", err
 		}
