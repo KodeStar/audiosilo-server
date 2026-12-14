@@ -10,10 +10,12 @@ CREATE TABLE invite_exchanges_new (
     retry_until TEXT,
     PRIMARY KEY (code_id, device_hash)
 );
-INSERT OR IGNORE INTO invite_exchanges_new(code_id, device_hash, session_id, retry_until)
+INSERT INTO invite_exchanges_new(code_id, device_hash, session_id, retry_until)
     SELECT p.auth_code_id, e.device_hash, e.session_id, e.retry_until
       FROM invite_exchanges e JOIN tokens p ON p.id = e.pairing_id
      WHERE p.auth_code_id IS NOT NULL
-     ORDER BY e.session_id DESC;
+       AND e.session_id = (SELECT MAX(e2.session_id)
+                             FROM invite_exchanges e2 JOIN tokens p2 ON p2.id = e2.pairing_id
+                            WHERE p2.auth_code_id = p.auth_code_id AND e2.device_hash = e.device_hash);
 DROP TABLE invite_exchanges;
 ALTER TABLE invite_exchanges_new RENAME TO invite_exchanges;
