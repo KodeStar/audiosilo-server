@@ -47,7 +47,7 @@ func (s *Service) ConsumePairing(ctx context.Context, secret, deviceName, device
 		deviceHash := ""
 		if signInKeyPattern.MatchString(deviceID) {
 			deviceHash = hashSecret(deviceID)
-			token, err := replayInvite(ctx, tx, u.ID, row, deviceHash, now)
+			token, err := replayInvite(ctx, tx, u.ID, row.codeID.Int64, deviceHash, now)
 			if err != nil {
 				return "", err
 			}
@@ -84,6 +84,16 @@ func (s *Service) ConsumePairing(ctx context.Context, secret, deviceName, device
 	return result, nil
 }
 
+// inviteSessionLiveSQL keeps an invite exchange's session s that still lives
+// at ?1 (now, RFC3339 UTC, so it compares as text): not revoked, not expired.
+const inviteSessionLiveSQL = `s.revoked = 0 AND (s.expires_at IS NULL OR s.expires_at > ?1)`
+
+// inviteReplayableSQL keeps an invite exchange e whose session s replayInvite
+// may still rotate at ?1: live, never presented, inside its retry deadline.
+// ResolveAuthCode's replayOpen asks the same of a used-up invite.
+const inviteReplayableSQL = inviteSessionLiveSQL + ` AND s.last_seen IS NULL
+	AND e.retry_until IS NOT NULL AND ?1 BETWEEN s.created_at AND e.retry_until`
+
 // replayInvite rotates the bearer on the session this device's earlier exchange
 // of the same invite made, whichever pairing token it came through. The caller
 // has rechecked the pairing credential in this transaction. An empty answer
@@ -103,17 +113,14 @@ func (s *Service) ConsumePairing(ctx context.Context, secret, deviceName, device
 // nothing, so a bearer only peeked is still never presented, and two exchanges
 // of one device in flight at once end the earlier answer's bearer: the later
 // answer is the device's session, by design.
-func replayInvite(ctx context.Context, tx *sql.Tx, userID int64, pair tokenRow, deviceHash, now string) (string, error) {
+func replayInvite(ctx context.Context, tx *sql.Tx, userID, codeID int64, deviceHash, now string) (string, error) {
 	var sessionID int64
 	var canReplay, live bool
 	err := tx.QueryRowContext(ctx,
-		`SELECT s.id, e.retry_until IS NOT NULL AND ?3 BETWEEN s.created_at AND e.retry_until
-		        AND s.revoked = 0 AND s.last_seen IS NULL AND (s.expires_at IS NULL OR s.expires_at > ?3)
-		        AND (c.expires_at IS NULL OR c.expires_at > ?3),
-		        s.revoked = 0 AND (s.expires_at IS NULL OR s.expires_at > ?3)
+		`SELECT s.id, `+inviteReplayableSQL+` AND (c.expires_at IS NULL OR c.expires_at > ?1), `+inviteSessionLiveSQL+`
 		   FROM invite_exchanges e JOIN tokens s ON s.id = e.session_id JOIN auth_codes c ON c.id = e.code_id
-		  WHERE e.code_id = ?1 AND e.device_hash = ?2 AND s.user_id = ?4 AND s.kind = ?5`,
-		pair.codeID.Int64, deviceHash, now, userID, KindSession).Scan(&sessionID, &canReplay, &live)
+		  WHERE e.code_id = ?2 AND e.device_hash = ?3 AND s.user_id = ?4 AND s.kind = ?5`,
+		now, codeID, deviceHash, userID, KindSession).Scan(&sessionID, &canReplay, &live)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}

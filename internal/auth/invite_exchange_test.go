@@ -446,8 +446,10 @@ func TestInviteReplayAfterANewRedeem(t *testing.T) {
 			t.Fatalf("%d uses: sessions %d, %v", maxUses, sessions, err)
 		}
 		// The replay is spent: the single-use code no longer redeems.
-		if _, err := s.ResolveAuthCode(ctx, code); maxUses == 1 && !errors.Is(err, ErrCodeExhausted) {
-			t.Fatalf("redeem after the replay: %v, want used up", err)
+		if maxUses == 1 {
+			if _, err := s.ResolveAuthCode(ctx, code); !errors.Is(err, ErrCodeExhausted) {
+				t.Fatalf("redeem after the replay: %v, want used up", err)
+			}
 		}
 	}
 }

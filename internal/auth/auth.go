@@ -1329,10 +1329,19 @@ func (s *Service) ResolveAuthCode(ctx context.Context, code string) (*RedeemedCo
 	if err != nil {
 		return nil, err
 	}
-	if err := s.codeState(rc.MaxUses, rc.Uses, expires); err != nil && !s.replayOpen(ctx, err, rc.CodeID) {
-		// Still ErrInvalidCode, and which way it is dead (ErrCodeExpired or
-		// ErrCodeExhausted), so the connect page can say "already used".
-		return nil, fmt.Errorf("%w: %w", ErrInvalidCode, err)
+	if err := s.codeState(rc.MaxUses, rc.Uses, expires); err != nil {
+		open := false
+		if errors.Is(err, ErrCodeExhausted) {
+			var qerr error
+			if open, qerr = s.replayOpen(ctx, rc.CodeID); qerr != nil {
+				return nil, qerr
+			}
+		}
+		if !open {
+			// Still ErrInvalidCode, and which way it is dead (ErrCodeExpired or
+			// ErrCodeExhausted), so the connect page can say "already used".
+			return nil, fmt.Errorf("%w: %w", ErrInvalidCode, err)
+		}
 	}
 	rc.ExpiresAt = expires.String
 	u, err := s.GetUser(ctx, userID)
@@ -1349,23 +1358,15 @@ func (s *Service) ResolveAuthCode(ctx context.Context, code string) (*RedeemedCo
 	return &rc, nil
 }
 
-// replayOpen reports whether code id, refused by codeState as err, has an
-// exchange replayInvite could still replay: used up (never expired), with a
-// session that is unrevoked, never presented and inside its retry deadline. A
-// failed read counts as none.
-func (s *Service) replayOpen(ctx context.Context, err error, id int64) bool {
-	if !errors.Is(err, ErrCodeExhausted) {
-		return false
-	}
+// replayOpen reports whether used-up code id has an exchange replayInvite could
+// still replay (inviteReplayableSQL).
+func (s *Service) replayOpen(ctx context.Context, id int64) (bool, error) {
 	var open bool
-	if qerr := s.db.QueryRowContext(ctx,
-		`SELECT EXISTS(SELECT 1 FROM invite_exchanges e JOIN tokens t ON t.id = e.session_id
-		  WHERE e.code_id = ?1 AND e.retry_until >= ?2
-		    AND t.revoked = 0 AND t.last_seen IS NULL AND (t.expires_at IS NULL OR t.expires_at > ?2))`,
-		id, s.ts()).Scan(&open); qerr != nil {
-		return false
-	}
-	return open
+	err := s.db.QueryRowContext(ctx,
+		`SELECT EXISTS(SELECT 1 FROM invite_exchanges e JOIN tokens s ON s.id = e.session_id
+		  WHERE e.code_id = ?2 AND `+inviteReplayableSQL+`)`,
+		s.ts(), id).Scan(&open)
+	return open, err
 }
 
 // recoveryPairingTTL bounds a pairing token minted from a recovery code: the
