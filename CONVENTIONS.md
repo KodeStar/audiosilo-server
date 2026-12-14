@@ -198,7 +198,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   works through any pairing token of the invite: a player that reloads, redeems the code
   again and exchanges the new token with the same key gets its session back, never a second
   use (server#621). `ResolveAuthCode` lets a used-up invite redeem while one of its exchanges
-  can still be replayed (`replayOpen`; `uses_remaining` 0),
+  can still be replayed (`replayOpen`; `uses_remaining` 0, which the connect page leaves unsaid),
   so a single-use invite recovers too; any other device's claim through that token is refused as
   used up, and a kid's never redeems (a switch to kid revoked its pairing tokens). A redeem the database
   fails to answer is a 500, uncharged; only a refused code charges `redeemLimiter`. Outside a
