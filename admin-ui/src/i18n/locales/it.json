@@ -2852,6 +2852,7 @@
   "audit.action.user.recovery_clear": "Ha rimosso un codice di recupero",
   "audit.action.user.sign_out_everywhere": "Ha disconnesso un account ovunque",
   "audit.action.user.end_keys": "Ha revocato le chiavi API e il link al calendario di un account",
+  "audit.action.user.auth_code_revoked_cli": "Ha revocato il codice di autenticazione stampato dalla riga di comando (la nuova password non è stata impostata)",
   "audit.action.user.password_reset_cli": "Ha reimpostato una password di amministratore dalla riga di comando",
   "audit.action.invite.create": "Ha creato un invito",
   "audit.action.invite.rotate": "Ha rinnovato il link di un invito",

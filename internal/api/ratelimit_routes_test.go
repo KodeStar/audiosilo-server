@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -15,6 +16,7 @@ import (
 	"github.com/kodestar/audiosilo-server/internal/catalog"
 	"github.com/kodestar/audiosilo-server/internal/config"
 	"github.com/kodestar/audiosilo-server/internal/quota"
+	"github.com/kodestar/audiosilo-server/internal/testwait"
 )
 
 // routeLimitEnv is a test env whose token buckets are frozen in time, so a test
@@ -517,6 +519,53 @@ func TestHealthProbeReused(t *testing.T) {
 	resp, body := e.do(t, http.MethodGet, "/healthz", "", "")
 	if resp.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("/healthz with the database closed = %d %s, want 503", resp.StatusCode, body)
+	}
+}
+
+// A /healthz caller waiting on another request's database probe leaves as soon
+// as its own request ends (server#552), while the shared probe finishes and
+// answers the callers still waiting; only one probe runs for them all.
+func TestHealthProbeWaiterLeavesOnItsOwnContext(t *testing.T) {
+	t.Parallel()
+	e := newTestEnv(t)
+	release := make(chan struct{})
+	started := make(chan struct{}, 4)
+	var pings int
+	e.api.health.mu.Lock()
+	e.api.health.ping = func(ctx context.Context) error {
+		pings++ // under the flight: one at a time
+		started <- struct{}{}
+		<-release
+		return nil
+	}
+	e.api.health.mu.Unlock()
+	first := make(chan error, 1)
+	go func() { first <- e.api.probeHealth(context.Background()) }()
+	<-started
+	gone, cancel := context.WithCancel(context.Background())
+	left := make(chan error, 1)
+	go func() { left <- e.api.probeHealth(gone) }()
+	cancel()
+	select {
+	case err := <-left:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("a caller that went away = %v, want its context's error", err)
+		}
+	case <-time.After(testwait.Scaled(5 * time.Second)):
+		t.Fatal("a caller that went away still waits on the shared probe")
+	}
+	waiting := make(chan error, 1)
+	go func() { waiting <- e.api.probeHealth(context.Background()) }()
+	close(release)
+	for _, ch := range []chan error{first, waiting} {
+		if err := <-ch; err != nil {
+			t.Fatalf("a caller of the shared probe = %v, want ok", err)
+		}
+	}
+	e.api.health.mu.Lock()
+	defer e.api.health.mu.Unlock()
+	if pings != 1 || e.api.health.flight != nil {
+		t.Fatalf("pings = %d, flight %v; want one probe, finished", pings, e.api.health.flight)
 	}
 }
 

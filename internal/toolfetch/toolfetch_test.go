@@ -4,10 +4,14 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -40,6 +44,28 @@ func TestSpecForBtbNAssets(t *testing.T) {
 		}
 		if got, _ := specFor(goos, goarch); strings.Contains(got.combinedURL, "master") {
 			t.Errorf("specFor(%s) fetches master: %s", platform, got.combinedURL)
+		}
+	}
+}
+
+// macOS fetches a native release build of the probe's branch per architecture
+// from Martin Riedl's build server, each tool's zip pinned by its SHA-256
+// (server#622: evermeet.cx's download API answers 410).
+func TestSpecForMacPins(t *testing.T) {
+	t.Parallel()
+	for _, arch := range []string{"amd64", "arm64"} {
+		s, ok := specFor("darwin", arch)
+		if !ok || s.combinedURL != "" {
+			t.Fatalf("specFor(darwin/%s) = %+v, %t; want per-tool zips", arch, s, ok)
+		}
+		for _, u := range []struct{ url, tool, sum string }{{s.ffmpegURL, "ffmpeg", s.ffmpegSHA256}, {s.ffprobeURL, "ffprobe", s.ffprobeSHA256}} {
+			if !strings.HasPrefix(u.url, "https://") || !strings.HasPrefix(u.url, macBuilds+arch+"/") ||
+				!strings.Contains(u.url, "_"+btbnBranch+".") || !strings.HasSuffix(u.url, "/"+u.tool+".zip") {
+				t.Errorf("darwin/%s %s URL = %s, want the pinned %s build", arch, u.tool, u.url, btbnBranch)
+			}
+			if b, err := hex.DecodeString(u.sum); err != nil || len(b) != sha256.Size {
+				t.Errorf("darwin/%s %s pin = %q, want a SHA-256", arch, u.tool, u.sum)
+			}
 		}
 	}
 }
@@ -96,17 +122,11 @@ func TestEnsureUsesCache(t *testing.T) {
 	}
 }
 
-// extractZip must pull only ffmpeg/ffprobe (by basename, from any subdir) and mark
-// them executable, ignoring everything else - and never escape destDir.
-func TestExtractZip(t *testing.T) {
-	t.Parallel()
+// buildZip is a zip of entries (name to body).
+func buildZip(t *testing.T, entries map[string]string) []byte {
+	t.Helper()
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
-	entries := map[string]string{
-		"ffmpeg-build/bin/" + binName("ffmpeg"):  "FFMPEG",
-		"ffmpeg-build/bin/" + binName("ffprobe"): "FFPROBE",
-		"ffmpeg-build/README.txt":                "ignore me",
-	}
 	for name, body := range entries {
 		w, err := zw.Create(name)
 		if err != nil {
@@ -119,9 +139,21 @@ func TestExtractZip(t *testing.T) {
 	if err := zw.Close(); err != nil {
 		t.Fatal(err)
 	}
+	return buf.Bytes()
+}
+
+// extractZip must pull only ffmpeg/ffprobe (by basename, from any subdir) and mark
+// them executable, ignoring everything else - and never escape destDir.
+func TestExtractZip(t *testing.T) {
+	t.Parallel()
+	zipped := buildZip(t, map[string]string{
+		"ffmpeg-build/bin/" + binName("ffmpeg"):  "FFMPEG",
+		"ffmpeg-build/bin/" + binName("ffprobe"): "FFPROBE",
+		"ffmpeg-build/README.txt":                "ignore me",
+	})
 
 	dir := t.TempDir()
-	if err := extractZip(&buf, dir); err != nil {
+	if err := extractZip(bytes.NewReader(zipped), "", dir); err != nil {
 		t.Fatalf("extractZip: %v", err)
 	}
 
@@ -140,6 +172,29 @@ func TestExtractZip(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "README.txt")); err == nil {
 		t.Error("extractZip wrote a non-tool file")
+	}
+}
+
+// A pinned zip extracts only when its SHA-256 matches; one that differs writes
+// nothing.
+func TestExtractZipChecksItsPin(t *testing.T) {
+	t.Parallel()
+	zipped := buildZip(t, map[string]string{binName("ffprobe"): "FFPROBE"})
+	sum := sha256.Sum256(zipped)
+	other := sha256.Sum256([]byte("another build"))
+	refused := t.TempDir()
+	if err := extractZip(bytes.NewReader(zipped), hex.EncodeToString(other[:]), refused); err == nil {
+		t.Fatal("a zip that differs from its pin was extracted")
+	}
+	if entries, _ := os.ReadDir(refused); len(entries) != 0 {
+		t.Fatalf("a refused zip wrote %d files", len(entries))
+	}
+	dir := t.TempDir()
+	if err := extractZip(bytes.NewReader(zipped), hex.EncodeToString(sum[:]), dir); err != nil {
+		t.Fatalf("a zip matching its pin: %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(dir, binName("ffprobe"))); err != nil || string(got) != "FFPROBE" {
+		t.Fatalf("extracted ffprobe = %q, %v", got, err)
 	}
 }
 
@@ -408,5 +463,35 @@ func TestPromoteStagedResumesAndStaleDownloadsGo(t *testing.T) {
 		if _, err := os.Stat(gone); !os.IsNotExist(err) {
 			t.Errorf("%s still there: %v", filepath.Base(gone), err)
 		}
+	}
+}
+
+// A download follows redirects only to https: a hop to plain http is refused
+// and nothing is extracted, while an https hop is followed.
+func TestFetchArchiveRefusesAnHTTPRedirect(t *testing.T) {
+	t.Parallel()
+	zipped := buildZip(t, map[string]string{binName("ffprobe"): "FFPROBE"})
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(zipped) }))
+	defer plain.Close()
+	hop := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, plain.URL+"/ffprobe.zip", http.StatusFound)
+	}))
+	defer hop.Close()
+	dir := t.TempDir()
+	if err := fetchArchive(t.Context(), hop.URL+"/ffprobe.zip", "zip", "", dir); err == nil || !strings.Contains(err.Error(), "not https") {
+		t.Fatalf("a redirect to http: %v, want refused", err)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+		t.Fatalf("a refused redirect wrote %d files", len(entries))
+	}
+	next, err := http.NewRequest(http.MethodGet, "https://example.com/ffprobe.zip", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := httpsRedirectsOnly(next, make([]*http.Request, 9)); err != nil {
+		t.Fatalf("an https redirect: %v", err)
+	}
+	if err := httpsRedirectsOnly(next, make([]*http.Request, 10)); err == nil {
+		t.Fatal("an eleventh redirect was followed")
 	}
 }

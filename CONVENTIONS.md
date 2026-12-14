@@ -51,7 +51,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   coverage guard (`wire_coverage_test.go`) fails on a field of those types, or a key those functions write,
   that no golden carries: seed it, in a variant case of its own (`wire_variants_test.go`) when it would change
   another case's shape, or list it in `wireUnseen` with the reason.
-- **Migrations are append-only**: add `internal/store/migrations/000N_*.sql`;
+- **Migrations are append-only**: add `internal/store/migrations/NNNN_*.sql`;
   never edit an applied migration. Applied names are tracked in `schema_migrations`.
   The executor sorts filenames and skips exact recorded names, allowing a missing lower-numbered
   migration to arrive later. Phase F1 owns 0053 and podcast downloads own 0054; neither depends on the other.
@@ -64,7 +64,8 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   `progress`: 0066, 0085; `audible_titles`: 0066, 0071, 0093). It also drops first, and recreates
   after, the triggers on other tables that name the rebuilt one (those on `books` and `book_matches`
   name each other's table; those on `progress` and `audible_titles` name `progress_change_counter`,
-  and those on `audible_titles` also `progress` and `audible_accounts`). Left in place, they fail
+  and those on `audible_titles` also `progress` and `audible_accounts`; `invite_exchanges`' insert
+  trigger (0100, keying a rolled-back server's pairing-token insert on its code) names `tokens`). Left in place, they fail
   the rebuild: the new table's rename fails while one names the dropped table, and renaming the old
   table first rewrites them to name it, so once it is dropped every write that fires them fails
   (`no such table`).
@@ -189,13 +190,30 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   request is authorized only once its touch wrote the row under the bearer it checked
   (`resolve`, `touchRowSQL`'s bearer hash; a failed touch is the 503 of a token not
   checked, a rotated bearer a 401), and the rotation is a compare-and-set on
-  `last_seen IS NULL`, so nothing is minted by row id through a bearer a replay ends. It records
-  the hashed device key and retry deadline in `invite_exchanges` (0097) in the same
-  transaction as the claim. A further or late retry gets 401
-  `invite_used_by_this_device` while the pairing token and record still exist.
+  `last_seen IS NULL`, so nothing is minted by row id through a bearer a replay ends (`Peek`,
+  `GET /server`, writes nothing, so a bearer only peeked can still be rotated, and of two
+  exchanges in flight at once from one device the later answer's bearer is the session). It records
+  the hashed device key and retry deadline per invite code and device in `invite_exchanges`
+  (0097, keyed on the code since 0100) in the same transaction as the claim, so the replay
+  works through any pairing token of the invite: a player that reloads, redeems the code
+  again and exchanges the new token with the same key gets its session back, never a second
+  use (server#621). `ResolveAuthCode` lets a used-up invite redeem while one of its exchanges
+  can still be replayed (`replayOpen`; `uses_remaining` 0, which the connect page leaves unsaid),
+  so a single-use invite recovers too; any other device's claim through that token is refused as
+  used up, and a kid's never redeems (a switch to kid revoked its pairing tokens). A redeem the database
+  fails to answer is a 500, uncharged; only a refused code charges `redeemLimiter`. Outside a
+  replay, a further or late exchange
+  by that device gets 401 `invite_used_by_this_device` while its session from the invite
+  lives; once that session has ended (signed out, revoked, expired) the device claims a use
+  like any other and the record follows the new session.
   Linked pairing tokens die with their code: delete/
   supersede/recovery-regeneration cascade (`ON DELETE CASCADE`), rotate revokes
-  them explicitly. Recovery decouples
+  them explicitly and drops the code's `invite_exchanges` with its uses (a renewed invite
+  starts afresh for every device; 0100 carried over no record of a revoked pairing token).
+  `invite_exchanges.pairing_id` (the latest exchange's token, `ON DELETE SET NULL`) is kept for
+  a rolled-back v2.7.x server, which reads, prunes and writes by it; its insert names no code,
+  so a trigger keys that row on its token's code (`TestMigration0100RolledBackServerSQL`).
+  Recovery decouples
   re-auth from invitation: a signed-out/password-less user mints a recovery code from
   the player's Settings (`POST /auth/recovery`) and re-pairs without an admin. Recovery
   mint/redeem and `POST /auth/password` are gated by `accountLimiter` and **refused for
@@ -1647,7 +1665,9 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   rules (`ffRules`, read once per path from `-version`: 7.1 and 8.1 are known, they differ in MP3
   gapless durations and empty UTF-16 ID3 strings; any other release, a master build or a failing
   `-version` turns the probe off and ffprobe reads every file, as before; the start-up log says
-  which, and `toolfetch` downloads BtbN's n8.1 branch build on Linux and Windows, never master (unless that
+  which, and `toolfetch` downloads a pinned native 8.1.2 build on macOS (Martin Riedl's build server, per
+  architecture, each zip checked against its pinned SHA-256: `macSpec`; evermeet.cx's API answers 410,
+  server#622) and BtbN's n8.1 branch build on Linux and Windows, never master (unless that
   asset is gone, a 404, and no tools are cached: master's build then, the probe off, warned), and
   replaces a master build an older server cached without holding up the start: the cached build serves
   that run, the release build is fetched in the background into `<data>/tools/next` and swapped in at
@@ -3292,7 +3312,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   `ipLimiter` (~50/s, burst 200, per IP). The health probes `/healthz` and
   `/api/v1/healthz` (`healthPatterns`) spend nothing: a container's healthcheck asks from the loopback
   address an untrusted proxy on the same host shares with everyone, and one probe answers every request
-  within `healthReuse` (a second; one ping at a time, detached from the request), server#217.
+  within `healthReuse` (a second; one ping at a time, detached from every request, each caller waiting on it only as long as its own request lasts, server#552), server#217.
   Each limiter's idle TTL is two refills, from a minute up to a day. rateLimit
   marks a request it charged (`addressCharged`), so requireAuth never charges it
   again and limits per credential any request rateLimit didn't. The brute-force
@@ -3653,7 +3673,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   {id}/devices` (a bare `[MyDevice]`; a grown-up's `last_ip` is `""`, a kid's shown: `auth.MemberDevices`
   reads the member and the devices in one snapshot, and a switch to kid forgets the addresses recorded before
   it, server#190; a request read before the switch whose touch lands after it writes no address, as the touch
-  records one only while the member kind is the one the request was read under, `touchRowSQL`, server#217), `DELETE {id}/devices/{device_id}`, `PATCH {id} {name?, kind?,
+  records one only while the member kind and the owner are the ones the request was read under, `touchRowSQL`, server#217; so a kid moved to another owner's household never shows the new owner the old household's address, server#504), `DELETE {id}/devices/{device_id}`, `PATCH {id} {name?, kind?,
   access?, collection_ids?}` (`{}` 400), `DELETE {id}`. Only adding checks the switches (the server's
   `household.members_enabled`, the person's `can_add_members`) and the cap (`household.max_members`,
   1-50, default 6); the other routes keep working on existing members. `collection_ids` is the full set
@@ -4873,7 +4893,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   so the retries of a start whose migrations failed part way never push out the copy of the database
   as the older server left it); a failed copy is a warning and the start carries on. **Audit log** (`catalog/audit.go`,
   `api/handlers_audit.go`): `audit_events` (0019; actor id + name copied, no FK; `via` session/api/system;
-  no IP), written by `API.audit` after an admin change succeeds (best effort) and by `reset-admin` (`user.password_reset_cli`, see First-run setup), kept 365 days / 100k rows
+  no IP), written by `API.audit` after an admin change succeeds (best effort) and by `reset-admin` (`user.password_reset_cli`, or `user.auth_code_revoked_cli` when only its code revoke went through; see First-run setup), kept 365 days / 100k rows
   (`PruneAudit`, daily in `launcher.retention`); scans and job cancels are not audited (Jobs history has
   them), backup downloads are. Never a secret in details: a password change reads `set`/`cleared`, a
   destination's address and secret only as `address_changed`/`secret_changed`. **Notifications**
@@ -6089,7 +6109,9 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   (the console's rule: every session, pairing code and remembered browser ends), records it in the audit
   log (`user.password_reset_cli`, via `system`, the username as target, details `sessions_ended` and
   `auth_code_revoked`; a failed write is a printed warning, the reset stands; server#674) and prints the
-  password once. On Windows a word of the printed command that isn't plain is written for PowerShell, and the hint
+  password once. When the printed code went but setting the password then failed, it records
+  `user.auth_code_revoked_cli` (same via and target, best effort; a failed write is added to the error)
+  before answering with the error, so the revoke leaves a trace (server#681). On Windows a word of the printed command that isn't plain is written for PowerShell, and the hint
   then says so, "(in PowerShell)": single quotes (nothing expands there: a `$` or a `%` in a path stays,
   and a quote inside is doubled, the typographic ones PowerShell reads as one included), a quoted binary
   path behind the call operator `&`, and a word with a comma or an `@` quoted too (PowerShell splits the

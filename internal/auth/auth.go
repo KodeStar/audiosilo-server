@@ -94,9 +94,10 @@ var (
 	// has no uses left, so the transport can tell "the invite is spent" apart
 	// from a bogus token.
 	ErrCodeExhausted = errors.New("invite has no uses left")
-	// ErrInviteUsedByDevice means this pairing token already gave this device a
-	// session and its one retry is spent, too late, its invite has expired, or
-	// the session has ended or been used (replayInvite).
+	// ErrInviteUsedByDevice means this invite already gave this device a session
+	// that still lives, through any of its pairing tokens, and no replay applies:
+	// its one retry is spent, too late, its invite has expired, or the session
+	// has been used (replayInvite).
 	ErrInviteUsedByDevice = errors.New("invite already used by this device")
 	// ErrCodeExpired is returned by ConsumePairing when the parent invite
 	// expired between redeem and exchange.
@@ -562,7 +563,10 @@ func (s *Service) ResolveRequest(ctx context.Context, secret string, p Presence,
 // valid token of one of kinds, recording nothing about the request (no
 // last_seen, address or app), for a public route that only says more to a
 // signed-in caller (GET /server), so it never waits on the writer. Like
-// ResolveRequest, it never accepts a cast token.
+// ResolveRequest, it never accepts a cast token. A session only ever peeked is
+// still never presented, so an invite replay may rotate its bearer
+// (replayInvite): what it answered (the caller's own Bridge block) minted
+// nothing.
 func (s *Service) Peek(ctx context.Context, secret string, kinds ...string) (*User, error) {
 	u, _, err := s.checkToken(ctx, hashSecret(secret), nil, kinds)
 	return u, err
@@ -605,7 +609,7 @@ func (s *Service) resolve(ctx context.Context, secret string, p Presence, media 
 	// refuses the replay, so no request acts on, or mints by row id through, a
 	// bearer the replay then rotates. A failed touch fails the request (the 503
 	// of a token not checked). Every other touch is best effort.
-	wrote, err := s.touch(ctx, row.id, hash, row.kind, p, slideTo, u.MemberKind)
+	wrote, err := s.touch(ctx, row.id, hash, row.kind, p, slideTo, u)
 	if row.kind == KindSession && !row.lastSeen.Valid {
 		if err != nil {
 			return nil, Credential{}, err
@@ -626,16 +630,21 @@ func (s *Service) resolve(ctx context.Context, secret string, p Presence, media 
 // past (?8, now as s.ts() writes it; expires_at is RFC3339 UTC, so it compares
 // as text). A token signed out since its read is left as it is. The address is
 // written only while the account's member kind is still the one the request
-// was read under (?9, NULL for no household member): a grown-up switched to a
+// was read under (?9, NULL for no household member) in the household it was
+// read under (?11, the owner's id; NULL for none): a grown-up switched to a
 // kid between a request's read and its touch has their addresses forgotten
 // (clearKidCredentials), and the touch must not write back the one the
-// grown-up's request came from for their owner to see (server#217). The next
-// request, read as a kid, records it. A bearer hash (?10, "" for any) touches
+// grown-up's request came from for their owner to see (server#217); nor may a
+// kid's request read before a move to another owner's household (the same
+// kind, its addresses cleared too) show the new owner the address the kid had
+// in the old one (server#504). The next request, read as it is now, records
+// it. A bearer hash (?10, "" for any) touches
 // the row only while it still holds that bearer: an invite replay may rotate a
 // never-presented session's bearer between a request's read and its touch
 // (resolve).
 const touchRowSQL = `UPDATE tokens SET last_seen = ?1,
-        last_ip = CASE WHEN ?2 <> '' AND (SELECT member_kind FROM users WHERE id = tokens.user_id) IS ?9
+        last_ip = CASE WHEN ?2 <> '' AND EXISTS (SELECT 1 FROM users WHERE id = tokens.user_id
+                                                  AND member_kind IS ?9 AND managed_by IS ?11)
                        THEN ?2 ELSE last_ip END,
         client_app = CASE WHEN ?3 = '' THEN client_app ELSE ?3 END,
         client_version = CASE WHEN ?3 = '' THEN client_version ELSE ?4 END,
@@ -645,20 +654,29 @@ const touchRowSQL = `UPDATE tokens SET last_seen = ?1,
 
 // touch writes token id's touch (touchRowSQL), of kind, as p reports the
 // request and moving a cast token's expiry to slideTo ("" leaves it), the
-// address only while the account's member kind is still readAs (the User the
-// request was read as: its MemberKind), and only while the row still holds the
+// address only while the account's member kind and owner are still readAs's
+// (the User the request was read as; nil when the touch records no address),
+// and only while the row still holds the
 // bearer hash ("" for any). It reports whether it wrote the row. It is
 // user state: it leaves the content generation, and so every cache keyed on
 // it, where it was (store.DB.ExecUserState); a caller holding the token's
 // cached row drops it. A cast token's last_seen is in milliseconds (castStamp).
-func (s *Service) touch(ctx context.Context, id int64, hash, kind string, p Presence, slideTo string, readAs *string) (bool, error) {
+func (s *Service) touch(ctx context.Context, id int64, hash, kind string, p Presence, slideTo string, readAs *User) (bool, error) {
 	stamp := s.ts()
 	if kind == KindCast {
 		stamp = s.castStamp()
 	}
-	// readAs nil binds NULL: no household member.
+	// nil binds NULL: no household member, no owner.
+	var memberKind *string
+	var owner *int64
+	if readAs != nil {
+		memberKind = readAs.MemberKind
+		if readAs.ManagedBy != nil {
+			owner = &readAs.ManagedBy.ID
+		}
+	}
 	res, err := s.db.ExecUserState(ctx, touchRowSQL,
-		stamp, p.IP, p.Client.App, p.Client.Version, p.Client.Platform, id, slideTo, s.ts(), readAs, hash)
+		stamp, p.IP, p.Client.App, p.Client.Version, p.Client.Platform, id, slideTo, s.ts(), memberKind, hash, owner)
 	if err != nil {
 		return false, err
 	}
@@ -1050,7 +1068,9 @@ func supersedeActiveInvites(ctx context.Context, ex sqlExecer, userID int64, now
 // originally granted (so resending a nearly-/already-expired invite yields a
 // usable one). Pairing tokens linked to the code are revoked in the same
 // transaction - the row survives rotation, so the delete cascade never fires -
-// which disconnects any QR still on screen from the old secret. Only invite-kind
+// which disconnects any QR still on screen from the old secret, and its invite
+// exchanges (the devices that used it, their replays) are dropped with its uses.
+// Only invite-kind
 // codes rotate (recovery codes are user-owned); a missing or non-invite id
 // returns ErrNotFound. The user's other still-redeemable invites are retired,
 // keeping one active invite per user. An invite whose user is a kid is
@@ -1110,7 +1130,14 @@ func (s *Service) RotateAuthCode(ctx context.Context, id int64) (Minted, error) 
 			userID, CodeInvite, id, s.ts()); err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE tokens SET revoked = 1 WHERE auth_code_id = ?`, id)
+		if _, err := tx.ExecContext(ctx, `UPDATE tokens SET revoked = 1 WHERE auth_code_id = ?`, id); err != nil {
+			return err
+		}
+		// The exchanges of the old secret go with its uses: a device that paired
+		// through it claims a use of the renewed invite like any other, and no
+		// replay carries over (invite_exchanges is keyed on the code, which the
+		// rotation keeps).
+		_, err = tx.ExecContext(ctx, `DELETE FROM invite_exchanges WHERE code_id = ?`, id)
 		return err
 	}); err != nil {
 		return Minted{}, err
@@ -1260,9 +1287,10 @@ type RedeemedCode struct {
 }
 
 // UsesRemaining reports how many more devices can pair via this code, or nil
-// for unlimited. Always >= 1: ResolveAuthCode (the only constructor) rejects
-// exhausted codes. Advisory: concurrent exchanges may consume uses after it is
-// computed.
+// for unlimited. At least 1, except 0 for a used-up invite ResolveAuthCode (the
+// only constructor) lets through while one of its exchanges can be replayed
+// (replayOpen): only that device's replay comes of it. Advisory: concurrent
+// exchanges may consume uses after it is computed.
 func (rc *RedeemedCode) UsesRemaining() *int {
 	if rc.MaxUses == 0 {
 		return nil
@@ -1290,13 +1318,21 @@ func (s *Service) codeState(maxUses, uses int, expires sql.NullString) error {
 // user - without consuming a use. Expired, exhausted, and disabled-/deleted-user
 // codes are rejected (so the caller never renders a QR that could not exchange),
 // but nothing is written: no use is burned and redeemed_at is not stamped. The
-// caller typically then mints a linked pairing token via IssuePairingToken.
+// caller typically then mints a linked pairing token via IssuePairingToken. An
+// invite used up while one of its exchanges can still be replayed (replayOpen)
+// resolves too: the device whose answer was lost, then reloaded, needs a new
+// pairing token to replay through (server#621), and any other device's claim on
+// it is refused as used up. Not a kid's: a switch to kid keeps a used-up invite
+// as history but revokes every open pairing token (clearKidCredentials), so no
+// code mints one into a kid's account again.
 func (s *Service) ResolveAuthCode(ctx context.Context, code string) (*RedeemedCode, error) {
 	hash := hashSecret(normalizeCode(code))
 	var (
 		rc      RedeemedCode
 		userID  int64
 		expires sql.NullString
+		// spent is the code's own state when only an open replay lets it through.
+		spent error
 	)
 	err := s.db.QueryRowContext(ctx,
 		`SELECT id, user_id, kind, max_uses, uses, expires_at FROM auth_codes WHERE code_hash = ?`, hash).
@@ -1308,9 +1344,19 @@ func (s *Service) ResolveAuthCode(ctx context.Context, code string) (*RedeemedCo
 		return nil, err
 	}
 	if err := s.codeState(rc.MaxUses, rc.Uses, expires); err != nil {
-		// Still ErrInvalidCode, and which way it is dead (ErrCodeExpired or
-		// ErrCodeExhausted), so the connect page can say "already used".
-		return nil, fmt.Errorf("%w: %w", ErrInvalidCode, err)
+		open := false
+		if errors.Is(err, ErrCodeExhausted) {
+			var qerr error
+			if open, qerr = s.replayOpen(ctx, rc.CodeID); qerr != nil {
+				return nil, qerr
+			}
+		}
+		if !open {
+			// Still ErrInvalidCode, and which way it is dead (ErrCodeExpired or
+			// ErrCodeExhausted), so the connect page can say "already used".
+			return nil, fmt.Errorf("%w: %w", ErrInvalidCode, err)
+		}
+		spent = err
 	}
 	rc.ExpiresAt = expires.String
 	u, err := s.GetUser(ctx, userID)
@@ -1323,8 +1369,22 @@ func (s *Service) ResolveAuthCode(ctx context.Context, code string) (*RedeemedCo
 	if u.Disabled {
 		return nil, ErrInvalidCode
 	}
+	if spent != nil && u.IsKid() {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidCode, spent)
+	}
 	rc.User = u
 	return &rc, nil
+}
+
+// replayOpen reports whether used-up code id has an exchange replayInvite could
+// still replay (inviteReplayableSQL).
+func (s *Service) replayOpen(ctx context.Context, id int64) (bool, error) {
+	var open bool
+	err := s.db.QueryRowContext(ctx,
+		`SELECT EXISTS(SELECT 1 FROM invite_exchanges e JOIN tokens s ON s.id = e.session_id
+		  WHERE e.code_id = ?2 AND `+inviteReplayableSQL+`)`,
+		s.ts(), id).Scan(&open)
+	return open, err
 }
 
 // recoveryPairingTTL bounds a pairing token minted from a recovery code: the
@@ -1366,8 +1426,9 @@ func (s *Service) IssuePairingToken(ctx context.Context, rc *RedeemedCode) (stri
 // would otherwise pile up, one per QR shown; a code's own row, its uses and its
 // expiry are untouched. A single sign-on's token (KindOIDC) goes the same way,
 // spent or expired. Run by the daily retention beside PruneCastTokens. It
-// reports how many it deleted. A spent invite token with an open replay stays
-// through the minute in which the original device can recover its session.
+// reports how many it deleted. A spent invite's pairing tokens stay while one of
+// its exchanges has an open replay, through the minute in which that device can
+// recover its session (through the token it used, or another).
 func (s *Service) PruneSingleUseTokens(ctx context.Context) (int64, error) {
 	res, err := s.db.ExecContext(ctx, `DELETE FROM tokens
 	  WHERE kind IN `+singleUseKindsSQL+`
@@ -1377,7 +1438,7 @@ func (s *Service) PruneSingleUseTokens(ctx context.Context) (int64, error) {
 	                  AND (c.max_uses = 0 OR c.uses < c.max_uses)
 	                  AND (c.expires_at IS NULL OR c.expires_at > ?1))
 	             AND NOT EXISTS (
-	               SELECT 1 FROM invite_exchanges e WHERE e.pairing_id = tokens.id AND e.retry_until >= ?1)))`, s.ts())
+	               SELECT 1 FROM invite_exchanges e WHERE e.code_id = tokens.auth_code_id AND e.retry_until >= ?1)))`, s.ts())
 	if err != nil {
 		return 0, err
 	}

@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -736,6 +737,79 @@ func TestInviteExchangeRetries(t *testing.T) {
 	if resp.StatusCode != http.StatusUnauthorized || resp.Header.Get(headerUnauthorized) != codeInviteUsedByDevice ||
 		!strings.Contains(b, `"code":"invite_used_by_this_device"`) {
 		t.Fatalf("spent retry: %d, %q, %s", resp.StatusCode, resp.Header.Get(headerUnauthorized), b)
+	}
+}
+
+// A lost exchange answer, then a reload: the player redeems the single-use
+// invite again (200 while the replay is open, no uses left) and exchanges the
+// new pairing token with the same device key, getting its session back
+// (server#621). Another device gets nothing from the new token, and once the
+// replay is spent the invite no longer redeems.
+func TestInviteExchangeRetryAfterARedeem(t *testing.T) {
+	t.Parallel()
+	e := newTestEnv(t)
+	code, err := e.auth.CreateAuthCode(t.Context(), e.adminID, "invite", 1, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const device = "device-random-key-0123456789"
+	_, pair, _ := e.redeemCode(t, code)
+	if resp, b := e.exchangeAs(t, pair, "phone", device); resp.StatusCode != http.StatusOK {
+		t.Fatalf("exchange: %d %s", resp.StatusCode, b)
+	}
+	status, reload, remaining := e.redeemCode(t, code)
+	if status != http.StatusOK || reload == "" || remaining == nil || *remaining != 0 {
+		t.Fatalf("redeem after a lost answer = %d, uses_remaining %v; want 200 with none left", status, remaining)
+	}
+	if resp, b := e.exchangeAs(t, reload, "laptop", "another-device-key-0123"); resp.StatusCode != http.StatusUnauthorized ||
+		resp.Header.Get(headerUnauthorized) != codeInviteUsed || strings.Contains(b, `"token"`) {
+		t.Fatalf("other device through the new token: %d %s", resp.StatusCode, b)
+	}
+	resp, b := e.exchangeAs(t, reload, "phone", device)
+	var got struct {
+		Token string `json:"token"`
+	}
+	if resp.StatusCode != http.StatusOK || json.Unmarshal([]byte(b), &got) != nil || got.Token == "" {
+		t.Fatalf("replay through the new token: %d %s", resp.StatusCode, b)
+	}
+	if resp, _ := e.do(t, "GET", "/api/v1/me", got.Token, ""); resp.StatusCode != http.StatusOK {
+		t.Fatalf("replayed bearer: %d", resp.StatusCode)
+	}
+	codes, err := e.auth.ListAuthCodes(t.Context(), e.adminID)
+	if i := slices.IndexFunc(codes, func(c auth.AuthCode) bool { return c.Label == "invite" }); err != nil || i < 0 || codes[i].Uses != 1 {
+		t.Fatalf("uses after the replay: %+v, %v", codes, err)
+	}
+	if resp, b := e.do(t, "POST", "/api/v1/auth/redeem", "", `{"code":"`+code+`"}`); resp.StatusCode != http.StatusUnauthorized ||
+		!strings.Contains(b, `"code":"invite_used"`) {
+		t.Fatalf("redeem after the replay = %d %s, want 401 invite_used", resp.StatusCode, b)
+	}
+}
+
+// A redeem the database fails to answer (here the read of a used-up invite's
+// open replay) is a 500 that charges nothing, not a refusal: eleven of them
+// leave the address able to redeem.
+func TestRedeemDatabaseFailureIsNotARefusal(t *testing.T) {
+	t.Parallel()
+	e := newTestEnv(t)
+	code, err := e.auth.CreateAuthCode(t.Context(), e.adminID, "invite", 1, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, pair, _ := e.redeemCode(t, code)
+	if resp, b := e.exchangeAs(t, pair, "phone", "device-random-key-0123456789"); resp.StatusCode != http.StatusOK {
+		t.Fatalf("exchange: %d %s", resp.StatusCode, b)
+	}
+	if _, err := e.db.ExecContext(t.Context(), `ALTER TABLE invite_exchanges RENAME TO invite_exchanges_gone`); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 11 {
+		if resp, b := e.do(t, "POST", "/api/v1/auth/redeem", "", `{"code":"`+code+`"}`); resp.StatusCode != http.StatusInternalServerError ||
+			resp.Header.Get(headerUnauthorized) != "" {
+			t.Fatalf("redeem %d with the replay read failing = %d %s, want 500", i+1, resp.StatusCode, b)
+		}
+	}
+	if status, _, _ := e.redeemCode(t, e.authCode); status != http.StatusOK {
+		t.Fatalf("a good code after the failures = %d, want 200 (nothing charged)", status)
 	}
 }
 
