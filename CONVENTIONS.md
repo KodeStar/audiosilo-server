@@ -64,7 +64,8 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   `progress`: 0066, 0085; `audible_titles`: 0066, 0071, 0093). It also drops first, and recreates
   after, the triggers on other tables that name the rebuilt one (those on `books` and `book_matches`
   name each other's table; those on `progress` and `audible_titles` name `progress_change_counter`,
-  and those on `audible_titles` also `progress` and `audible_accounts`). Left in place, they fail
+  and those on `audible_titles` also `progress` and `audible_accounts`; `invite_exchanges`' insert
+  trigger (0100, keying a rolled-back server's pairing-token insert on its code) names `tokens`). Left in place, they fail
   the rebuild: the new table's rename fails while one names the dropped table, and renaming the old
   table first rewrites them to name it, so once it is dropped every write that fires them fails
   (`no such table`).
@@ -208,6 +209,9 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   supersede/recovery-regeneration cascade (`ON DELETE CASCADE`), rotate revokes
   them explicitly and drops the code's `invite_exchanges` with its uses (a renewed invite
   starts afresh for every device; 0100 carried over no record of a revoked pairing token).
+  `invite_exchanges.pairing_id` (the latest exchange's token, `ON DELETE SET NULL`) is kept for
+  a rolled-back v2.7.x server, which reads, prunes and writes by it; its insert names no code,
+  so a trigger keys that row on its token's code (`TestMigration0100RolledBackServerSQL`).
   Recovery decouples
   re-auth from invitation: a signed-out/password-less user mints a recovery code from
   the player's Settings (`POST /auth/recovery`) and re-pairs without an admin. Recovery

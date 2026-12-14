@@ -209,12 +209,16 @@ func TestPruneAfterInviteReplayWindow(t *testing.T) {
 	if n, err := s.PruneSingleUseTokens(ctx); err != nil || n != 0 {
 		t.Fatalf("prune inside the minute: %d, %v", n, err)
 	}
+	// The record names its pairing token for a rolled-back server (0100).
+	var rows int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM invite_exchanges WHERE pairing_id IS NOT NULL`).Scan(&rows); err != nil || rows != 1 {
+		t.Fatalf("exchange records naming their pairing token: %d, %v", rows, err)
+	}
 	*now = now.Add(61 * time.Second)
 	if n, err := s.PruneSingleUseTokens(ctx); err != nil || n != 1 {
 		t.Fatalf("prune after the minute: %d, %v", n, err)
 	}
-	var rows int
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM invite_exchanges`).Scan(&rows); err != nil || rows != 1 {
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM invite_exchanges WHERE pairing_id IS NULL`).Scan(&rows); err != nil || rows != 1 {
 		t.Fatalf("exchange records after prune: %d, %v", rows, err)
 	}
 	if _, err := s.ConsumePairing(ctx, pair, "phone", testInviteDevice); !errors.Is(err, ErrInvalidToken) {

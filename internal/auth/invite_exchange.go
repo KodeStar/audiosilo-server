@@ -73,9 +73,9 @@ func (s *Service) ConsumePairing(ctx context.Context, secret, deviceName, device
 			return token, err
 		}
 		_, err = tx.ExecContext(ctx,
-			`INSERT INTO invite_exchanges(code_id, device_hash, session_id, retry_until) VALUES(?1, ?2, ?3, ?4)
-			 ON CONFLICT(code_id, device_hash) DO UPDATE SET session_id = ?3, retry_until = ?4`,
-			row.codeID.Int64, deviceHash, sessionID, s.expiresAt(inviteReplayWindow))
+			`INSERT INTO invite_exchanges(code_id, device_hash, session_id, retry_until, pairing_id) VALUES(?1, ?2, ?3, ?4, ?5)
+			 ON CONFLICT(code_id, device_hash) DO UPDATE SET session_id = ?3, retry_until = ?4, pairing_id = ?5`,
+			row.codeID.Int64, deviceHash, sessionID, s.expiresAt(inviteReplayWindow), row.id)
 		return token, err
 	})
 	if err != nil {
