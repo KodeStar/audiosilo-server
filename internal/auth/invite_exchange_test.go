@@ -504,6 +504,34 @@ func TestSpentInviteRedeemNeedsAnOpenReplay(t *testing.T) {
 	}
 }
 
+// A member switched to kid inside a spent invite's replay minute: the switch
+// revoked the invite's pairing token, and the spent invite no longer redeems
+// into the kid's account for a new one, though its exchange's replay is open.
+func TestSpentInviteOfAKidNeverRedeems(t *testing.T) {
+	t.Parallel()
+	s, ctx := newTestService(t)
+	adam := mustUser(t, s, ctx, "adam", "adam-password", RoleUser)
+	gwen := mustMember(t, s, ctx, adam.ID, NewMember{Name: "Gwen", Kind: MemberGrownup, Access: MemberAll})
+	code, err := s.CreateAuthCode(ctx, gwen.ID, "invite", 1, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pair := pairThrough(t, s, ctx, code)
+	if _, err := s.ConsumePairing(ctx, pair, "phone", testInviteDevice); err != nil {
+		t.Fatal(err)
+	}
+	kid := MemberKid
+	if _, _, err := s.UpdateMember(ctx, adam.ID, gwen.ID, MemberUpdate{Kind: &kid}); err != nil {
+		t.Fatal(err)
+	}
+	if rc, err := s.ResolveAuthCode(ctx, code); !errors.Is(err, ErrCodeExhausted) || !errors.Is(err, ErrInvalidCode) || rc != nil {
+		t.Fatalf("redeem after the switch to kid: %v, want used up", err)
+	}
+	if _, err := s.ConsumePairing(ctx, pair, "phone", testInviteDevice); !errors.Is(err, ErrInvalidToken) {
+		t.Fatalf("replay through the revoked token: %v, want refused", err)
+	}
+}
+
 // Outside a replay, a device's live session from an invite is its one session
 // from it, whichever pairing token it comes back through; once that session has
 // ended (signed out), the device may claim a use again like any other.

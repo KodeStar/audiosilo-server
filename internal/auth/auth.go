@@ -1322,13 +1322,17 @@ func (s *Service) codeState(maxUses, uses int, expires sql.NullString) error {
 // invite used up while one of its exchanges can still be replayed (replayOpen)
 // resolves too: the device whose answer was lost, then reloaded, needs a new
 // pairing token to replay through (server#621), and any other device's claim on
-// it is refused as used up.
+// it is refused as used up. Not a kid's: a switch to kid keeps a used-up invite
+// as history but revokes every open pairing token (clearKidCredentials), so no
+// code mints one into a kid's account again.
 func (s *Service) ResolveAuthCode(ctx context.Context, code string) (*RedeemedCode, error) {
 	hash := hashSecret(normalizeCode(code))
 	var (
 		rc      RedeemedCode
 		userID  int64
 		expires sql.NullString
+		// spent is the code's own state when only an open replay lets it through.
+		spent error
 	)
 	err := s.db.QueryRowContext(ctx,
 		`SELECT id, user_id, kind, max_uses, uses, expires_at FROM auth_codes WHERE code_hash = ?`, hash).
@@ -1352,6 +1356,7 @@ func (s *Service) ResolveAuthCode(ctx context.Context, code string) (*RedeemedCo
 			// ErrCodeExhausted), so the connect page can say "already used".
 			return nil, fmt.Errorf("%w: %w", ErrInvalidCode, err)
 		}
+		spent = err
 	}
 	rc.ExpiresAt = expires.String
 	u, err := s.GetUser(ctx, userID)
@@ -1363,6 +1368,9 @@ func (s *Service) ResolveAuthCode(ctx context.Context, code string) (*RedeemedCo
 	}
 	if u.Disabled {
 		return nil, ErrInvalidCode
+	}
+	if spent != nil && u.IsKid() {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidCode, spent)
 	}
 	rc.User = u
 	return &rc, nil
