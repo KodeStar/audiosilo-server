@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -741,7 +741,7 @@ func TestDatabaseInfo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Bytes <= 0 || !strings.HasPrefix(info.Schema, "00") || !strings.HasSuffix(info.Schema, ".sql") {
+	if info.Bytes <= 0 || !regexp.MustCompile(`^\d{4}_\w+\.sql$`).MatchString(info.Schema) {
 		t.Fatalf("DatabaseInfo = %+v", info)
 	}
 }
