@@ -19,6 +19,9 @@ export function FilesCard({ detail }: { detail: AdminBookDetail }) {
   const { t, i18n } = useTranslation();
   const lang = i18n.resolvedLanguage ?? 'en';
   const b = detail.book;
+  // Bridge Phase 3d: an EPUB the Bridge wrote from the narration says so.
+  const ebookLabel =
+    b.ebook?.source === 'transcript' ? 'book.files.ebookNarration' : 'book.files.ebook';
   const files = sortFiles(detail.files ?? []);
   const rows = files.slice(0, MAX_ROWS);
   const kbps = (bitrate: number) =>
@@ -98,12 +101,12 @@ export function FilesCard({ detail }: { detail: AdminBookDetail }) {
       {b.ebook ? (
         <div
           role="group"
-          aria-label={t('book.files.ebook')}
+          aria-label={t(ebookLabel)}
           className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t px-5 py-3 text-[13.5px]"
         >
           <span className="inline-flex items-center gap-1.5 font-medium">
             <BookOpen className="size-[15px]" aria-hidden="true" />
-            {t('book.files.ebook')}
+            {t(ebookLabel)}
           </span>
           <span className="min-w-0 flex-1 font-mono text-[12.5px] [overflow-wrap:anywhere]">
             {fileName(b.ebook.path, b.path)}

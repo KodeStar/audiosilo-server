@@ -126,7 +126,10 @@ export function BookHero({
             {b.ebook ? (
               <Badge variant="outline">
                 <BookOpen aria-hidden="true" />
-                {t('book.hero.ebook')}
+                {/* Bridge Phase 3d: an EPUB the Bridge wrote from the narration. */}
+                {t(
+                  b.ebook.source === 'transcript' ? 'book.hero.ebookNarration' : 'book.hero.ebook',
+                )}
               </Badge>
             ) : null}
             {library && !library.available ? (

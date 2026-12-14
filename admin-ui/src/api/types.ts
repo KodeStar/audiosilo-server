@@ -1200,6 +1200,12 @@ export interface AdminLibrary extends Library {
   metadata_source: MetadataSource;
   /** When the next scheduled scan is due (RFC 3339); absent without a schedule. */
   next_scan_at?: string;
+  /**
+   * The Bridge may make a read-along for a book with no ebook, from its
+   * narration (Bridge Phase 3d; books libraries only). Off stops new jobs only.
+   * Absent from an older server.
+   */
+  readalong_from_narration?: boolean;
 }
 
 /**
@@ -1218,6 +1224,8 @@ export interface LibraryRequest {
   scan_schedule?: string;
   ignore_patterns?: string[];
   metadata_source?: MetadataSource;
+  /** Books libraries only (400 invalid_library_kind for a podcasts library). */
+  readalong_from_narration?: boolean;
 }
 
 /** The `every:` intervals a library schedule may use (library.ParseSchedule). */
@@ -1798,6 +1806,11 @@ export interface Readalong {
 export interface AdminBookEbook {
   path: string;
   size: number;
+  /**
+   * "transcript": the EPUB the Bridge made from the book's narration (Bridge
+   * Phase 3d); absent for a real ebook.
+   */
+  source?: 'transcript';
 }
 
 /** GET /admin/books (catalog.AdminPage). */
@@ -3307,6 +3320,11 @@ export interface BridgeEstimate {
   /** The nearest earlier books of the series without recaps, in reading order (at most 10). */
   earlier: EarlierBook[];
   /**
+   * A generate job ending done would queue a read-along from the narration
+   * (Bridge Phase 3d); absent from an older server.
+   */
+  readalong_follows?: boolean;
+  /**
    * An open sidecars.generate job for this book, else the open job of another kind
    * that refuses a new one now (a queued or working chapters.detect or
    * sidecars.contribute job, never a share held while the contributions module is
@@ -3320,9 +3338,10 @@ export interface BridgeEstimate {
  * (api.readalongEstimate, handlers_bridge_estimate.go): the most transcription
  * the job may take (less when the Bridge still has the book's transcript; never
  * an agent), whether the Bridge sent its figures and can write the library, the
- * book's ebook (null: the job is refused no_ebook), its read-along now, and the
- * open job a new one would be (its open readalong.align job) or would wait for
- * (an open sidecars.generate or chapters.detect job).
+ * book's ebook (null: the job is refused no_ebook unless from_narration), its
+ * read-along now, and the open job a new one would be (its open readalong.align
+ * job) or would wait for (an open sidecars.generate or chapters.detect job).
+ * Bridge Phase 3d adds from_narration and transcripts (absent from an older server).
  */
 export interface ReadalongEstimate {
   kind: string;
@@ -3332,6 +3351,22 @@ export interface ReadalongEstimate {
   ebook: AdminBookEbook | null;
   readalong: Readalong | null;
   open_job?: BridgeJob;
+  /**
+   * The job makes the read-along from the narration: the book has no real
+   * ebook, the library's switch is on and the Bridge can.
+   */
+  from_narration?: boolean;
+  /**
+   * Whether the Bridge still keeps the book's transcript (`until` RFC 3339 while
+   * held); null from a Bridge that makes no read-along from the narration.
+   */
+  transcripts?: ReadalongTranscripts | null;
+}
+
+/** The read-along estimate's transcripts: a hint, the job's own check decides. */
+export interface ReadalongTranscripts {
+  held: boolean;
+  until: string | null;
 }
 
 /**
