@@ -102,22 +102,44 @@ func narrationReadalong(lib *catalog.Library, book *catalog.Book, h *bridge.Hear
 // and detect write it at their end): its own job, so it has its own estimate,
 // cancel, failure and notice, and the Bridge reuses the run's transcript. One
 // already open is the job (Enqueue's dedupe). Queued for whoever asked for job.
-// A failure is logged: the admin can still Make read-along.
+// A generate run that read an ebook (its result's source "ebook": one sits
+// beside the audio that the index hasn't recorded yet) chains nothing: the book
+// has a real ebook, and there is no transcript to reuse. A failure is logged:
+// the admin can still Make read-along.
 func (a *API) chainNarrationReadalong(ctx context.Context, job bridge.Job) {
-	if job.LibraryID == nil || job.Path == nil {
+	if job.LibraryID == nil || job.Path == nil || readEbook(job) {
 		return
 	}
+	failed := func(step string, err error) {
+		a.log.Warn("chain the read-along from the narration failed", "job", job.ID, "step", step, "err", err)
+	}
 	lib, err := a.cat.GetLibrary(ctx, *job.LibraryID)
-	if err != nil || lib.Kind != catalog.KindBooks || !lib.ReadalongFromNarration {
-		return // gone, a podcasts library, or switched off: nothing to chain
+	if err != nil {
+		if !errors.Is(err, catalog.ErrNotFound) {
+			failed("library", err)
+		}
+		return // gone: nothing to chain
+	}
+	if lib.Kind != catalog.KindBooks || !lib.ReadalongFromNarration {
+		return // a podcasts library, or switched off: nothing to chain
 	}
 	h, err := a.bridge.LastHeartbeat(ctx)
-	if err != nil || h == nil || !h.NarrationReadalong() {
+	if err != nil {
+		failed("bridge", err)
+		return
+	}
+	if h == nil || !h.NarrationReadalong() {
 		return // a Bridge that can't make it: no book to look up
 	}
 	book, err := a.cat.GetBookByPath(ctx, lib.ID, *job.Path)
-	if err != nil || !narrationReadalong(lib, book, h) {
-		return // gone or moved since the job (the console offers Make read-along), or it has a real ebook
+	if err != nil {
+		if !errors.Is(err, catalog.ErrNotFound) {
+			failed("book", err)
+		}
+		return // gone or moved since the job (the console offers Make read-along)
+	}
+	if !narrationReadalong(lib, book, h) {
+		return // it has a real ebook
 	}
 	nj := bridge.NewJob{Kind: bridge.KindReadalong, LibraryID: &lib.ID, Path: &book.RelPath, Params: json.RawMessage(`{}`)}
 	if job.RequestedBy != nil {
@@ -126,6 +148,18 @@ func (a *API) chainNarrationReadalong(ctx context.Context, job bridge.Job) {
 	if _, _, err := a.bridge.Enqueue(ctx, nj); err != nil {
 		a.log.Warn("queue the read-along from the narration failed", "job", job.ID, "library", lib.ID, "path", book.RelPath, "err", err)
 	}
+}
+
+// readEbook reports whether job, a done sidecars.generate job, read an ebook
+// rather than the audio (its result's source, bridge.SourceEbook).
+func readEbook(job bridge.Job) bool {
+	if job.Kind != bridge.KindSidecars {
+		return false
+	}
+	var r struct {
+		Source string `json:"source"`
+	}
+	return json.Unmarshal(job.Result, &r) == nil && r.Source == bridge.SourceEbook
 }
 
 // bridgeKinds: the Bridge's own routes take a bridge token and nothing else, and

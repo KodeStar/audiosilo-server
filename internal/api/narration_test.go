@@ -317,7 +317,7 @@ func TestNarrationReadalongChained(t *testing.T) {
 		}
 		return j
 	}
-	run := func(kind, path, state string) {
+	runWith := func(kind, path, state, result string) {
 		t.Helper()
 		var resp *http.Response
 		var body string
@@ -330,8 +330,9 @@ func TestNarrationReadalongChained(t *testing.T) {
 			t.Fatalf("queue %s: %d %s", kind, resp.StatusCode, body)
 		}
 		j := n.claim(t, kind)
-		n.finish(t, j, state, `{}`, "")
+		n.finish(t, j, state, result, "")
 	}
+	run := func(kind, path, state string) { t.Helper(); runWith(kind, path, state, `{}`) }
 	// Denied: the switch off.
 	run(bridge.KindSidecars, mistbornBook, bridge.StateDone)
 	if j := openReadalong(mistbornBook); j != nil {
@@ -346,6 +347,12 @@ func TestNarrationReadalongChained(t *testing.T) {
 		t.Fatalf("failed or no feature: chained %+v", j)
 	}
 	n.beatNarration(t, true)
+	// Denied: a generate run that read an ebook beside the audio the index
+	// hasn't recorded yet (no transcript to reuse; the book has a real ebook).
+	runWith(bridge.KindSidecars, mistbornBook, bridge.StateDone, `{"source":"ebook"}`)
+	if j := openReadalong(mistbornBook); j != nil {
+		t.Fatalf("an ebook run: chained %+v", j)
+	}
 	// Allowed: generate done, then detect done (the job already open is the one).
 	run(bridge.KindSidecars, mistbornBook, bridge.StateDone)
 	j := openReadalong(mistbornBook)
