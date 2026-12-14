@@ -161,7 +161,7 @@ type EbookDue struct {
 // library would read it whole over a network share. octet_length reads the
 // column's length from the record header, never its value.
 func (c *Catalog) ReadalongEbooksDue(ctx context.Context, libraryID int64, bookPath string) ([]EbookDue, error) {
-	q := `SELECT b.rel_path, ` + effectiveEbookPath("b.") + `, b.ebook_path = '', b.is_folder, b.ebook_hashed_sig
+	q := `SELECT b.rel_path, b.ebook_path, b.narration_ebook_path, b.is_folder, b.ebook_hashed_sig
 	        FROM book_attachments a JOIN books b ON b.id = a.book_id
 	       WHERE b.library_id = ? AND octet_length(a.readalong) > 0 AND ` + effectiveEbookPath("b.") + ` != ''
 	         AND b.ebook_hashed_sig != ` + effectiveEbookSig("b.")
@@ -171,13 +171,11 @@ func (c *Catalog) ReadalongEbooksDue(ctx context.Context, libraryID int64, bookP
 		args = append(args, bookPath)
 	}
 	return queryRows(ctx, c.db, func(rows *sql.Rows, d *EbookDue) error {
-		var narration bool
-		if err := rows.Scan(&d.BookPath, &d.Ebook.Path, &narration, &d.IsFolder, &d.HashedSig); err != nil {
+		var realPath, narration string
+		if err := rows.Scan(&d.BookPath, &realPath, &narration, &d.IsFolder, &d.HashedSig); err != nil {
 			return err
 		}
-		if narration {
-			d.Ebook.Source = EbookFromTranscript
-		}
+		d.Ebook = *effectiveEbook(realPath, 0, narration, 0, true) // the WHERE keeps one
 		return nil
 	}, q, args...)
 }

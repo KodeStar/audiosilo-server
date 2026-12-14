@@ -172,14 +172,11 @@ func (c *Catalog) BookEbookAt(ctx context.Context, libraryID int64, relPath stri
 	if bookPath, err = c.BookPathAt(ctx, libraryID, CleanRelPath(relPath)); err != nil {
 		return "", false, err
 	}
-	has := `ebook_path != ''`
-	if NarrationEbooksVisible(ctx) {
-		has = effectiveEbookPath("") + ` != ''`
-	}
-	err = c.db.QueryRowContext(ctx, `SELECT `+has+` FROM books WHERE library_id = ? AND rel_path = ?`,
-		libraryID, bookPath).Scan(&hasEbook)
+	var realPath, narration string
+	err = c.db.QueryRowContext(ctx, `SELECT ebook_path, narration_ebook_path FROM books WHERE library_id = ? AND rel_path = ?`,
+		libraryID, bookPath).Scan(&realPath, &narration)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, ErrNotFound
 	}
-	return bookPath, hasEbook, err
+	return bookPath, effectiveEbook(realPath, 0, narration, 0, NarrationEbooksVisible(ctx)) != nil, err
 }
