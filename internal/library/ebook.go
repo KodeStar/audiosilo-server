@@ -293,22 +293,6 @@ func OpenEbook(root, rel string, noLink bool) (*os.File, fs.FileInfo, error) {
 	return openEbook(root, rel, noLink, func(full string) (*os.File, error) { return metadata.OpenBelow(root, full) })
 }
 
-// OpenEbookBounded is OpenEbook as one metadata.Bounded call (ctx, at most
-// timeout, counted on the ebook's mount): its looks and open, on a share that
-// stopped answering, are given up on (metadata.GaveUp) rather than holding the
-// caller, a file opened after that closed.
-func OpenEbookBounded(ctx context.Context, root, rel string, noLink bool, timeout time.Duration) (*os.File, fs.FileInfo, error) {
-	type opened struct {
-		f    *os.File
-		info fs.FileInfo
-	}
-	o, err := metadata.Bounded(ctx, filepath.Join(root, filepath.FromSlash(rel)), timeout, func() (opened, error) {
-		f, info, err := OpenEbook(root, rel, noLink)
-		return opened{f, info}, err
-	}, func(o opened) { _ = o.f.Close() })
-	return o.f, o.info, err
-}
-
 // OpenBookEbook opens the ebook of book (book.Ebook non-nil) for reading, with
 // its info: a real ebook by OpenEbook's rules (a folder book's never a link), an
 // EPUB made from the narration (book.Ebook.Narration) where the Bridge writes it
@@ -330,7 +314,9 @@ func OpenBookEbook(lib catalog.Library, book *catalog.Book) (*os.File, fs.FileIn
 }
 
 // OpenBookEbookBounded is OpenBookEbook as one metadata.Bounded call (ctx, at
-// most timeout), as OpenEbookBounded is OpenEbook's.
+// most timeout, counted on the ebook's mount): its looks and open, on a share
+// that stopped answering, are given up on (metadata.GaveUp) rather than holding
+// the caller, a file opened after that closed.
 func OpenBookEbookBounded(ctx context.Context, lib catalog.Library, book *catalog.Book, timeout time.Duration) (*os.File, fs.FileInfo, error) {
 	type opened struct {
 		f    *os.File
@@ -350,15 +336,7 @@ func statBookEbook(lib catalog.Library, book *catalog.Book) (fs.FileInfo, error)
 		_, info, err := lookEbook(lib.Root, book.Ebook.Path, book.IsFolder)
 		return info, err
 	}
-	file, err := attachmentFile(lib, book.RelPath, book.IsFolder, metadata.AttachmentNarrationEbook, ErrNoEbook)
-	if err != nil {
-		return nil, err
-	}
-	info, err := metadata.LstatBelow(lib.Root, file)
-	if err == nil && !info.Mode().IsRegular() {
-		return nil, ErrNoEbook
-	}
-	return info, err
+	return statAttachment(lib, book.RelPath, book.IsFolder, metadata.AttachmentNarrationEbook, ErrNoEbook)
 }
 
 // openEbook is OpenEbook opening the file it found with open (a test's swaps the

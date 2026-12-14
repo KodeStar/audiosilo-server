@@ -37,7 +37,7 @@ var ErrNoReadalong = errors.New("library: no read-along map")
 // while a whole large ebook on a slow share that still answers is hashed for
 // as long as ctx lives (a scan's: to the end).
 func EbookDigest(ctx context.Context, lib catalog.Library, book *catalog.Book, wait time.Duration) (sha, sig string, err error) {
-	at := filepath.Join(lib.Root, filepath.FromSlash(book.Ebook.Path))
+	at := absOf(lib, book.Ebook.Path)
 	f, info, err := OpenBookEbookBounded(ctx, lib, book, wait)
 	if err != nil {
 		return "", "", err
@@ -157,10 +157,10 @@ func (s *Scanner) hashReadalongEbooks(ctx context.Context, lib catalog.Library, 
 	}
 }
 
-// readalongLstat is attachmentFile's look at the book's .audiosilo folder (a
+// attachmentsLstat is attachmentFile's look at the book's .audiosilo folder (a
 // read-along map's, a narration EPUB's): metadata.LstatBelow (a test's swaps
 // the folder once it has looked).
-var readalongLstat = metadata.LstatBelow
+var attachmentsLstat = metadata.LstatBelow
 
 // ReadReadalongMap reads the read-along map of the book at bookPath (folder
 // says whether it is a folder book) from disk now: its bytes and the opened
@@ -192,24 +192,33 @@ func ReadReadalongMap(lib catalog.Library, bookPath string, folder bool) ([]byte
 // (metadata.AttachmentSignature of it in the book's attachments signature).
 // ErrNoReadalong when there is none, or it isn't a regular file.
 func StatReadalongMap(lib catalog.Library, bookPath string, folder bool) (fs.FileInfo, error) {
-	file, err := readalongMapFile(lib, bookPath, folder)
-	if err != nil {
-		return nil, err
-	}
-	info, err := metadata.LstatBelow(lib.Root, file)
-	switch {
-	case err == nil && info.Mode().IsRegular():
-		return info, nil
-	case err == nil, absentOK(err) == nil:
+	info, err := statAttachment(lib, bookPath, folder, metadata.AttachmentReadalong, ErrNoReadalong)
+	if err != nil && !errors.Is(err, ErrNoReadalong) && absentOK(err) == nil {
 		return nil, ErrNoReadalong
 	}
-	return nil, err
+	return info, err
 }
 
 // readalongMapFile is where the read-along map of the book at bookPath is
 // (ReadReadalongMap's placement rules), its .audiosilo folder checked.
 func readalongMapFile(lib catalog.Library, bookPath string, folder bool) (string, error) {
 	return attachmentFile(lib, bookPath, folder, metadata.AttachmentReadalong, ErrNoReadalong)
+}
+
+// statAttachment is the info of the attachment name of the book at bookPath
+// where attachmentFile places it, looked at, never through a link: none
+// (wrapped) when there is no folder for it, none when it isn't a regular file;
+// any other error (fs.ErrNotExist when nothing is there) is the look's.
+func statAttachment(lib catalog.Library, bookPath string, folder bool, name string, none error) (fs.FileInfo, error) {
+	file, err := attachmentFile(lib, bookPath, folder, name, none)
+	if err != nil {
+		return nil, err
+	}
+	info, err := metadata.LstatBelow(lib.Root, file)
+	if err == nil && !info.Mode().IsRegular() {
+		return nil, none
+	}
+	return info, err
 }
 
 // attachmentFile is where the attachment name (one of metadata.AttachmentNames)
@@ -230,7 +239,7 @@ func attachmentFile(lib catalog.Library, bookPath string, folder bool, name stri
 		return "", fmt.Errorf("%w: %w", none, err)
 	}
 	attDir := filepath.Join(full, metadata.AttachmentsDir)
-	info, err := readalongLstat(lib.Root, attDir)
+	info, err := attachmentsLstat(lib.Root, attDir)
 	switch {
 	case err == nil && !isAttachmentsDir(fs.FileInfoToDirEntry(info), path.Join(dir, metadata.AttachmentsDir), ParseIgnore(lib.IgnorePatterns)):
 		return "", none

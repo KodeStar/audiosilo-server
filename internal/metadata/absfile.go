@@ -166,7 +166,7 @@ func readRegularFileInfo(root, path string, limit int, notRegular, tooLarge erro
 
 // retrySwap runs read, once more when the file was replaced while being opened
 // (ErrReplacedWhileOpening). A second replacement in a row is the answer.
-func retrySwap(read func() ([]byte, fs.FileInfo, error)) ([]byte, fs.FileInfo, error) {
+func retrySwap[T any](read func() (T, fs.FileInfo, error)) (T, fs.FileInfo, error) {
 	data, info, err := read()
 	if errors.Is(err, ErrReplacedWhileOpening) {
 		data, info, err = read()

@@ -98,11 +98,7 @@ func ReadableEpub(r io.ReaderAt, size int64) (bool, error) {
 // (os.SameFile), once more when it was replaced in between (a new version
 // renamed into place). The caller closes it.
 func OpenAttachmentFile(root, path string, notRegular error) (*os.File, fs.FileInfo, error) {
-	f, info, err := openRegularOnce(root, path, notRegular)
-	if errors.Is(err, ErrReplacedWhileOpening) {
-		f, info, err = openRegularOnce(root, path, notRegular)
-	}
-	return f, info, err
+	return retrySwap(func() (*os.File, fs.FileInfo, error) { return openRegularOnce(root, path, notRegular) })
 }
 
 // openRegularOnce is one try of OpenAttachmentFile.
