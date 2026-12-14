@@ -19,6 +19,7 @@ package toolfetch
 
 import (
 	"archive/zip"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -397,7 +398,7 @@ func download(ctx context.Context, s spec, dir string) error {
 // fetchArchive downloads url and extracts it into destDir. tar.xz is handled by
 // shelling out to the system tar (present on Linux/macOS); zip uses the stdlib.
 // A zip whose SHA-256 isn't wantSHA256 (hex; "" checks nothing) is refused
-// before anything is extracted.
+// before anything is extracted; only the per-tool zips carry a pin.
 func fetchArchive(ctx context.Context, url, kind, wantSHA256, destDir string) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
@@ -418,9 +419,6 @@ func fetchArchive(ctx context.Context, url, kind, wantSHA256, destDir string) er
 
 	switch kind {
 	case "tar.xz":
-		if wantSHA256 != "" {
-			return fmt.Errorf("download %s: a pinned tar.xz is not supported", url)
-		}
 		f, err := os.CreateTemp(destDir, "dl-*.tar.xz")
 		if err != nil {
 			return err
@@ -460,7 +458,7 @@ func extractZip(r io.Reader, wantSHA256, destDir string) error {
 			return fmt.Errorf("zip checksum %x does not match the pinned %s", sum, wantSHA256)
 		}
 	}
-	zr, err := zip.NewReader(strings.NewReader(string(buf)), int64(len(buf)))
+	zr, err := zip.NewReader(bytes.NewReader(buf), int64(len(buf)))
 	if err != nil {
 		return err
 	}

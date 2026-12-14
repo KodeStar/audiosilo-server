@@ -120,17 +120,11 @@ func TestEnsureUsesCache(t *testing.T) {
 	}
 }
 
-// extractZip must pull only ffmpeg/ffprobe (by basename, from any subdir) and mark
-// them executable, ignoring everything else - and never escape destDir.
-func TestExtractZip(t *testing.T) {
-	t.Parallel()
+// buildZip is a zip of entries (name to body).
+func buildZip(t *testing.T, entries map[string]string) []byte {
+	t.Helper()
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
-	entries := map[string]string{
-		"ffmpeg-build/bin/" + binName("ffmpeg"):  "FFMPEG",
-		"ffmpeg-build/bin/" + binName("ffprobe"): "FFPROBE",
-		"ffmpeg-build/README.txt":                "ignore me",
-	}
 	for name, body := range entries {
 		w, err := zw.Create(name)
 		if err != nil {
@@ -143,9 +137,21 @@ func TestExtractZip(t *testing.T) {
 	if err := zw.Close(); err != nil {
 		t.Fatal(err)
 	}
+	return buf.Bytes()
+}
+
+// extractZip must pull only ffmpeg/ffprobe (by basename, from any subdir) and mark
+// them executable, ignoring everything else - and never escape destDir.
+func TestExtractZip(t *testing.T) {
+	t.Parallel()
+	zipped := buildZip(t, map[string]string{
+		"ffmpeg-build/bin/" + binName("ffmpeg"):  "FFMPEG",
+		"ffmpeg-build/bin/" + binName("ffprobe"): "FFPROBE",
+		"ffmpeg-build/README.txt":                "ignore me",
+	})
 
 	dir := t.TempDir()
-	if err := extractZip(&buf, "", dir); err != nil {
+	if err := extractZip(bytes.NewReader(zipped), "", dir); err != nil {
 		t.Fatalf("extractZip: %v", err)
 	}
 
@@ -171,29 +177,18 @@ func TestExtractZip(t *testing.T) {
 // nothing.
 func TestExtractZipChecksItsPin(t *testing.T) {
 	t.Parallel()
-	var buf bytes.Buffer
-	zw := zip.NewWriter(&buf)
-	w, err := zw.Create(binName("ffprobe"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := io.WriteString(w, "FFPROBE"); err != nil {
-		t.Fatal(err)
-	}
-	if err := zw.Close(); err != nil {
-		t.Fatal(err)
-	}
-	sum := sha256.Sum256(buf.Bytes())
+	zipped := buildZip(t, map[string]string{binName("ffprobe"): "FFPROBE"})
+	sum := sha256.Sum256(zipped)
 	other := sha256.Sum256([]byte("another build"))
 	refused := t.TempDir()
-	if err := extractZip(bytes.NewReader(buf.Bytes()), hex.EncodeToString(other[:]), refused); err == nil {
+	if err := extractZip(bytes.NewReader(zipped), hex.EncodeToString(other[:]), refused); err == nil {
 		t.Fatal("a zip that differs from its pin was extracted")
 	}
 	if entries, _ := os.ReadDir(refused); len(entries) != 0 {
 		t.Fatalf("a refused zip wrote %d files", len(entries))
 	}
 	dir := t.TempDir()
-	if err := extractZip(bytes.NewReader(buf.Bytes()), hex.EncodeToString(sum[:]), dir); err != nil {
+	if err := extractZip(bytes.NewReader(zipped), hex.EncodeToString(sum[:]), dir); err != nil {
 		t.Fatalf("a zip matching its pin: %v", err)
 	}
 	if got, err := os.ReadFile(filepath.Join(dir, binName("ffprobe"))); err != nil || string(got) != "FFPROBE" {
