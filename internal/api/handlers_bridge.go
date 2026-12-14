@@ -1073,7 +1073,9 @@ func (a *API) handleAdminBridgeUnpair(w http.ResponseWriter, r *http.Request) {
 // a book whose chapter source an admin chose (409 code chapters_chosen: the
 // list it finds would never be used) or whose edited chapters apply (409 code
 // chapters_edited: an edit stands over every other source), and a readalong.align job for a book the
-// index holds no ebook for (409 code no_ebook). A job that files to the community
+// index holds no real ebook for (none, or only the one made from the narration)
+// unless its read-along is made from the narration (narrationReadalong; 409 code
+// no_ebook: the Bridge refuses a narration EPUB's re-make with the switch off). A job that files to the community
 // (sidecars.contribute, meta.correct, sidecars.generate with contribute
 // "issue") is 404 code module_off while the contributions module is off, and
 // 409 code cannot_contribute unless the Bridge says it can; a meta.correct
@@ -1141,9 +1143,11 @@ func (a *API) handleAdminBridgeQueue(w http.ResponseWriter, r *http.Request) {
 				nj.Params = bridge.ContributeWork(nj.Params, match.WorkID)
 			}
 		}
-		if nj.Kind == bridge.KindReadalong && book.Ebook == nil {
-			// None of its own: made from the narration while the library's
-			// switch is on and the Bridge can (Phase 3d), else refused.
+		if nj.Kind == bridge.KindReadalong && (book.Ebook == nil || book.Ebook.Narration()) {
+			// None of its own (none, or only the one made from the narration):
+			// made from the narration while the library's switch is on and the
+			// Bridge can (Phase 3d), else refused, as the Bridge would refuse a
+			// narration EPUB's re-make with the switch off (errNarrationOff).
 			h, err := a.bridge.LastHeartbeat(r.Context())
 			if err != nil {
 				a.writeCatalogError(w, err, "bridge queue failed", "could not read the bridge")

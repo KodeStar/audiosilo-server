@@ -216,6 +216,16 @@ describe('readalongView', () => {
     });
   });
 
+  it('treats a narration EPUB alone as no ebook: offered again only from the narration', () => {
+    const narrationOnly = {
+      ebook: { ...ebook, source: 'transcript' as const },
+      readalong: { state: 'ready' as const },
+    };
+    // The switch off or the Bridge unable: the server refuses it (409 no_ebook).
+    expect(readalongView(narrationOnly, undefined, [], 'ready').action).toBeUndefined();
+    expect(readalongView(narrationOnly, undefined, [], 'ready', true).action).toBe('remake');
+  });
+
   it('says why there is no offer when the map needs making again (ADMIN-03, S265-DIALOG)', () => {
     const stale = book({ readalong: { state: 'stale', reason: 'ebook_changed' } });
     // No Bridge, an offline one, and an online one too old for read-alongs.
@@ -315,6 +325,12 @@ describe('the confirmation', () => {
     const narr = { writable: true, ebook: null, from_narration: true };
     expect(readalongDialogView(narr, 'ready').canConfirm).toBe(true);
     expect(readalongDialogView({ ...narr, from_narration: false }, 'ready').canConfirm).toBe(false);
+    // A narration EPUB alone isn't an ebook to line up.
+    const made = { ...ebook, source: 'transcript' as const };
+    expect(readalongDialogView({ ...narr, ebook: made }, 'ready').canConfirm).toBe(true);
+    expect(
+      readalongDialogView({ ...narr, ebook: made, from_narration: false }, 'ready').canConfirm,
+    ).toBe(false);
     expect(readalongDialogView({ ...narr, writable: false }, 'ready').canConfirm).toBe(false);
     const until = '2027-01-05T00:00:00Z';
     expect(

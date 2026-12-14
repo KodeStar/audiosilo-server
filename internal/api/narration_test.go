@@ -260,15 +260,20 @@ func TestNarrationEbookRescan(t *testing.T) {
 func TestNarrationReadalongQueue(t *testing.T) {
 	t.Parallel()
 	n := newNarrationEnv(t)
-	// Denied: the switch off.
-	if resp, body := n.queueReadalong(t, mistbornBook, ""); resp.StatusCode != http.StatusConflict || !strings.Contains(body, `"code":"no_ebook"`) {
-		t.Fatalf("switch off: %d %s, want 409 no_ebook", resp.StatusCode, body)
+	// Denied: the switch off, for a book with no ebook and for one whose only
+	// ebook is the narration one (the Bridge would refuse its re-make).
+	for _, p := range []string{mistbornBook, cradleBook} {
+		if resp, body := n.queueReadalong(t, p, ""); resp.StatusCode != http.StatusConflict || !strings.Contains(body, `"code":"no_ebook"`) {
+			t.Fatalf("switch off, %s: %d %s, want 409 no_ebook", p, resp.StatusCode, body)
+		}
 	}
 	n.setNarration(t, true)
 	// Denied: a Bridge without the feature.
 	n.beatNarration(t, false)
-	if resp, body := n.queueReadalong(t, mistbornBook, ""); resp.StatusCode != http.StatusConflict || !strings.Contains(body, `"code":"no_ebook"`) {
-		t.Fatalf("no feature: %d %s, want 409 no_ebook", resp.StatusCode, body)
+	for _, p := range []string{mistbornBook, cradleBook} {
+		if resp, body := n.queueReadalong(t, p, ""); resp.StatusCode != http.StatusConflict || !strings.Contains(body, `"code":"no_ebook"`) {
+			t.Fatalf("no feature, %s: %d %s, want 409 no_ebook", p, resp.StatusCode, body)
+		}
 	}
 	n.beatNarration(t, true)
 	// Allowed: no ebook, and the narration one again.

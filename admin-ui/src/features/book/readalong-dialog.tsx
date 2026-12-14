@@ -208,7 +208,7 @@ function EstimateBody({
       ) : bridge !== 'ready' ? (
         <OfflineNotice />
       ) : null}
-      {!e.ebook && !e.from_narration ? (
+      {(!e.ebook || isNarrationEbook(e.ebook)) && !e.from_narration ? (
         <p className="text-destructive" role="alert">
           {t('errors.noEbook')}
         </p>

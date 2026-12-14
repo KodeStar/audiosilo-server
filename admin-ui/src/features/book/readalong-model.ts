@@ -166,7 +166,10 @@ export function readalongView(
   }
   const blocker = readalongBlocker(jobs);
   if (blocker) view.blocker = blocker;
-  if ((!book.ebook && !fromNarration) || blocker || (job && isOpen(job.state))) return view;
+  // A narration EPUB alone isn't an ebook to line up: only made again from
+  // the narration (the server refuses it otherwise, 409 no_ebook).
+  const ownEbook = !!book.ebook && !isNarrationEbook(book.ebook);
+  if ((!ownEbook && !fromNarration) || blocker || (job && isOpen(job.state))) return view;
   if (bridge === 'ready') {
     view.action = r ? 'remake' : 'make';
   } else if (
@@ -221,8 +224,8 @@ export interface ReadalongDialogView {
   /** The Bridge can't write to the book's library: the server refuses the job. */
   notWritable: boolean;
   /**
-   * The job can be queued: the library is writable, the book has an ebook or
-   * the read-along is made from its narration (`from_narration`), and the
+   * The job can be queued: the library is writable, the book has an ebook of
+   * its own or the read-along is made from its narration (`from_narration`), and the
    * Bridge isn't one too old to make it (the server would refuse the kind).
    * An offline Bridge doesn't stop it: the job waits for it.
    */
@@ -243,7 +246,9 @@ export function readalongDialogView(
   const view: ReadalongDialogView = {
     notWritable: !e.writable,
     canConfirm:
-      e.writable && (e.ebook !== null || e.from_narration === true) && bridge !== 'too_old',
+      e.writable &&
+      ((e.ebook !== null && !isNarrationEbook(e.ebook)) || e.from_narration === true) &&
+      bridge !== 'too_old',
     transcript: !e.transcripts ? 'unknown' : e.transcripts.held ? 'kept' : 'again',
   };
   if (e.transcripts?.held && e.transcripts.until) view.keptUntil = e.transcripts.until;
