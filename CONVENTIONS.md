@@ -1656,7 +1656,9 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   rules (`ffRules`, read once per path from `-version`: 7.1 and 8.1 are known, they differ in MP3
   gapless durations and empty UTF-16 ID3 strings; any other release, a master build or a failing
   `-version` turns the probe off and ffprobe reads every file, as before; the start-up log says
-  which, and `toolfetch` downloads BtbN's n8.1 branch build on Linux and Windows, never master (unless that
+  which, and `toolfetch` downloads a pinned native 8.1.2 build on macOS (Martin Riedl's build server, per
+  architecture, each zip checked against its pinned SHA-256: `macSpec`; evermeet.cx's API answers 410,
+  server#622) and BtbN's n8.1 branch build on Linux and Windows, never master (unless that
   asset is gone, a 404, and no tools are cached: master's build then, the probe off, warned), and
   replaces a master build an older server cached without holding up the start: the cached build serves
   that run, the release build is fetched in the background into `<data>/tools/next` and swapped in at

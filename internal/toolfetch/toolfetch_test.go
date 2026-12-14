@@ -4,6 +4,8 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -40,6 +42,28 @@ func TestSpecForBtbNAssets(t *testing.T) {
 		}
 		if got, _ := specFor(goos, goarch); strings.Contains(got.combinedURL, "master") {
 			t.Errorf("specFor(%s) fetches master: %s", platform, got.combinedURL)
+		}
+	}
+}
+
+// macOS fetches a native release build of the probe's branch per architecture
+// from Martin Riedl's build server, each tool's zip pinned by its SHA-256
+// (server#622: evermeet.cx's download API answers 410).
+func TestSpecForMacPins(t *testing.T) {
+	t.Parallel()
+	for _, arch := range []string{"amd64", "arm64"} {
+		s, ok := specFor("darwin", arch)
+		if !ok || s.combinedURL != "" {
+			t.Fatalf("specFor(darwin/%s) = %+v, %t; want per-tool zips", arch, s, ok)
+		}
+		for _, u := range []struct{ url, tool, sum string }{{s.ffmpegURL, "ffmpeg", s.ffmpegSHA256}, {s.ffprobeURL, "ffprobe", s.ffprobeSHA256}} {
+			if !strings.HasPrefix(u.url, "https://") || !strings.HasPrefix(u.url, macBuilds+arch+"/") ||
+				!strings.Contains(u.url, "_"+btbnBranch+".") || !strings.HasSuffix(u.url, "/"+u.tool+".zip") {
+				t.Errorf("darwin/%s %s URL = %s, want the pinned %s build", arch, u.tool, u.url, btbnBranch)
+			}
+			if b, err := hex.DecodeString(u.sum); err != nil || len(b) != sha256.Size {
+				t.Errorf("darwin/%s %s pin = %q, want a SHA-256", arch, u.tool, u.sum)
+			}
 		}
 	}
 }
@@ -121,7 +145,7 @@ func TestExtractZip(t *testing.T) {
 	}
 
 	dir := t.TempDir()
-	if err := extractZip(&buf, dir); err != nil {
+	if err := extractZip(&buf, "", dir); err != nil {
 		t.Fatalf("extractZip: %v", err)
 	}
 
@@ -140,6 +164,40 @@ func TestExtractZip(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "README.txt")); err == nil {
 		t.Error("extractZip wrote a non-tool file")
+	}
+}
+
+// A pinned zip extracts only when its SHA-256 matches; one that differs writes
+// nothing.
+func TestExtractZipChecksItsPin(t *testing.T) {
+	t.Parallel()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	w, err := zw.Create(binName("ffprobe"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(w, "FFPROBE"); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(buf.Bytes())
+	other := sha256.Sum256([]byte("another build"))
+	refused := t.TempDir()
+	if err := extractZip(bytes.NewReader(buf.Bytes()), hex.EncodeToString(other[:]), refused); err == nil {
+		t.Fatal("a zip that differs from its pin was extracted")
+	}
+	if entries, _ := os.ReadDir(refused); len(entries) != 0 {
+		t.Fatalf("a refused zip wrote %d files", len(entries))
+	}
+	dir := t.TempDir()
+	if err := extractZip(bytes.NewReader(buf.Bytes()), hex.EncodeToString(sum[:]), dir); err != nil {
+		t.Fatalf("a zip matching its pin: %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(dir, binName("ffprobe"))); err != nil || string(got) != "FFPROBE" {
+		t.Fatalf("extracted ffprobe = %q, %v", got, err)
 	}
 }
 
