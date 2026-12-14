@@ -198,8 +198,9 @@ function LibraryForm({ library, onDone }: { library?: AdminLibrary; onDone: () =
         ? {
             ignore_patterns: patterns,
             metadata_source: v.source,
-            // Sent only when it changes, so a save on a server without the
-            // option (an older one ignores it anyway) never names it.
+            // Sent only when it changes: a server without the option refuses
+            // a body naming it (unknown fields are 400), so a save that leaves
+            // it alone never names it.
             ...(v.narration !== (library?.readalong_from_narration ?? false)
               ? { readalong_from_narration: v.narration }
               : {}),

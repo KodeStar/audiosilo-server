@@ -26,12 +26,14 @@ import (
 // (store.DB.ContentGeneration, which moves after every write has finished but
 // a user-state one: listening, a token's last-seen touch and the rest of
 // store's userStateTables) as well as
-// on everything the answer is computed from: the path, the raw query string
-// and the caller's scopes (their access, as the catalog computed it for this
-// request). The answers are pure functions of those and the database: no
-// listener-specific field rides on a list book, and the scopes carry the
-// client gate and private shows. The generation is read before anything else
-// the request reads, so an answer is stored under a generation no newer than
+// on everything the answer is computed from: the path, the raw query string,
+// the caller's scopes (their access, as the catalog computed it for this
+// request) and whether the caller sees narration EPUBs (the request context's
+// old-client gate, catalog.NarrationEbooksVisible). The answers are pure
+// functions of those and the database: no listener-specific field rides on a
+// list book, and the scopes carry the podcasts client gate and private shows.
+// The generation is read before anything else the request reads, so an answer
+// is stored under a generation no newer than
 // the data it was built from; a write that commits later moves the generation
 // on and the entry is never served again. A user-state write leaves it, and
 // none of these answers reads what such a write changes (store's

@@ -592,7 +592,8 @@ Listening in the house is `GET`/`PUT /me/household` and `GET /household/listenin
 `POST /cast/token` (see the two Phase 8 bullets above). Household members are
 `/me/household/members[/{id}[/session|/pair|/devices[/{device_id}]]]` (see Household members above).
 The reader (Bridge Phase 3b, capability `ebooks`): a player `Book` carries `ebook: {path, size}`
-(omitted when none), `GET /libraries/{id}/ebook?path=<book>` serves it (header auth only, never
+(omitted when none; `source: "transcript"` for the Bridge's narration EPUB, Phase 3d, hidden from
+players before 2.8.0), `GET /libraries/{id}/ebook?path=<book>` serves it (header auth only, never
 `?token=`), `GET`/`PUT /libraries/{id}/reading-progress?path=` keep the reader's place (Sync v2's
 conflict rule, `other_place` on a diverged save), and `GET /web/reader.html` is the player's reader
 document under its own CSP (see Web player at `/web` and Path-addressed API in CONVENTIONS.md).

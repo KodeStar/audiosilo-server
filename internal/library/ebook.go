@@ -408,7 +408,8 @@ func lookEbook(root, rel string, noLink bool) (string, fs.FileInfo, error) {
 // next scan, while the next request reads the file again. A file gone, or one
 // that can't be read right now, is left for the next scan; a failure to record
 // is logged. An EPUB made from the narration is left alone: the attachments'
-// readers record it (the Bridge's rescan, the scan). The look and the check are metadata.Bounded calls given wait, the
+// readers record it (the Bridge's rescan, the scan). The look and the check
+// are metadata.Bounded calls given wait, the
 // caller's (a request's, well under its own time: the scan's probe time is a
 // whole request's, and a book on a share that stopped answering would then
 // answer nothing, where what is stored is right there).

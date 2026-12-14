@@ -1306,8 +1306,9 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   bounded by it: past it, a 503 like any timed-out lookup (`writeCatalogError`'s
   `context.DeadlineExceeded`; `TestEbookLookupBounded`). It is limited with the authenticated
   API, per credential (`requireAuth`, no media route). The player's
-  `Book` carries `ebook: {path, size}` (omitempty; `catalog.Ebook`, the size from `books.ebook_size`,
-  `0058`, recorded with the path: server#228, never parsed out of `ebook_sig` per row) on
+  `Book` carries `ebook: {path, size, source?}` (omitempty; `catalog.Ebook`, the size from `books.ebook_size`,
+  `0058`, recorded with the path: server#228, never parsed out of `ebook_sig` per row; `source`
+  `"transcript"` only for the narration EPUB below) on
   every endpoint returning a Book, so a client never asks for a book with none. **Reading
   progress**: `GET`/`PUT /libraries/{id}/reading-progress?path=` (`readingBook`: from the index
   alone, `catalog.BookEbookAt`, a part path its book's, on demand only when no indexed book is there;
@@ -4121,12 +4122,12 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   (`narrationReadalong`, the one rule for the queue, the estimates and the chaining); the Bridge writes
   the EPUB from the transcript beside the map. A `sidecars.generate` or `chapters.detect` job ending
   `done` on such a book queues one (`chainNarrationReadalong` from `OnEnded`, after commit; Enqueue's
-  dedupe makes it nothing when one is open; queued for whoever asked for the first). The Bridge's
-  `GET /bridge/libraries/{id}/books` rows carry `readalong_from_narration` and `chapters`
-  (`{title,start}`, whole-book seconds) for the EPUB's headings. `PUT /bridge/transcripts`
+  dedupe makes it nothing when one is open; queued for whoever asked for the first). The `book`
+  block of the Bridge's `GET /bridge/libraries/{id}/book?path=` carries `readalong_from_narration`
+  and `chapters` (`{title,start}`, whole-book seconds) for the EPUB's headings. `PUT /bridge/transcripts`
   (`{books:[{library_id,path,until}]}`, a full replace into `bridge_transcripts`, at most
   20,000 rows; 204) says which books' transcripts the Bridge keeps and until when: the read-along
-  estimate's `transcripts` (`{held, until}`, null from a Bridge without the feature) and
+  estimate's `transcripts` (`{held, until}`, null from a Bridge without the feature or when unreadable) and
   `from_narration`; the generate estimate's `readalong_follows`. A hint only: the job's own check at
   its start decides. Jobs are carried by
   `bridge.MoveJobs`, which `catalog.moveBookState` calls in its transaction with the catalog's clock (an
