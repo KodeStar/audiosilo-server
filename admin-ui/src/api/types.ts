@@ -3358,7 +3358,8 @@ export interface ReadalongEstimate {
   from_narration?: boolean;
   /**
    * Whether the Bridge still keeps the book's transcript (`until` RFC 3339 while
-   * held); null from a Bridge that makes no read-along from the narration.
+   * held); null from a Bridge that makes no read-along from the narration, or
+   * when the server couldn't read the Bridge's report (not known).
    */
   transcripts?: ReadalongTranscripts | null;
 }

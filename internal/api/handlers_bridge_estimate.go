@@ -304,7 +304,8 @@ func (a *API) earlierWithoutRecaps(ctx context.Context, book *catalog.Book, st b
 // book has no real ebook, its library's switch is on and the Bridge can; ebook
 // is then null or the one made from the narration, source "transcript"), and
 // transcripts whether the Bridge still holds the book's transcript (null from
-// a Bridge that makes no read-along from the narration, which never reports).
+// a Bridge that makes no read-along from the narration, which never reports,
+// and when the report can't be read: not known).
 type readalongEstimate struct {
 	Kind          string               `json:"kind"`
 	ASRHours      float64              `json:"asr_hours"`
@@ -335,15 +336,17 @@ func (a *API) writeReadalongEstimate(w http.ResponseWriter, r *http.Request, lib
 		Writable: h.Writable(lib.ID), Ebook: book.Ebook, FromNarration: narrationReadalong(lib, book, h)}
 	out.Readalong = a.readalongOfBook(ctx, lib, book)
 	if h.NarrationReadalong() {
-		out.Transcripts = &transcriptsEstimate{}
+		// A hint, like readalong: a failure to read it is logged and answers
+		// null (not known), never fails the estimate.
 		until, ok, err := a.cat.BridgeTranscriptUntil(ctx, lib.ID, book.RelPath)
-		if err != nil {
-			a.writeCatalogError(w, err, "bridge estimate failed", "could not read the transcripts")
-			return
-		}
-		if ok && until.After(time.Now()) {
+		switch {
+		case err != nil:
+			a.log.Warn("read bridge transcripts failed", "library", lib.ID, "path", book.RelPath, "err", err)
+		case ok && until.After(time.Now()):
 			at := until.UTC().Format(time.RFC3339)
-			out.Transcripts.Held, out.Transcripts.Until = true, &at
+			out.Transcripts = &transcriptsEstimate{Held: true, Until: &at}
+		default:
+			out.Transcripts = &transcriptsEstimate{}
 		}
 	}
 	var err error
