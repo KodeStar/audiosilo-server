@@ -189,10 +189,19 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   request is authorized only once its touch wrote the row under the bearer it checked
   (`resolve`, `touchRowSQL`'s bearer hash; a failed touch is the 503 of a token not
   checked, a rotated bearer a 401), and the rotation is a compare-and-set on
-  `last_seen IS NULL`, so nothing is minted by row id through a bearer a replay ends. It records
-  the hashed device key and retry deadline in `invite_exchanges` (0097) in the same
-  transaction as the claim. A further or late retry gets 401
-  `invite_used_by_this_device` while the pairing token and record still exist.
+  `last_seen IS NULL`, so nothing is minted by row id through a bearer a replay ends (`Peek`,
+  `GET /server`, writes nothing, so a bearer only peeked can still be rotated, and of two
+  exchanges in flight at once from one device the later answer's bearer is the session). It records
+  the hashed device key and retry deadline per invite code and device in `invite_exchanges`
+  (0097, keyed on the code since 0100) in the same transaction as the claim, so the replay
+  works through any pairing token of the invite: a player that reloads, redeems the code
+  again and exchanges the new token with the same key gets its session back, never a second
+  use (server#621). `ResolveAuthCode` lets a used-up invite redeem while one of its exchanges
+  can still be replayed (`replayOpen`), so a single-use invite recovers too; any other device's
+  claim through that token is refused as used up. Outside a replay, a further or late exchange
+  by that device gets 401 `invite_used_by_this_device` while its session from the invite
+  lives; once that session has ended (signed out, revoked, expired) the device claims a use
+  like any other and the record follows the new session.
   Linked pairing tokens die with their code: delete/
   supersede/recovery-regeneration cascade (`ON DELETE CASCADE`), rotate revokes
   them explicitly. Recovery decouples

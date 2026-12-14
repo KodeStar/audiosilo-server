@@ -94,9 +94,10 @@ var (
 	// has no uses left, so the transport can tell "the invite is spent" apart
 	// from a bogus token.
 	ErrCodeExhausted = errors.New("invite has no uses left")
-	// ErrInviteUsedByDevice means this pairing token already gave this device a
-	// session and its one retry is spent, too late, its invite has expired, or
-	// the session has ended or been used (replayInvite).
+	// ErrInviteUsedByDevice means this invite already gave this device a session
+	// that still lives, through any of its pairing tokens, and no replay applies:
+	// its one retry is spent, too late, its invite has expired, or the session
+	// has been used (replayInvite).
 	ErrInviteUsedByDevice = errors.New("invite already used by this device")
 	// ErrCodeExpired is returned by ConsumePairing when the parent invite
 	// expired between redeem and exchange.
@@ -562,7 +563,10 @@ func (s *Service) ResolveRequest(ctx context.Context, secret string, p Presence,
 // valid token of one of kinds, recording nothing about the request (no
 // last_seen, address or app), for a public route that only says more to a
 // signed-in caller (GET /server), so it never waits on the writer. Like
-// ResolveRequest, it never accepts a cast token.
+// ResolveRequest, it never accepts a cast token. A session only ever peeked is
+// still never presented, so an invite replay may rotate its bearer
+// (replayInvite): what it answered (the caller's own Bridge block) minted
+// nothing.
 func (s *Service) Peek(ctx context.Context, secret string, kinds ...string) (*User, error) {
 	u, _, err := s.checkToken(ctx, hashSecret(secret), nil, kinds)
 	return u, err
@@ -1290,7 +1294,11 @@ func (s *Service) codeState(maxUses, uses int, expires sql.NullString) error {
 // user - without consuming a use. Expired, exhausted, and disabled-/deleted-user
 // codes are rejected (so the caller never renders a QR that could not exchange),
 // but nothing is written: no use is burned and redeemed_at is not stamped. The
-// caller typically then mints a linked pairing token via IssuePairingToken.
+// caller typically then mints a linked pairing token via IssuePairingToken. An
+// invite used up while one of its exchanges can still be replayed (replayOpen)
+// resolves too: the device whose answer was lost, then reloaded, needs a new
+// pairing token to replay through (server#621), and any other device's claim on
+// it is refused as used up.
 func (s *Service) ResolveAuthCode(ctx context.Context, code string) (*RedeemedCode, error) {
 	hash := hashSecret(normalizeCode(code))
 	var (
@@ -1307,7 +1315,7 @@ func (s *Service) ResolveAuthCode(ctx context.Context, code string) (*RedeemedCo
 	if err != nil {
 		return nil, err
 	}
-	if err := s.codeState(rc.MaxUses, rc.Uses, expires); err != nil {
+	if err := s.codeState(rc.MaxUses, rc.Uses, expires); err != nil && !s.replayOpen(ctx, err, rc.CodeID) {
 		// Still ErrInvalidCode, and which way it is dead (ErrCodeExpired or
 		// ErrCodeExhausted), so the connect page can say "already used".
 		return nil, fmt.Errorf("%w: %w", ErrInvalidCode, err)
@@ -1325,6 +1333,25 @@ func (s *Service) ResolveAuthCode(ctx context.Context, code string) (*RedeemedCo
 	}
 	rc.User = u
 	return &rc, nil
+}
+
+// replayOpen reports whether code id, refused by codeState as err, has an
+// exchange replayInvite could still replay: used up (never expired), with a
+// session that is unrevoked, never presented and inside its retry deadline. A
+// failed read counts as none.
+func (s *Service) replayOpen(ctx context.Context, err error, id int64) bool {
+	if !errors.Is(err, ErrCodeExhausted) {
+		return false
+	}
+	var open bool
+	if qerr := s.db.QueryRowContext(ctx,
+		`SELECT EXISTS(SELECT 1 FROM invite_exchanges e JOIN tokens t ON t.id = e.session_id
+		  WHERE e.code_id = ?1 AND e.retry_until >= ?2
+		    AND t.revoked = 0 AND t.last_seen IS NULL AND (t.expires_at IS NULL OR t.expires_at > ?2))`,
+		id, s.ts()).Scan(&open); qerr != nil {
+		return false
+	}
+	return open
 }
 
 // recoveryPairingTTL bounds a pairing token minted from a recovery code: the
@@ -1366,8 +1393,9 @@ func (s *Service) IssuePairingToken(ctx context.Context, rc *RedeemedCode) (stri
 // would otherwise pile up, one per QR shown; a code's own row, its uses and its
 // expiry are untouched. A single sign-on's token (KindOIDC) goes the same way,
 // spent or expired. Run by the daily retention beside PruneCastTokens. It
-// reports how many it deleted. A spent invite token with an open replay stays
-// through the minute in which the original device can recover its session.
+// reports how many it deleted. A spent invite's pairing tokens stay while one of
+// its exchanges has an open replay, through the minute in which that device can
+// recover its session (through the token it used, or another).
 func (s *Service) PruneSingleUseTokens(ctx context.Context) (int64, error) {
 	res, err := s.db.ExecContext(ctx, `DELETE FROM tokens
 	  WHERE kind IN `+singleUseKindsSQL+`
@@ -1377,7 +1405,7 @@ func (s *Service) PruneSingleUseTokens(ctx context.Context) (int64, error) {
 	                  AND (c.max_uses = 0 OR c.uses < c.max_uses)
 	                  AND (c.expires_at IS NULL OR c.expires_at > ?1))
 	             AND NOT EXISTS (
-	               SELECT 1 FROM invite_exchanges e WHERE e.pairing_id = tokens.id AND e.retry_until >= ?1)))`, s.ts())
+	               SELECT 1 FROM invite_exchanges e WHERE e.code_id = tokens.auth_code_id AND e.retry_until >= ?1)))`, s.ts())
 	if err != nil {
 		return 0, err
 	}
