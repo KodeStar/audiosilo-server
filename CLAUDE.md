@@ -383,6 +383,8 @@ stays in `shared_with` and may be sent back; capabilities `queue`, `collections`
 
 `0099` marks automatic rows in `match_runs`. The `auto_match` row in `server_state` holds their book id watermark, pending identified arrivals, queued LibriVox refreshes and retry time.
 
+`0101` (Bridge Phase 3d) adds `libraries.readalong_from_narration`, the narration EPUB's `books.narration_ebook_path` / `_size` / `_sig` (a real ebook wins at read time) and `bridge_transcripts` (the Bridge's kept transcripts, a hint for the read-along estimate); see A book's ebook in CONVENTIONS.md.
+
 Book identity carries `author`/`series`/`title` plus optional `asin`/`isbn` so a
 future metadata site can attach enrichment without reshaping the schema. The
 `books` metadata columns are the effective values (scan, then an Audiobookshelf

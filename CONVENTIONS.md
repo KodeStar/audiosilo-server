@@ -1113,7 +1113,9 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   complete poll's `refused_at` cleared and `refusal_ended_at` stamped), the scheduler's `MarkAudibleQueued` (`last_queued_at`) and
   `MarkAudibleSyncQueued` (`sync_queued_at`), an ended sync's `FoldAudibleSync` (`last_sync_at`, `refused_at`),
   `PutMetaCache`, a match run recording a book (`RecordMatchItem`: a `match_run_items` row and the
-  run's `done`, read only by the uncached match-run routes; server#307), the upcoming releases job's tables
+  run's `done`, read only by the uncached match-run routes; server#307), the Bridge's kept
+  transcripts (`PutBridgeTranscripts`, `bridge_transcripts`, read only by the read-along estimate;
+  Bridge Phase 3d), the upcoming releases job's tables
   (`upcoming_owned` while it only renews `checked_at`, `upcoming_series`, `meta_series`,
   `upcoming_items`, `upcoming_announced`: derived,
   read only by `/me/upcoming` and the job), the token touch in
@@ -2260,7 +2262,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   under its own name; in another case too only where the disk opens the name), which the Bridge
   doesn't find, so the estimate (`library.BookEbook`) keeps the Bridge's lookup as spelled and never
   quotes an ebook run the Bridge won't make; a link counting while it leads to a regular file inside the library;
-  readable (`readableEpub`: a zip listing `META-INF/container.xml`; DRM is not judged, as the Bridge
+  readable (`metadata.ReadableEpub`: a zip listing `META-INF/container.xml`; DRM is not judged, as the Bridge
   doesn't judge it). Ignore rules don't apply (the Bridge's rule doesn't read them). One rule
   function, `ebookCandidate`, serves both callers: the scan feeds it the `.epub` entries its discovery
   walk already lists (`sidecarFiles.epubs`, `ebooksOfWalk`; a single-file book only the entries named
@@ -2307,6 +2309,25 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   replaced by one of the same size and mtime (and name) keeps the old digest until either changes:
   the signature is `size:mtime:name` (a known limit). Hashing every ebook would read a
   library whole over a network share.
+  **The narration EPUB** (Bridge Phase 3d, `0101`): an EPUB the Bridge built from a book's transcript,
+  `.audiosilo/readalong.epub` (`<stem>.readalong.epub` beside a single-file book), is one of the book's
+  attachments (Bridge attachments below: read only as a regular file, never through a link, a
+  `metadata.ReadableEpub` zip, at most `metadata.MaxNarrationEbook`, never in a podcasts library), recorded with
+  them in `books.narration_ebook_path` / `_size` / `_sig` (`writeNarrationEbook`), never in `ebook_path`.
+  **A real ebook wins at read time**: the book's ebook is `ebook_path` when it is set, else the narration
+  EPUB with `Ebook.source` `"transcript"` (`catalog.effectiveEbook`; SQL `effectiveEbookPath` /
+  `effectiveEbookSig`, which the digest's due list and compare-and-set use), so a real ebook added
+  later takes over on the next scan with nothing deleted (the Bridge removes its EPUB). Every open goes
+  by the book (`library.OpenBookEbook` / `OpenBookEbookBounded`: a real ebook through `OpenEbook`, a
+  narration one through `metadata.OpenAttachmentFile`, the same regular-file, below-the-root and
+  same-file checks); `RefreshEbook` leaves a narration EPUB to the scan. **Old players never see one**:
+  `api.withCredential` puts `auth.SeesNarrationEbooks` (`NarrationEbookPlayerMinVersion` 2.8.0, the
+  podcasts gate's rule; the console and AudioSilo/dev allowed, a Bridge always, a cast token never) in
+  the context (`catalog.WithNarrationEbooks`; no value counts as visible, for background callers), and
+  the book readers (`bookDest`, `BookEbookAt`) drop it there, so an older player gets no `ebook`, a
+  404 from `/ebook` and no read-along for that book; the list cache keys on it. A library's
+  `readalong_from_narration` (books kind only, 400 `invalid_library_kind`) lets its Bridge make one;
+  switched off, it stops new jobs only, and what exists is still served.
 - **Metadata overrides (admin redesign Phase 2a, `catalog/overrides.go`)**: an admin's
   edits never touch files. A `books` row holds the **effective** values - what the scan
   found (kept in `books.scanned`, JSON field -> value, stamped with the upsert's
@@ -2403,7 +2424,8 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   `TestDescriptionBoundsMatchTheSchema` reads them from audiosilo-meta's embedded `SchemaFS`, imported
   as `metaschema`), no control character but a line break; a blank text is none, anything else fails
   the file. A signature lists only the names a book has, in `AttachmentNames` order (characters, recaps,
-  description, chapters, bridge, readalong), and adding a name kept the others in order, so a book without one keeps
+  description, chapters, bridge, readalong, then Phase 3d's `readalong.epub`, the narration EPUB: see A
+  book's ebook), and adding a name kept the others in order, so a book without one keeps
   its stored signature byte for byte. **A read-along map** (`metadata/readalong.go`) has its own bound,
   `MaxReadalongFile` = 16 MiB (one span per sentence: about 1.2 MB for 23.5 h); only its head is
   stored (`book_attachments.readalong`, never the sections): format exactly `audiosilo-readalong/v1`,
@@ -4092,7 +4114,21 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   no agent cost", the job's status through `GenerateStatus`, an open generate or detect job's status in
   place of the offer), `KIND_READALONG` counts in the page's job poll, the Community card's Generate
   shows an open read-along in place of the action (`generateBlocker`), and the series batch and Health's
-  Detect chapters pass a book refused `readalong_open` over by name. Jobs are carried by
+  Detect chapters pass a book refused `readalong_open` over by name. **From the narration** (Phase 3d,
+  feature `readalong_narration`, which a Bridge sends in its heartbeat only once the reply's `accepts`
+  lists it): a book with no real ebook (none, or the narration EPUB) in a library whose
+  `readalong_from_narration` is on queues `readalong.align` instead of 409 `no_ebook`
+  (`narrationReadalong`, the one rule for the queue, the estimates and the chaining); the Bridge writes
+  the EPUB from the transcript beside the map. A `sidecars.generate` or `chapters.detect` job ending
+  `done` on such a book queues one (`chainNarrationReadalong` from `OnEnded`, after commit; Enqueue's
+  dedupe makes it nothing when one is open; queued for whoever asked for the first). The Bridge's
+  `GET /bridge/libraries/{id}/books` rows carry `readalong_from_narration` and `chapters`
+  (`{title,start}`, whole-book seconds) for the EPUB's headings. `PUT /bridge/transcripts`
+  (`{books:[{library_id,path,until}]}`, a full replace into `bridge_transcripts`, at most
+  20,000 rows; 204) says which books' transcripts the Bridge keeps and until when: the read-along
+  estimate's `transcripts` (`{held, until}`, null from a Bridge without the feature) and
+  `from_narration`; the generate estimate's `readalong_follows`. A hint only: the job's own check at
+  its start decides. Jobs are carried by
   `bridge.MoveJobs`, which `catalog.moveBookState` calls in its transaction with the catalog's clock (an
   open job colliding with an open one of its kind at the new path is cancelled; `DedupeKey` rebuilds the
   key), and go with their library. **Hidden folders**: no route reaches content through a hidden
