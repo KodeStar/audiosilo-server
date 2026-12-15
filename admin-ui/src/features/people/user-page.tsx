@@ -61,6 +61,7 @@ import { signInProvider } from './pending-model';
 import { ListeningTab } from './user-listening';
 import {
   endedKeysToast,
+  endKeysCount,
   endKeysWhat,
   ruleLabel,
   shareLabel,
@@ -312,7 +313,7 @@ function EndKeys({
         icon={KeyRound}
         title={t(`user.devices.endKeys.${self ? 'selfTitle' : 'title'}.${what}`, {
           name: user.username,
-          count: what === 'readers' ? readers : keys,
+          count: endKeysCount(what, keys, readers),
         })}
         description={t(`user.devices.endKeys.${self ? 'selfBody' : 'body'}.${what}`, {
           name: user.username,

@@ -192,22 +192,21 @@ export function endKeysWhat(keys: number, readers: number, link: boolean): EndKe
   return keys ? 'both' : 'link';
 }
 
+/** The count End API keys' words for what take: the tokens alone name readers, else the keys. */
+export function endKeysCount(what: EndKeysWhat, keys: number, readers: number): number {
+  return what === 'readers' ? readers : keys;
+}
+
 /**
  * The toast after End API keys: what the server says it ended, in the second
  * person when self (the admin ended their own).
  */
 export function endedKeysToast(t: TFunction, ended: EndedKeys, name: string, self = false): string {
   const key = self ? 'user.devices.endedKeysSelf' : 'user.devices.endedKeys';
-  if (ended.reader_tokens) {
-    if (ended.api_keys || ended.calendar_link) return t(`${key}.several`, { name });
-    return t(`${key}.readers`, { count: ended.reader_tokens, name });
-  }
-  if (ended.api_keys && ended.calendar_link) {
-    return t(`${key}.both`, { count: ended.api_keys, name });
-  }
-  if (ended.api_keys) return t(`${key}.keys`, { count: ended.api_keys, name });
-  if (ended.calendar_link) return t(`${key}.link`, { name });
-  return t(`${key}.none`, { name });
+  const { api_keys: keys, reader_tokens: readers, calendar_link: link } = ended;
+  if (!keys && !readers && !link) return t(`${key}.none`, { name });
+  const what = endKeysWhat(keys, readers, link);
+  return t(`${key}.${what}`, { count: endKeysCount(what, keys, readers), name });
 }
 
 /** Each person's paired devices (sessions, not API keys), by user id; undefined while loading. */
