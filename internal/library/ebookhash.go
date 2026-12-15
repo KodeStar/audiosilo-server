@@ -40,8 +40,8 @@ func ebookPartialMD5(ctx context.Context, lib catalog.Library, book *catalog.Boo
 // hashKosyncEbooks records the KOReader id of the ebook of each of the
 // library's books that has none for the file it has now
 // (catalog.KosyncEbooksDue; only the book at bookPath when it isn't ""), and,
-// over the whole library, drops the ids of books long gone
-// (catalog.PruneEbookHashes). One that can't be read now is logged and left
+// over the whole library, sees the ids of the books there and drops those of
+// books long gone (catalog.PruneEbookHashes). One that can't be read now is logged and left
 // for the next look. It stops with ctx, and once one is given up on
 // (lookTimeout each: a share that stopped answering, where the rest would
 // each wait out their time too).

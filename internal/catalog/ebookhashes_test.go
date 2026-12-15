@@ -250,6 +250,44 @@ func TestEbookHashesNarrationGate(t *testing.T) {
 	}
 }
 
+// TestEbookHashesKeptAfterLongStay: a full scan's prune sees a present book's
+// ids, so a book indexed long after its ids were hashed and then gone keeps
+// them all (an old one too) for 90 days from the last prune that saw it.
+func TestEbookHashesKeptAfterLongStay(t *testing.T) {
+	t.Parallel()
+	clock := &testClock{t: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)}
+	c, ctx, lib := hashBooks(t, clock)
+	real := Ebook{Path: "Real/r.epub"}
+	for id, sig := range map[string]string{md5A: "1:1:old.epub", md5B: "10:1:r.epub"} {
+		if err := c.RecordEbookHash(ctx, lib.ID, "Real", real, id, sig); err != nil {
+			t.Fatal(err)
+		}
+	}
+	clock.add(200 * 24 * time.Hour)
+	if n, err := c.PruneEbookHashes(ctx, lib.ID); err != nil || n != 0 {
+		t.Fatalf("pruned a book that is there: %d, %v", n, err)
+	}
+	if err := c.DeleteBookAt(ctx, lib.ID, "Real"); err != nil {
+		t.Fatal(err)
+	}
+	rows := func() int {
+		t.Helper()
+		var n int
+		if err := c.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM ebook_hashes WHERE rel_path = 'Real'`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	clock.add(24 * time.Hour)
+	if n, err := c.PruneEbookHashes(ctx, lib.ID); err != nil || n != 0 || rows() != 2 {
+		t.Errorf("a day after the book went, hashed 200 days before: pruned %d (%v), %d left; want both kept", n, err, rows())
+	}
+	clock.add(90 * 24 * time.Hour)
+	if n, err := c.PruneEbookHashes(ctx, lib.ID); err != nil || n != 2 || rows() != 0 {
+		t.Errorf("91 days after: pruned %d (%v), %d left; want both gone", n, err, rows())
+	}
+}
+
 // TestEbookHashesMoveAndPrune: a move carries a book's ids (old ones too) and
 // drops what an earlier book left at the new path; a book gone keeps its ids
 // for 90 days; a library deleted takes them; recording one is user state.

@@ -319,7 +319,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   from `x-auth-user` and `x-auth-key` only (never Authorization or `?token=`), and no other route lists
   the kind: a session, API key, cast, feed or Bridge token is a 401 on kosync, an e-reader token a 401
   everywhere else. It is `requireAuth`'s sequence (`limitedBy`: the address refused while its bucket is
-  empty and charged for a failure, then the credential's `tokenLimiter` bucket; the `readerHandler`
+  empty and charged for a failure, then the credential's `tokenLimiter` bucket; the `authHandler`
   marker keeps `rateLimit` off it). Every answer is JSON and no-store, every 401 `{"message":"Unauthorized"}`
   (marked); an authenticated, valid PUT is always 200 `{"document","timestamp"}`, stored or not (KOReader
   queues anything but 200 or 401 for weeks), an invalid body 400 `{"message"}`, a GET with nothing to give
@@ -341,7 +341,9 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   book's ebook, `library.OpenBookEbookBounded`; else its spine item's start; else no reading place) and
   saves it as the owner's reading place by Sync v2's rule (`saveReadingTx`, `ResolvePlace`) as device
   `koreader:<device_id>` (reserved: a player's save naming one is 400), the token's name its device name,
-  the base the token's `seen_version` (0 without a row: diverged, the further place kept). Either way the
+  the base the token's `seen_version` (0 without a row: diverged, the further place kept), stamped with
+  the server's clock but after the stored place (`kosyncStamp`: a player's clock may run ahead, and a push
+  ordered by time came after the place it saw). Either way the
   token's `kosync_places` row keeps KOReader's words (progress, percentage, device); `wrote_version` and
   `seen_version` advance only when the push was applied (KOReader never reads the PUT's answer). **A
   pull** gives KOReader its own XPointer back while the reading place is still that push (a place row of
@@ -2397,7 +2399,9 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   stay, so a device holding an older copy still finds the book (KOReader keeps the first id it saw in
   its sidecar). A move carries them with the book's own state (`moveEbookHashes` in `moveBookState`,
   dropping what an earlier book left at the new path); a join leaves the parts' ids to the prune;
-  the ids of a path no book is at go after 90 days (`PruneEbookHashes`, a full scan's post-pass).
+  the ids of a path no book is at go 90 days after the last full scan that saw its book
+  (`PruneEbookHashes`, a full scan's post-pass, which first marks each present book's current id
+  seen, at most daily).
   `BooksByEbookHash` answers only books indexed with an effective ebook, and under the narration
   gate (`NarrationEbooksVisible` false) only a real ebook's ids. The id samples fixed windows, so an
   edit outside them keeps the id while the text changed: a place is converted, never trusted.

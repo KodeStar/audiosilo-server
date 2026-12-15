@@ -100,18 +100,47 @@ func (c *Catalog) RecordEbookHash(ctx context.Context, libraryID int64, bookPath
 	})
 }
 
-// PruneEbookHashes drops the KOReader ids of a library's paths where no book
-// is indexed, last seen over ebookHashOrphanAge ago, and reports how many.
+// ebookHashSeenEvery is how stale a current id's last_seen may get before
+// PruneEbookHashes marks it seen again: a day, so a full scan's pass writes
+// each book's row at most daily.
+const ebookHashSeenEvery = 24 * time.Hour
+
+// PruneEbookHashes is a full scan's pass over a library's KOReader ids: the
+// id of each indexed book's ebook now is seen (its last_seen moved to now
+// once it is ebookHashSeenEvery old), then the ids of a path where no book is
+// indexed go, all of them, once the newest of them was last seen over
+// ebookHashOrphanAge ago, so a book gone keeps its ids (old ones too) that
+// long from the last scan that saw it, however long ago they were hashed. It
+// reports how many ids it dropped.
 func (c *Catalog) PruneEbookHashes(ctx context.Context, libraryID int64) (int64, error) {
-	res, err := c.db.ExecUserState(ctx,
-		`DELETE FROM ebook_hashes WHERE library_id = ? AND last_seen < ?
-		   AND NOT EXISTS(SELECT 1 FROM books b WHERE b.library_id = ebook_hashes.library_id
-		                                          AND b.rel_path = ebook_hashes.rel_path)`,
-		libraryID, formatSessionTime(c.now().Add(-ebookHashOrphanAge)))
-	if err != nil {
-		return 0, err
-	}
-	return res.RowsAffected()
+	now := c.now()
+	var n int64
+	err := c.db.WithUserStateTx(ctx, "PruneEbookHashes", func(tx *sql.Tx) error {
+		// The book's effective ebook's signature (effectiveEbookSig, spelled
+		// out: SQL built inside a transaction trips gosec G202).
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE ebook_hashes SET last_seen = ?1
+			  WHERE library_id = ?2 AND last_seen < ?3
+			    AND sig = (SELECT CASE WHEN b.ebook_path != '' THEN b.ebook_sig ELSE b.narration_ebook_sig END
+			                 FROM books b
+			                WHERE b.library_id = ebook_hashes.library_id AND b.rel_path = ebook_hashes.rel_path)`,
+			formatSessionTime(now), libraryID, formatSessionTime(now.Add(-ebookHashSeenEvery))); err != nil {
+			return err
+		}
+		res, err := tx.ExecContext(ctx,
+			`DELETE FROM ebook_hashes WHERE library_id = ?1
+			   AND NOT EXISTS(SELECT 1 FROM books b WHERE b.library_id = ebook_hashes.library_id
+			                                          AND b.rel_path = ebook_hashes.rel_path)
+			   AND (SELECT MAX(h.last_seen) FROM ebook_hashes h
+			         WHERE h.library_id = ebook_hashes.library_id AND h.rel_path = ebook_hashes.rel_path) < ?2`,
+			libraryID, formatSessionTime(now.Add(-ebookHashOrphanAge)))
+		if err != nil {
+			return err
+		}
+		n, err = res.RowsAffected()
+		return err
+	})
+	return n, err
 }
 
 // moveEbookHashes carries the KOReader ids of the book at oldPath to newPath,
