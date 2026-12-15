@@ -410,6 +410,28 @@ func TestBookCaps(t *testing.T) {
 	if _, err := b.XPointerAt(0.9); !errors.Is(err, ErrTooLarge) {
 		t.Errorf("XPointerAt over 64 MiB: %v", err)
 	}
+	// A few kilobytes of deflated markup that would parse into a million nodes
+	// and more: refused at the node cap, never built.
+	bomb := "<html><body><p>" + strings.Repeat("<a/>", maxNodes) + "</p></body></html>"
+	b = openBytes(t, makeEpub(t, false, bomb))
+	if _, err := b.ToCFI("/body/DocFragment[1]/body/p/a.0"); !errors.Is(err, ErrTooLarge) {
+		t.Errorf("a spine item of %d elements: %v", maxNodes, err)
+	}
+	// Attributes count as nodes; under the limit a document parses.
+	for _, c := range []struct {
+		doc   string
+		limit int
+		ok    bool
+	}{
+		{`<html><body><p a="1" b="2">x</p></body></html>`, 6, true},
+		{`<html><body><p a="1" b="2">x</p></body></html>`, 5, false},
+		{`<html><body>` + strings.Repeat("<p>x</p>", 10) + `</body></html>`, 21, false},
+	} {
+		_, used, err := parseXMLWithin([]byte(c.doc), c.limit)
+		if c.ok != (err == nil) || (!c.ok && !errors.Is(err, ErrTooLarge)) || used == 0 {
+			t.Errorf("parseXMLWithin(%q, %d) = %d nodes, %v", c.doc, c.limit, used, err)
+		}
+	}
 	deep := "<html><body>" + strings.Repeat("<div>", 300) + "x" + strings.Repeat("</div>", 300) + "</body></html>"
 	b = openBytes(t, makeEpub(t, false, deep))
 	if _, err := b.ToCFI("/body/DocFragment[1]/body/div.0"); !errors.Is(err, ErrTooLarge) {

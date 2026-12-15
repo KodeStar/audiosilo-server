@@ -6,13 +6,19 @@ import (
 	"math"
 )
 
+// maxBookNodes bounds the nodes XPointerAt parses over the whole spine, as
+// maxBookText bounds its bytes: each item's own cap (maxNodes) would still let
+// a spine of such items cost several times that.
+const maxBookNodes = 4 << 20
+
 // XPointerAt returns the XPointer of the text at fraction (0..1, clamped) of
 // the book's text, the last fallback for a place with no resolvable position:
 // KOReader ignores a bare percentage and opens the book at its start, so the
 // fraction is made a real place. It counts crengine's collapsed text over the
 // spine (a spine item that doesn't parse counts none), so it is approximate:
 // KOReader's own percentage is by rendered pages. ErrTooLarge past the caps
-// (maxBookText over the whole spine), ErrUnresolved for a book with no text.
+// (maxBookText and maxBookNodes over the whole spine), ErrUnresolved for a
+// book with no text.
 func (b *Book) XPointerAt(fraction float64) (string, error) {
 	if math.IsNaN(fraction) {
 		return "", fmt.Errorf("%w: not a fraction", ErrUnresolved)
@@ -21,7 +27,7 @@ func (b *Book) XPointerAt(fraction float64) (string, error) {
 	// One pass over the spine for its length, each item read then dropped, then
 	// the one item holding the place parsed again.
 	lens := make([]int, len(b.spine))
-	total, budget := 0, int64(maxBookText)
+	total, budget, nodes := 0, int64(maxBookText), maxBookNodes
 	for i, name := range b.spine {
 		data, err := b.read(name, min(maxItem, budget))
 		if errors.Is(err, ErrTooLarge) {
@@ -31,7 +37,8 @@ func (b *Book) XPointerAt(fraction float64) (string, error) {
 			continue
 		}
 		budget -= int64(len(data))
-		root, err := parseXML(data)
+		root, used, err := parseXMLWithin(data, min(maxNodes, nodes))
+		nodes -= used
 		if errors.Is(err, ErrTooLarge) {
 			return "", err
 		}

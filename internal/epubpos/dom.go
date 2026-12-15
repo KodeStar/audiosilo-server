@@ -21,6 +21,13 @@ import (
 // maxDepth bounds element nesting in a spine item (ErrTooLarge past it).
 const maxDepth = 256
 
+// maxNodes bounds the nodes one document parses into, its elements, text
+// nodes and attributes together (ErrTooLarge past it). The byte cap (maxItem)
+// alone would let a few kilobytes of deflated markup (<a/> repeated to 16 MiB)
+// become millions of nodes, a gigabyte to build; a real book's prose runs at
+// 25 to 120 bytes a node, so a 16 MiB item of it stays well under.
+const maxNodes = 1 << 20
+
 // node is an element or a text node.
 type node struct {
 	elem     bool
@@ -39,15 +46,25 @@ func (n *node) attr(k string) string { return n.attrs[k] }
 // named entities known). A comment, processing instruction or directive is
 // dropped, but splits the text around it into two text nodes, as it does in a
 // browser's DOM and in crengine; adjacent character data the decoder returns
-// in pieces (a CDATA section) is one text node. ErrTooLarge past maxDepth.
+// in pieces (a CDATA section) is one text node. ErrTooLarge past maxDepth or
+// maxNodes.
 func parseXML(b []byte) (*node, error) {
+	root, _, err := parseXMLWithin(b, maxNodes)
+	return root, err
+}
+
+// parseXMLWithin is parseXML holding at most limit nodes (ErrTooLarge past
+// it), and how many it parsed, whatever it returns (XPointerAt's walk of the
+// whole spine charges them to its own budget).
+func parseXMLWithin(b []byte, limit int) (*node, int, error) {
 	d := xml.NewDecoder(bytes.NewReader(b))
 	d.Strict = false
 	d.Entity = xml.HTMLEntity
 	d.CharsetReader = charsetReader
 	doc := &node{elem: true, name: "#document"}
 	cur := doc
-	depth := 0
+	depth, nodes := 0, 0
+	tooMany := func() error { return fmt.Errorf("%w: over %d nodes", ErrTooLarge, limit) }
 	// pending is the text node being read, its pieces gathered in text and set
 	// once a token that isn't character data ends it: a run of pieces (CDATA
 	// sections back to back) is joined once, never by repeated concatenation,
@@ -69,18 +86,23 @@ func parseXML(b []byte) (*node, error) {
 			break
 		}
 		if err != nil {
-			return nil, fmt.Errorf("%w: %w", ErrUnresolved, err)
+			return nil, nodes, fmt.Errorf("%w: %w", ErrUnresolved, err)
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
 			endText()
 			if depth++; depth > maxDepth {
-				return nil, fmt.Errorf("%w: nesting deeper than %d", ErrTooLarge, maxDepth)
+				return nil, nodes, fmt.Errorf("%w: nesting deeper than %d", ErrTooLarge, maxDepth)
 			}
-			n := &node{elem: true, name: strings.ToLower(t.Name.Local), parent: cur,
-				attrs: make(map[string]string, len(t.Attr))}
-			for _, a := range t.Attr {
-				n.attrs[a.Name.Local] = a.Value
+			if nodes += 1 + len(t.Attr); nodes > limit {
+				return nil, nodes, tooMany()
+			}
+			n := &node{elem: true, name: strings.ToLower(t.Name.Local), parent: cur}
+			if len(t.Attr) > 0 { // most elements have none: no map for them
+				n.attrs = make(map[string]string, len(t.Attr))
+				for _, a := range t.Attr {
+					n.attrs[a.Name.Local] = a.Value
+				}
 			}
 			cur.children = append(cur.children, n)
 			cur = n
@@ -95,6 +117,9 @@ func parseXML(b []byte) (*node, error) {
 				continue
 			}
 			if pending == nil {
+				if nodes++; nodes > limit {
+					return nil, nodes, tooMany()
+				}
 				pending = &node{parent: cur}
 				cur.children = append(cur.children, pending)
 			}
@@ -106,10 +131,10 @@ func parseXML(b []byte) (*node, error) {
 	endText()
 	for _, c := range doc.children {
 		if c.elem {
-			return c, nil
+			return c, nodes, nil
 		}
 	}
-	return nil, fmt.Errorf("%w: no root element", ErrUnresolved)
+	return nil, nodes, fmt.Errorf("%w: no root element", ErrUnresolved)
 }
 
 // charsetReader decodes a document that declares an encoding other than
