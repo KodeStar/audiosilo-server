@@ -153,8 +153,8 @@ func (s *Service) RevokeOwnDevice(ctx context.Context, userID, id int64) error {
 }
 
 // RevokeOwnDeviceAndMembers is RevokeOwnDevice that, with alsoMembers, also signs
-// out on that device the caller's household members whose sessions or API keys
-// were made on it (created_on_token_id), in the same transaction: only members
+// out on that device the caller's household members whose sessions, API keys
+// or e-reader tokens were made on it (created_on_token_id), in the same transaction: only members
 // userID manages. A member's calendar feed link made there ends with them
 // (server#361, as the owner's password change ends it: endSessions). It returns
 // the usernames of the members it signed out, sorted (none without
@@ -212,9 +212,9 @@ func revokeDeviceTx(ctx context.Context, tx *sql.Tx, id, owner int64, alsoMember
 	}
 	rows, err := tx.QueryContext(ctx,
 		`UPDATE tokens SET revoked = 1
-		  WHERE created_on_token_id = ?1 AND kind IN (?2, ?3) AND revoked = 0
+		  WHERE created_on_token_id = ?1 AND kind IN (?2, ?3, ?5) AND revoked = 0
 		    AND user_id IN (SELECT id FROM users WHERE managed_by = ?4)
-		  RETURNING (SELECT username FROM users WHERE id = tokens.user_id)`, id, KindSession, KindAPI, owner)
+		  RETURNING (SELECT username FROM users WHERE id = tokens.user_id)`, id, KindSession, KindAPI, owner, KindReader)
 	if err != nil {
 		return nil, err
 	}

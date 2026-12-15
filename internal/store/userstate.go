@@ -152,6 +152,10 @@ var userStateTables = map[string]tableRule{
 	// migration 0101): a hint read only by the read-along estimate, never by a
 	// content cache, so a report after every Bridge job empties no list.
 	"bridge_transcripts": {rows: true},
+	// KOReader sync's places (migration 0103, catalog/kosync.go): a sync cache
+	// read only by the kosync routes, written beside reading_progress on a push
+	// and on a pull that saw a newer place, never by a content cache.
+	"kosync_places": {rows: true},
 }
 
 // userStateRules is userStateTables with each column rule's watched columns,
