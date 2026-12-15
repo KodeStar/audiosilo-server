@@ -1603,6 +1603,18 @@ func TestEditWrittenOnlyIfBasisHolds(t *testing.T) {
 		{"a revert", func() { edited(nil, FieldNarrator) }},
 		{"a match", func() { anchorBook(t, c, ctx, lib.ID, p, "hand-work") }},
 		{"the same text typed in", func() { edited(map[string]string{FieldTitle: "Community Title"}) }},
+		// Retagged under the title's edit: the value shown is the same, but a
+		// revert the proposal planned would go back to another title.
+		{"a rescan the edit hides", func() {
+			b := scannedBook(lib.ID, p)
+			b.Title = "Retagged Name"
+			if _, err := c.UpsertBook(ctx, b); err != nil {
+				t.Fatal(err)
+			}
+			if fv := state().Fields[FieldTitle]; fv.Value != "Community Title" || fv.Scanned != "Retagged Name" {
+				t.Fatalf("after the rescan the title is %+v, want the edit over the new tag", fv)
+			}
+		}},
 	} {
 		read = basis()
 		tc.change()

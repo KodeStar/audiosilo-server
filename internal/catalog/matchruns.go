@@ -728,17 +728,19 @@ type MatchState struct {
 
 // Basis is the book as a match proposal is planned against it, in a short
 // opaque string: every field's effective value and where it came from (an
-// admin's edit is planned around, a community value over), and its recorded
-// community match. The match dialog sends its proposal's back with Accept
-// (BookEdit.IfBasis), so a book edited since (another tab, another admin, a run's
-// apply, a rescan) is refused rather than written over (server#607). The cover is
-// left out: the dialog's cover goes in before a match accepted alone, and the
-// match's own edit must not read that as a change.
+// admin's edit is planned around, a community value over), whether an override
+// holds it, and what the scan says under it (a revert goes back to that, and the
+// series position's revert is planned by it), and its recorded community match.
+// The match dialog sends its proposal's back with Accept (BookEdit.IfBasis), so a
+// book edited since (another tab, another admin, a run's apply, a rescan) is
+// refused rather than written over (server#607). The cover is left out: the
+// dialog's cover goes in before a match accepted alone, and the match's own edit
+// must not read that as a change.
 func (st *MatchState) Basis() string {
 	h := sha256.New()
 	for _, f := range slices.Sorted(maps.Keys(st.Fields)) {
 		fv := st.Fields[f]
-		fmt.Fprintf(h, "%q %q %q\n", f, fv.Value, fv.Source)
+		fmt.Fprintf(h, "%q %q %q %t %q\n", f, fv.Value, fv.Source, fv.Locked, fv.Scanned)
 	}
 	a := st.Anchor
 	fmt.Fprintf(h, "match %q %q %q %q\n", a.WorkID, a.RecordingID, a.OfferedASIN, a.OfferedISBN)

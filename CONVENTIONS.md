@@ -578,7 +578,8 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   the book as it is, so the console keeps no closed dialog's answer
   (`useMatchProposal`, gcTime 0, no staleTime: a window focused again asks again) and
   accepts nothing while it is asked. The proposal's `basis` (`catalog.MatchState.Basis`: every
-  field's value and source and the recorded match, not the cover, which the dialog takes
+  field's value, source, override and the scan's value under it, which a revert goes back to,
+  and the recorded match, not the cover, which the dialog takes
   before a match accepted alone) goes back with Accept as `match.basis`
   (`BookEdit.IfBasis`, checked in the edit's transaction): a book changed since (another
   tab, another admin, a run, a rescan) is 409 `book_changed`, nothing written, and the
