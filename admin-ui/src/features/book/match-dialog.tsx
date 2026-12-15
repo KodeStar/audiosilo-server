@@ -318,8 +318,8 @@ function MatchCompare({
   const [changed, setChanged] = useState(false);
   // A plan for the book as it is now (asked again after a refusal, or when the
   // window is focused again after an edit in another tab) starts the ticks from
-  // that plan: one ticked before may be over that edit now (server#607). Another
-  // edition's plan, for the same book, keeps them.
+  // that plan: one ticked before may be over that edit now (server#607). The
+  // first plan read sets none (another edition remounts this, keyed above).
   const [ticksBasis, setTicksBasis] = useState(proposal?.basis);
   if (proposal?.basis && proposal.basis !== ticksBasis) {
     setTicksBasis(proposal.basis);
@@ -376,13 +376,16 @@ function MatchCompare({
   const recordAlone = proposal?.match_alone || proposal?.records_offered;
 
   // A refusal of the proposal as stale wrote nothing: ask for the book and the
-  // proposal again (its new basis starts the ticks afresh), saying why.
+  // proposal again (its new basis starts the ticks afresh), saying why. Accept
+  // waits for both: the new plan beside the book as this tab last read it would
+  // offer a field against the value it had before the change.
   const changedSince = (err: unknown) => {
     if (!(err instanceof ApiError && err.code === 'book_changed')) return false;
     setChanged(true);
-    setBusy(false);
-    void qc.invalidateQueries({ queryKey: keys.book(b.library_id, b.path), exact: true });
-    void query.refetch();
+    void Promise.allSettled([
+      qc.invalidateQueries({ queryKey: keys.book(b.library_id, b.path), exact: true }),
+      query.refetch(),
+    ]).then(() => setBusy(false));
     return true;
   };
 

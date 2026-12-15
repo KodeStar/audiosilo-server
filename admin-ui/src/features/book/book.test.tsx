@@ -1323,9 +1323,17 @@ describe('match with community metadata', () => {
   it('refuses a stale plan without writing over the edit made since: says so and asks again (server#607)', async () => {
     let asked = 0;
     let refuse = true;
+    // The book's read after the refusal is held until released.
+    let releaseBook: (() => void) | undefined;
     const detail = bookDetail();
     const calls = mockFetch(
       matchRoutes(detail, {
+        'GET /admin/libraries/1/book': () =>
+          refuse || releaseBook
+            ? { body: detail }
+            : new Promise<MockReply>((resolve) => {
+                releaseBook = () => resolve({ body: detail });
+              }),
         'GET /admin/books/match-proposal': () => ({
           body: ++asked === 1 ? basisPlan('2010', 'b1') : basisPlan('2011', 'b2'),
         }),
@@ -1353,9 +1361,16 @@ describe('match with community metadata', () => {
     expect(await within(compare).findByRole('alert')).toHaveTextContent(
       'This book changed since the proposal was made. Check the proposal again.',
     );
-    // The plan for the book as it is now, and the book read again.
+    // The plan for the book as it is now, and the book read again: Accept waits
+    // for the book too, as the new plan beside the old fields could offer a field
+    // against its value from before the change.
     expect(await within(compare).findByText('2011')).toBeInTheDocument();
     await waitFor(() => expect(bookReads()).toBeGreaterThan(readsBefore));
+    expect(within(compare).getByRole('button', { name: /Accept 1 field/ })).toBeDisabled();
+    act(() => releaseBook!());
+    await waitFor(() =>
+      expect(within(compare).getByRole('button', { name: 'Accept 1 field' })).toBeEnabled(),
+    );
     expect(calls.filter((c) => c.path === '/admin/books/match-proposal')).toHaveLength(2);
     expect(within(compare).getByRole('checkbox', { name: 'Accept Narrator' })).not.toBeChecked();
     expect(screen.queryByText(/^Accepted/)).toBeNull();
