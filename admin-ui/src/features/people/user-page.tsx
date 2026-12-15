@@ -4,6 +4,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import {
+  BookOpen,
   CalendarClock,
   KeyRound,
   LibraryBig,
@@ -60,6 +61,7 @@ import { signInProvider } from './pending-model';
 import { ListeningTab } from './user-listening';
 import {
   endedKeysToast,
+  endKeysCount,
   endKeysWhat,
   ruleLabel,
   shareLabel,
@@ -193,6 +195,7 @@ function UserView({ detail }: { detail: UserDetail }) {
             devices={devices}
             sso={sso}
             calendarLink={detail.calendar_link}
+            readers={detail.reader_tokens ?? 0}
             onPair={kid ? undefined : () => setInviting(true)}
           />
         </TabsPanel>
@@ -272,17 +275,27 @@ function SignOutEverywhere({ user, sso }: { user: AdminUser; sso?: string }) {
 }
 
 /**
- * Ends a person's API keys and their calendar link at once (server#285), the
- * lever Sign out everywhere leaves out: their sessions stay. Offered while they
- * have either, its button, title and body naming only what they have; the toast
- * says what it ended.
+ * Ends a person's API keys, e-reader tokens and calendar link at once
+ * (server#285; e-reader tokens since v2.8.0), the lever Sign out everywhere
+ * leaves out: their sessions stay. Offered while they have any, its button,
+ * title and body naming what they have; the toast says what it ended.
  */
-function EndKeys({ user, keys, link }: { user: AdminUser; keys: number; link: boolean }) {
+function EndKeys({
+  user,
+  keys,
+  readers,
+  link,
+}: {
+  user: AdminUser;
+  keys: number;
+  readers: number;
+  link: boolean;
+}) {
   const { t } = useTranslation();
   const qc = useQueryClient();
   const [open, setOpen] = useState(false);
   const self = useCurrentUser().id === user.id;
-  const what = endKeysWhat(keys, link);
+  const what = endKeysWhat(keys, readers, link);
   return (
     <>
       <Button
@@ -300,7 +313,7 @@ function EndKeys({ user, keys, link }: { user: AdminUser; keys: number; link: bo
         icon={KeyRound}
         title={t(`user.devices.endKeys.${self ? 'selfTitle' : 'title'}.${what}`, {
           name: user.username,
-          count: keys,
+          count: endKeysCount(what, keys, readers),
         })}
         description={t(`user.devices.endKeys.${self ? 'selfBody' : 'body'}.${what}`, {
           name: user.username,
@@ -309,7 +322,8 @@ function EndKeys({ user, keys, link }: { user: AdminUser; keys: number; link: bo
         onConfirm={async () => {
           const ended = await api.endKeys(user.id);
           invalidateDevices(qc);
-          // The detail alone (its calendar link), not the keys under it (the listening).
+          // The detail alone (its calendar link and e-reader tokens), not the keys
+          // under it (the listening).
           void qc.invalidateQueries({ queryKey: queryKeys.user(user.id), exact: true });
           toast.add({ title: endedKeysToast(t, ended, user.username, self), type: 'success' });
         }}
@@ -321,19 +335,22 @@ function EndKeys({ user, keys, link }: { user: AdminUser; keys: number; link: bo
 /**
  * A person's devices; onPair is undefined for a kid, whose owner pairs them from
  * the player. sso names the single sign-on they sign in with, if any; calendarLink
- * whether they have a calendar link.
+ * whether they have a calendar link; readers how many e-reader tokens (KOReader
+ * sync, made in the player) they have.
  */
 function DevicesTab({
   user,
   devices,
   sso,
   calendarLink,
+  readers,
   onPair,
 }: {
   user: AdminUser;
   devices: ReturnType<typeof useDevices>;
   sso?: string;
   calendarLink?: UserDetail['calendar_link'];
+  readers: number;
   onPair?: () => void;
 }) {
   const { t, i18n } = useTranslation();
@@ -402,7 +419,20 @@ function DevicesTab({
           </p>
         </section>
       ) : null}
-      {keys.length || link ? <EndKeys user={user} keys={keys.length} link={link} /> : null}
+      {readers ? (
+        <section aria-labelledby="user-readers-title" className="flex flex-col gap-1.5">
+          <h2 id="user-readers-title" className="eyebrow">
+            {t('user.devices.readers')}
+          </h2>
+          <p className="flex items-start gap-2 text-[13.5px] text-muted-foreground">
+            <BookOpen className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+            {t('user.devices.readersBody', { count: readers })}
+          </p>
+        </section>
+      ) : null}
+      {keys.length || readers || link ? (
+        <EndKeys user={user} keys={keys.length} readers={readers} link={link} />
+      ) : null}
     </div>
   );
 }

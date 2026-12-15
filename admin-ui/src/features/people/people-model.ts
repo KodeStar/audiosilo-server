@@ -179,12 +179,22 @@ export function signedIn(devices: readonly Device[]): Device[] {
   return devices.filter((d) => d.kind === 'session');
 }
 
-/** What End API keys would end (server#285): the words of its button, title and body. */
-export type EndKeysWhat = 'keys' | 'link' | 'both';
+/**
+ * What End API keys would end (server#285; e-reader tokens since v2.8.0): the
+ * words of its button, title and body. 'several' is e-reader tokens with API
+ * keys or the calendar link.
+ */
+export type EndKeysWhat = 'keys' | 'link' | 'both' | 'readers' | 'several';
 
-export function endKeysWhat(keys: number, link: boolean): EndKeysWhat {
+export function endKeysWhat(keys: number, readers: number, link: boolean): EndKeysWhat {
+  if (readers) return keys || link ? 'several' : 'readers';
   if (!link) return 'keys';
   return keys ? 'both' : 'link';
+}
+
+/** The count End API keys' words for what take: the tokens alone name readers, else the keys. */
+export function endKeysCount(what: EndKeysWhat, keys: number, readers: number): number {
+  return what === 'readers' ? readers : keys;
 }
 
 /**
@@ -193,12 +203,10 @@ export function endKeysWhat(keys: number, link: boolean): EndKeysWhat {
  */
 export function endedKeysToast(t: TFunction, ended: EndedKeys, name: string, self = false): string {
   const key = self ? 'user.devices.endedKeysSelf' : 'user.devices.endedKeys';
-  if (ended.api_keys && ended.calendar_link) {
-    return t(`${key}.both`, { count: ended.api_keys, name });
-  }
-  if (ended.api_keys) return t(`${key}.keys`, { count: ended.api_keys, name });
-  if (ended.calendar_link) return t(`${key}.link`, { name });
-  return t(`${key}.none`, { name });
+  const { api_keys: keys, reader_tokens: readers, calendar_link: link } = ended;
+  if (!keys && !readers && !link) return t(`${key}.none`, { name });
+  const what = endKeysWhat(keys, readers, link);
+  return t(`${key}.${what}`, { count: endKeysCount(what, keys, readers), name });
 }
 
 /** Each person's paired devices (sessions, not API keys), by user id; undefined while loading. */

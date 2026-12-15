@@ -1,0 +1,16 @@
+{
+  "route": "GET /api/v1/libraries/{id}/reading-progress?path=<a book> (a place KOReader pushed)",
+  "shape": {
+    "reading_progress": {
+      "cfi": "string",
+      "device_id": "string",
+      "device_name": "string",
+      "library_id": "number",
+      "path": "string",
+      "progression": "number",
+      "source": "string",
+      "updated_at": "string",
+      "version": "number"
+    }
+  }
+}

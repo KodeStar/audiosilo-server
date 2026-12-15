@@ -60,12 +60,13 @@ func withCredential(ctx context.Context, u *auth.User, cred auth.Credential) con
 }
 
 // seesNarrationEbooks is the narration EPUB's old-client gate for a credential
-// (Bridge Phase 3d): the Bridge sees one (its jobs read the book's ebook), a
-// cast receiver never does, anything else by its client
-// (auth.SeesNarrationEbooks).
+// (Bridge Phase 3d): the Bridge sees one (its jobs read the book's ebook), and so
+// does an e-reader token (KOReader is a new client, and opening a book's ebook
+// is all it does: v2.8.0 B1 decision 7), a cast receiver never does, anything
+// else by its client (auth.SeesNarrationEbooks).
 func seesNarrationEbooks(cred auth.Credential) bool {
 	switch cred.Kind {
-	case auth.KindBridge:
+	case auth.KindBridge, auth.KindReader:
 		return true
 	case auth.KindCast:
 		return false

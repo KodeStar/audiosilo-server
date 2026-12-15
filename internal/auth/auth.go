@@ -62,6 +62,16 @@ func singleUse(kind string) bool { return kind == KindPairing || kind == KindOID
 // PruneSingleUseTokens).
 const singleUseKindsSQL = `('` + KindPairing + `', '` + KindOIDC + `')`
 
+// madeOnKindsSQL is the kinds that record the device they were made on (madeOn)
+// and end with the sign-in made there, as a SQL list (endSessions, leaveOwners,
+// the device revoke's alsoMembers). A feed token records one too but is
+// deleted, never revoked (feed.go).
+const madeOnKindsSQL = `('` + KindSession + `', '` + KindAPI + `', '` + KindReader + `')`
+
+// ownerKeyKindsSQL is the durable keys a person holds and ends on their own
+// (API keys, e-reader tokens), as a SQL list (EndKeys).
+const ownerKeyKindsSQL = `('` + KindAPI + `', '` + KindReader + `')`
+
 // neverTouched reports whether a token of kind is never touched by resolve: it
 // is no device of its owner's, and its calls are not the owner's activity, which
 // is the newest last_seen of their tokens (userColumns, the inactive accounts).
@@ -921,10 +931,16 @@ func (s *Service) IssueAPIToken(ctx context.Context, userID, session int64, labe
 // ListAPITokens returns a user's live (non-revoked) API keys, newest first, as
 // metadata only (never a secret or hash).
 func (s *Service) ListAPITokens(ctx context.Context, userID int64) ([]APIToken, error) {
+	return s.listKeys(ctx, userID, KindAPI)
+}
+
+// listKeys returns a user's live tokens of kind (an owner-held key: KindAPI,
+// KindReader), newest first, as metadata only; nil for none.
+func (s *Service) listKeys(ctx context.Context, userID int64, kind string) ([]APIToken, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT `+keyMetaColumns+` FROM tokens
 		  WHERE user_id = ? AND kind = ? AND revoked = 0
-		  ORDER BY created_at DESC, id DESC`, userID, KindAPI)
+		  ORDER BY created_at DESC, id DESC`, userID, kind)
 	if err != nil {
 		return nil, err
 	}
@@ -945,9 +961,15 @@ func (s *Service) ListAPITokens(ctx context.Context, userID int64) ([]APIToken, 
 // pairing token: an id matching no live api key of this user returns ErrNotFound
 // (the transport maps it to 404). Backs DELETE /auth/tokens/{id}.
 func (s *Service) RevokeTokenByID(ctx context.Context, userID, id int64) error {
-	res, err := s.db.ExecDurable(ctx, "RevokeTokenByID",
+	return s.revokeKey(ctx, "RevokeTokenByID", userID, id, KindAPI)
+}
+
+// revokeKey revokes userID's live token id of kind (an owner-held key); any
+// other id is ErrNotFound and untouched. op names the write.
+func (s *Service) revokeKey(ctx context.Context, op string, userID, id int64, kind string) error {
+	res, err := s.db.ExecDurable(ctx, op,
 		`UPDATE tokens SET revoked = 1
-		  WHERE id = ? AND user_id = ? AND kind = ? AND revoked = 0`, id, userID, KindAPI)
+		  WHERE id = ? AND user_id = ? AND kind = ? AND revoked = 0`, id, userID, kind)
 	if err != nil {
 		return err
 	}
@@ -2200,14 +2222,14 @@ func forgetBrowsers(ctx context.Context, ex sqlExecer, userID int64) error {
 // recovery code (its linked pairing tokens cascade). Their household members go the same way where the person put them
 // (server#285): a member's session made on any of the person's devices but keep
 // (created_on_token_id, the record the device revoke's alsoMembers reads), with
-// the API keys and the calendar feed link the member made from such a session
+// the API keys, e-reader tokens and the calendar feed link the member made from such a session
 // (which record the same device, madeOn; server#361: the person's sign-in there
 // is what let them be made), and every member's open pairing code (a pairing
 // code records no device, so one a grown-up member minted on their own device
 // goes too). A member's own device, paired before, stays signed in, with what
-// was made on it. The person's own API keys stay (listed and revoked on their
-// own), and so do their calendar feed token (theirs to end; the admin ends both
-// with EndKeys) and Bridge tokens (the Bridge's). A cast token needs no write: it is refused once its
+// was made on it. The person's own API keys and e-reader tokens stay (listed
+// and revoked on their own), and so do their calendar feed token (theirs to
+// end; the admin ends all three with EndKeys) and Bridge tokens (the Bridge's). A cast token needs no write: it is refused once its
 // parent is revoked (cast.go). The write moves the content generation, so the
 // token cache reads an ended token again and refuses it on the very next request.
 // It returns how many of the person's own sessions it ended.
@@ -2238,8 +2260,8 @@ func endSessions(ctx context.Context, tx *sql.Tx, userID, keep int64) (int64, er
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE tokens SET revoked = 1
 		  WHERE revoked = 0 AND `+members+`
-		    AND ((kind IN (?3, ?4) AND `+onDevices+`) OR (kind = ?5 AND auth_code_id IS NULL))`,
-		userID, keep, KindSession, KindAPI, KindPairing); err != nil {
+		    AND ((kind IN `+madeOnKindsSQL+` AND `+onDevices+`) OR (kind = '`+KindPairing+`' AND auth_code_id IS NULL))`,
+		userID, keep); err != nil {
 		return 0, err
 	}
 	// A feed row is deleted, never revoked (feed.go).
@@ -2270,35 +2292,52 @@ func (s *Service) SignOutEverywhere(ctx context.Context, id, keep int64) (int64,
 	return n, err
 }
 
-// EndedKeys is what EndKeys ended: how many of the person's API keys, and
-// whether they had a calendar feed link.
+// EndedKeys is what EndKeys ended: how many of the person's API keys and
+// e-reader tokens, and whether they had a calendar feed link.
 type EndedKeys struct {
 	APIKeys      int64 `json:"api_keys"`
+	ReaderTokens int64 `json:"reader_tokens"`
 	CalendarLink bool  `json:"calendar_link"`
 }
 
-// EndKeys is the admin's "End API keys and calendar link" for account id
-// (server#285): it revokes every live API key of theirs and deletes their
-// calendar feed token (a feed row is deleted, never revoked: feed.go), in one
-// durable transaction, so neither works on the very next request (the write
-// moves the content generation, as endSessions' does). Their sessions, pairing
-// codes, household members' credentials and Bridge tokens stay: signing out is
-// SignOutEverywhere's. ErrNotFound for an unknown account.
+// EndKeys is the admin's End keys (its button names what there is) for account id (server#285; the
+// e-reader tokens since v2.8.0, server#234): it revokes every live API key and
+// reader token of theirs (a reader token's kosync_places go with it: 0103's
+// trigger) and deletes their calendar feed token (a feed row is deleted, never
+// revoked: feed.go), in one durable transaction, so none works on the very
+// next request (the write moves the content generation, as endSessions' does).
+// Their sessions, pairing codes, household members' credentials and Bridge
+// tokens stay: signing out is SignOutEverywhere's. ErrNotFound for an unknown
+// account.
 func (s *Service) EndKeys(ctx context.Context, id int64) (EndedKeys, error) {
 	var out EndedKeys
 	err := s.db.WithDurableTx(ctx, "EndKeys", func(tx *sql.Tx) error {
 		if _, err := getUser(ctx, tx, id); err != nil {
 			return err
 		}
-		res, err := tx.ExecContext(ctx,
-			`UPDATE tokens SET revoked = 1 WHERE user_id = ? AND kind = ? AND revoked = 0`, id, KindAPI)
+		rows, err := tx.QueryContext(ctx,
+			`UPDATE tokens SET revoked = 1 WHERE user_id = ? AND kind IN `+ownerKeyKindsSQL+` AND revoked = 0
+			  RETURNING kind`, id)
 		if err != nil {
 			return err
 		}
-		if out.APIKeys, err = res.RowsAffected(); err != nil {
+		defer rows.Close()
+		for rows.Next() {
+			var kind string
+			if err := rows.Scan(&kind); err != nil {
+				return err
+			}
+			if kind == KindReader {
+				out.ReaderTokens++
+			} else {
+				out.APIKeys++
+			}
+		}
+		if err := rows.Err(); err != nil {
 			return err
 		}
-		if res, err = tx.ExecContext(ctx, deleteFeedTokensSQL, id); err != nil {
+		res, err := tx.ExecContext(ctx, deleteFeedTokensSQL, id)
+		if err != nil {
 			return err
 		}
 		feeds, err := res.RowsAffected()

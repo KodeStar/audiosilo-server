@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -151,6 +152,39 @@ func wireVariantCases(t *testing.T, m *wireMainEnv) []wireCase {
 		{name: "meta-bundle", route: "GET /api/v1/libraries/{id}/meta?path=<a matched book two of a series>&include=previous",
 			body:  wireCall(b.env, "GET", b.url+"&include=previous", b.tok, ""),
 			types: wireAt[meta.Enrichment]("$")},
+
+		// KOReader sync (v2.8.0 B1): the e-reader tokens (B3's You > Reading)
+		// and a place KOReader pushed.
+		{name: "reader-token-create", route: "POST /api/v1/me/reader-tokens (a new e-reader token: the secret, once)",
+			body: wireCall(m.testEnv, "POST", "/api/v1/me/reader-tokens", m.samTok, `{"name":"Kobo Clara"}`),
+			// A token just made has never been used.
+			empty: []string{"$.reader.last_seen"},
+			types: wireAt[readerTokenMinted]("$")},
+		{name: "reader-tokens", route: "GET /api/v1/me/reader-tokens (one token KOReader has signed in with)",
+			body: func(t *testing.T) string {
+				var minted readerTokenMinted
+				if err := json.Unmarshal([]byte(wireOK(t, m.testEnv, "POST", "/api/v1/me/reader-tokens", m.samTok, `{"name":"Boox"}`)), &minted); err != nil {
+					t.Fatal(err)
+				}
+				// A sign-in from KOReader records the token's last_seen.
+				if code, _ := kosyncCall(t, m.testEnv, "GET", "/kosync/users/auth", "sam", auth.ReaderKey(minted.Secret), ""); code != http.StatusOK {
+					t.Fatalf("kosync auth = %d", code)
+				}
+				return wireOK(t, m.testEnv, "GET", "/api/v1/me/reader-tokens", m.samTok, "")
+			},
+			types: wireAt[readerTokens]("$")},
+		{name: "reading-progress-koreader", route: "GET /api/v1/libraries/{id}/reading-progress?path=<a book> (a place KOReader pushed)",
+			body: func(t *testing.T) string {
+				if _, _, err := m.cat.SaveReadingProgress(t.Context(), m.samID, catalog.ReadingSave{
+					Ref: catalog.Ref{LibraryID: m.lib.ID, Path: cradleBook}, CFI: "epubcfi(/6/4!/4/2/1:0)", Progression: 0.25,
+					DeviceID: catalog.KoreaderDevicePrefix + "KOBO1", DeviceName: "Kobo Clara", UpdatedAt: "2026-12-15T10:00:00Z",
+				}); err != nil {
+					t.Fatal(err)
+				}
+				return wireOK(t, m.testEnv, "GET", bookURL(m.lib.ID, "reading-progress", cradleBook), m.samTok, "")
+			},
+			keys:  []string{"handleGetReadingProgress"},
+			types: wireAt[catalog.ReadingProgress]("$.reading_progress")},
 	}
 }
 

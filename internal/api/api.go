@@ -24,6 +24,7 @@ import (
 	"github.com/kodestar/audiosilo-server/internal/coverage"
 	"github.com/kodestar/audiosilo-server/internal/covercolors"
 	"github.com/kodestar/audiosilo-server/internal/importer"
+	"github.com/kodestar/audiosilo-server/internal/kosync"
 	"github.com/kodestar/audiosilo-server/internal/library"
 	"github.com/kodestar/audiosilo-server/internal/matchrun"
 	"github.com/kodestar/audiosilo-server/internal/media"
@@ -94,6 +95,8 @@ type API struct {
 	// coverColors reads books' cover colours in the background
 	// (StartCoverColors), so a book has one before anyone looks at its cover.
 	coverColors *covercolors.Runner
+	// kosync answers KOReader's pushes and pulls (handlers_kosync.go).
+	kosync *kosync.Service
 	// settingsMu serializes settings saves (read, change, write config.yaml, swap).
 	settingsMu sync.Mutex
 	log        *slog.Logger
@@ -430,6 +433,11 @@ func New(cfg *config.Config, authSvc *auth.Service, cat *catalog.Catalog, scanne
 	// And a cover colour (a new book, a new cover).
 	a.coverColors = covercolors.New(cat, a.colorCover, log)
 	cat.OnBookChange(a.coverColors.Kick)
+	// KOReader sync: a book's ebook opened as the reader's route opens it, with
+	// the stream's wait (read at each open: tests shorten it).
+	a.kosync = kosync.New(kosync.Config{Catalog: cat, Open: func(ctx context.Context, lib catalog.Library, book *catalog.Book) (kosync.Positions, func(), error) {
+		return kosync.OpenEbook(a.streamWait)(ctx, lib, book)
+	}})
 	a.matchRuns = matchrun.New(cat, matcher, a.saveMatchCover, a.metadataOn, log)
 	a.autoMatch = automatch.New(cat, a.matchRuns, automatch.Options{
 		On: func() bool { return a.config().Metadata.AutoMatch }, Metadata: a.metadataOn,
@@ -807,6 +815,18 @@ func (a *API) Handler() http.Handler {
 	mux.Handle("DELETE /api/v1/libraries/{id}/rating", a.requireAuth(http.HandlerFunc(a.handleDeleteRating)))
 	mux.Handle("GET /api/v1/me/ratings", a.requireAuth(compressJSON(a.handleListRatings)))
 	mux.Handle("PATCH /api/v1/libraries/{id}/progress", a.requireAuth(http.HandlerFunc(a.handleEditMyProgress)))
+	// E-reader tokens (v2.8.0 B1, handlers_reader_tokens.go): a person's own,
+	// for KOReader sync; a session only (denyAPIKey), a kid's too.
+	mux.Handle("GET /api/v1/me/reader-tokens", a.requireAuth(http.HandlerFunc(a.handleListReaderTokens)))
+	mux.Handle("POST /api/v1/me/reader-tokens", a.requireAuth(http.HandlerFunc(a.handleCreateReaderToken)))
+	mux.Handle("DELETE /api/v1/me/reader-tokens/{id}", a.requireAuth(http.HandlerFunc(a.handleRevokeReaderToken)))
+	// KOReader sync (handlers_kosync.go), outside /api/v1 where KOReader's
+	// custom sync server points: an e-reader token only (requireReaderAuth), and
+	// an e-reader token nowhere else.
+	mux.Handle("GET "+kosyncPath+"/users/auth", a.requireReaderAuth(a.handleKosyncAuth))
+	mux.HandleFunc("POST "+kosyncPath+"/users/create", a.handleKosyncRegister)
+	mux.Handle("PUT "+kosyncPath+"/syncs/progress", a.requireReaderAuth(a.handleKosyncPush))
+	mux.Handle("GET "+kosyncPath+"/syncs/progress/{document}", a.requireReaderAuth(a.handleKosyncPull))
 	mux.Handle("GET /api/v1/me/devices", a.requireAuth(compressJSON(a.handleListMyDevices)))
 	mux.Handle("DELETE /api/v1/me/devices/{id}", a.requireAuth(http.HandlerFunc(a.handleRevokeMyDevice)))
 

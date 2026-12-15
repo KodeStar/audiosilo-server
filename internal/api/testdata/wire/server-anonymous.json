@@ -24,6 +24,7 @@
       "export": "boolean",
       "household": "boolean",
       "household_members": "boolean",
+      "kosync": "boolean",
       "listening_stay": "boolean",
       "listening_sync": "boolean",
       "meta_bundle": "boolean",

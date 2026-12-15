@@ -18,7 +18,9 @@ import (
 // CFI and as a fraction of the book (Progression, 0-1, what the conflict rule
 // compares), the server's count of applied writes (Version), the device that
 // wrote it (the client's DeviceID) and that device's name as the server knows it
-// (DeviceName, from the token that saved it; "" when unknown).
+// (DeviceName, from the token that saved it; "" when unknown). Source is
+// "koreader" for a place a KOReader device pushed (its DeviceID starts
+// KoreaderDevicePrefix), omitted otherwise: derived, never stored.
 type ReadingProgress struct {
 	Ref
 	CFI         string  `json:"cfi"`
@@ -27,16 +29,36 @@ type ReadingProgress struct {
 	DeviceID    string  `json:"device_id"`
 	DeviceName  string  `json:"device_name"`
 	UpdatedAt   string  `json:"updated_at"`
+	Source      string  `json:"source,omitempty"`
 }
 
 // OtherPlace is the place a diverged save did NOT keep (SaveReadingProgress):
 // the reader offers it ("On {device} you were at {percent}"). Never stored.
+// Source is ReadingProgress's.
 type OtherPlace struct {
 	CFI         string  `json:"cfi"`
 	Progression float64 `json:"progression"`
 	DeviceID    string  `json:"device_id"`
 	DeviceName  string  `json:"device_name"`
 	UpdatedAt   string  `json:"updated_at"`
+	Source      string  `json:"source,omitempty"`
+}
+
+// KoreaderDevicePrefix starts the device id of a place a KOReader device pushed
+// through kosync ("koreader:" + KOReader's own device_id). It is reserved: a
+// player's save naming one is refused (CheckReadingSave), as an Audible
+// account's "audible:" is on listening (AudibleDevicePrefix).
+const KoreaderDevicePrefix = "koreader:"
+
+// SourceKoreader is a reading place's Source when KOReader pushed it.
+const SourceKoreader = "koreader"
+
+// readingSource is the Source of a place written by deviceID.
+func readingSource(deviceID string) string {
+	if strings.HasPrefix(deviceID, KoreaderDevicePrefix) {
+		return SourceKoreader
+	}
+	return ""
 }
 
 // ReadingSave is one save of a place (PUT /reading-progress): Ref is the book,
@@ -65,7 +87,8 @@ const (
 // starts "epubcfi(" and is at most 2048 bytes, a progression in [0, 1], a device
 // id that is sent (ResolvePlace tells devices apart by it: two saves with none
 // would read as one device's, so a save that never saw the other's row would
-// move the place back silently) and at most 200 bytes, a base version that isn't
+// move the place back silently), at most 200 bytes and not KOReader's
+// (KoreaderDevicePrefix: the kosync routes' alone), a base version that isn't
 // negative and an updated_at in RFC3339 from year 1 on in UTC (an earlier one's
 // stored form, formatSessionTime's, is no RFC3339 time: it would neither parse
 // back nor order as text). Its error is the reason (the handler's 400 message).
@@ -81,6 +104,8 @@ func CheckReadingSave(in ReadingSave) error {
 		return errors.New("device_id is required")
 	case len(in.DeviceID) > MaxDeviceIDBytes:
 		return errors.New("device_id is too long")
+	case strings.HasPrefix(in.DeviceID, KoreaderDevicePrefix):
+		return errors.New("device_id is reserved")
 	case in.BaseVersion != nil && *in.BaseVersion < 0:
 		return errors.New("base_version must not be negative")
 	}
@@ -94,7 +119,11 @@ func CheckReadingSave(in ReadingSave) error {
 const readingColumns = `library_id, rel_path, cfi, progression, version, device_id, device_name, updated_at`
 
 func scanReading(row interface{ Scan(...any) error }, p *ReadingProgress) error {
-	return row.Scan(&p.LibraryID, &p.Path, &p.CFI, &p.Progression, &p.Version, &p.DeviceID, &p.DeviceName, &p.UpdatedAt)
+	if err := row.Scan(&p.LibraryID, &p.Path, &p.CFI, &p.Progression, &p.Version, &p.DeviceID, &p.DeviceName, &p.UpdatedAt); err != nil {
+		return err
+	}
+	p.Source = readingSource(p.DeviceID)
+	return nil
 }
 
 // GetReadingProgress returns a user's place in the book at ref, or nil if none.
@@ -119,13 +148,31 @@ func getReading(ctx context.Context, q querier, userID int64, ref Ref) (*Reading
 }
 
 // SaveReadingProgress applies one save (checked: CheckReadingSave) by
-// ResolvePlace against the stored row, in one writer transaction, and returns
-// the row stored after it and, for a diverged save, the place not kept (nil
-// otherwise). An applied save is stored with the version after the stored one
-// (1 for the first). Its updated_at is kept as fixed-width UTC milliseconds; a
-// far-future one is replaced by server time, as SaveProgress does
-// (plausibleUpdatedAt).
+// ResolvePlace against the stored row, in one writer transaction
+// (saveReadingTx), and returns the row stored after it and, for a diverged
+// save, the place not kept (nil otherwise).
 func (c *Catalog) SaveReadingProgress(ctx context.Context, userID int64, in ReadingSave) (*ReadingProgress, *OtherPlace, error) {
+	var kept *ReadingProgress
+	var other *OtherPlace
+	err := c.db.WithUserStateTx(ctx, "SaveReadingProgress", func(tx *sql.Tx) error {
+		var err error
+		kept, other, _, err = c.saveReadingTx(ctx, tx, userID, in)
+		return err
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return kept, other, nil
+}
+
+// saveReadingTx is SaveReadingProgress's save inside tx (also a KOReader
+// push's, SaveKosyncPush): the row stored after it, the place not kept for a
+// diverged save, and whether the save was stored (PlaceApply or
+// PlaceApplyDiverged). An applied save is stored with the version after the
+// stored one (1 for the first). Its updated_at is kept as fixed-width UTC
+// milliseconds; a far-future one is replaced by server time, as SaveProgress
+// does (plausibleUpdatedAt).
+func (c *Catalog) saveReadingTx(ctx context.Context, tx *sql.Tx, userID int64, in ReadingSave) (kept *ReadingProgress, other *OtherPlace, applied bool, err error) {
 	// Stored as fixed-width UTC milliseconds (as session times are), so a move's
 	// merge (carryListeningState) can compare two rows' times as text.
 	if t, err := time.Parse(time.RFC3339, in.UpdatedAt); err == nil && plausibleUpdatedAt(t, c.now()) {
@@ -134,57 +181,45 @@ func (c *Catalog) SaveReadingProgress(ctx context.Context, userID int64, in Read
 		in.UpdatedAt = c.stamp()
 	}
 	incoming := ReadingProgress{Ref: in.Ref, CFI: in.CFI, Progression: in.Progression, Version: 1,
-		DeviceID: in.DeviceID, DeviceName: in.DeviceName, UpdatedAt: in.UpdatedAt}
-	var kept *ReadingProgress
-	var other *OtherPlace
-	err := c.db.WithUserStateTx(ctx, "SaveReadingProgress", func(tx *sql.Tx) error {
-		stored, err := getReading(ctx, tx, userID, in.Ref)
-		if err != nil {
-			return err
-		}
-		var storedPlace *Place
-		if stored != nil {
-			incoming.Version = stored.Version + 1
-			storedPlace = &Place{Progression: stored.Progression, DeviceID: stored.DeviceID,
-				UpdatedAt: stored.UpdatedAt, Version: stored.Version}
-		}
-		res := ResolvePlace(storedPlace, Place{Progression: incoming.Progression, DeviceID: incoming.DeviceID,
-			UpdatedAt: incoming.UpdatedAt, Version: incoming.Version}, in.BaseVersion)
-		switch res {
-		case PlaceKeepStored:
-			kept = stored
-			other = otherPlace(incoming)
-			return nil
-		case PlaceStale:
-			kept = stored
-			return nil
-		case PlaceApplyDiverged:
-			other = otherPlace(*stored)
-		}
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO reading_progress(user_id, library_id, rel_path, cfi, progression, version,
-			     device_id, device_name, updated_at)
-			 VALUES(?,?,?,?,?,?,?,?,?)
-			 ON CONFLICT(user_id, library_id, rel_path) DO UPDATE SET
-			     cfi=excluded.cfi, progression=excluded.progression, version=excluded.version,
-			     device_id=excluded.device_id, device_name=excluded.device_name, updated_at=excluded.updated_at`,
-			userID, incoming.LibraryID, incoming.Path, incoming.CFI, incoming.Progression, incoming.Version,
-			incoming.DeviceID, incoming.DeviceName, incoming.UpdatedAt); err != nil {
-			return err
-		}
-		kept = &incoming
-		return nil
-	})
+		DeviceID: in.DeviceID, DeviceName: in.DeviceName, UpdatedAt: in.UpdatedAt, Source: readingSource(in.DeviceID)}
+	stored, err := getReading(ctx, tx, userID, in.Ref)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
-	return kept, other, nil
+	var storedPlace *Place
+	if stored != nil {
+		incoming.Version = stored.Version + 1
+		storedPlace = &Place{Progression: stored.Progression, DeviceID: stored.DeviceID,
+			UpdatedAt: stored.UpdatedAt, Version: stored.Version}
+	}
+	res := ResolvePlace(storedPlace, Place{Progression: incoming.Progression, DeviceID: incoming.DeviceID,
+		UpdatedAt: incoming.UpdatedAt, Version: incoming.Version}, in.BaseVersion)
+	switch res {
+	case PlaceKeepStored:
+		return stored, otherPlace(incoming), false, nil
+	case PlaceStale:
+		return stored, nil, false, nil
+	case PlaceApplyDiverged:
+		other = otherPlace(*stored)
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO reading_progress(user_id, library_id, rel_path, cfi, progression, version,
+		     device_id, device_name, updated_at)
+		 VALUES(?,?,?,?,?,?,?,?,?)
+		 ON CONFLICT(user_id, library_id, rel_path) DO UPDATE SET
+		     cfi=excluded.cfi, progression=excluded.progression, version=excluded.version,
+		     device_id=excluded.device_id, device_name=excluded.device_name, updated_at=excluded.updated_at`,
+		userID, incoming.LibraryID, incoming.Path, incoming.CFI, incoming.Progression, incoming.Version,
+		incoming.DeviceID, incoming.DeviceName, incoming.UpdatedAt); err != nil {
+		return nil, nil, false, err
+	}
+	return &incoming, other, true, nil
 }
 
 // otherPlace is a row's place as a diverged save's other_place.
 func otherPlace(p ReadingProgress) *OtherPlace {
 	return &OtherPlace{CFI: p.CFI, Progression: p.Progression, DeviceID: p.DeviceID,
-		DeviceName: p.DeviceName, UpdatedAt: p.UpdatedAt}
+		DeviceName: p.DeviceName, UpdatedAt: p.UpdatedAt, Source: p.Source}
 }
 
 // Place is one device's place in a book as Sync v2's conflict rule sees it (a

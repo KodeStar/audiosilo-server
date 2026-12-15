@@ -971,6 +971,9 @@ func (s *Scanner) Scan(ctx context.Context, lib catalog.Library) (_ *ScanResult,
 	// they have now (a map new or read again, an ebook changed): only those, as
 	// hashing every ebook would read whole libraries over a network share.
 	s.hashReadalongEbooks(ctx, lib, "")
+	// Every ebook's KOReader document id (12 KiB read a file), for a book with
+	// none for the file it has now: after the upgrade, all of them.
+	s.hashKosyncEbooks(ctx, lib, "")
 	s.log.Info("library scanned", "library", lib.Name,
 		"added", res.Added, "updated", res.Updated, "moved", res.Moved, "removed", res.Removed,
 		"elapsed", time.Since(start))
@@ -3415,6 +3418,9 @@ func (s *Scanner) indexBook(ctx context.Context, lib catalog.Library, book *cata
 			paths[book.RelPath] = lib.Root
 		}
 		s.flightMu.Unlock()
+		// Its ebook's KOReader id, when it has none for this file yet, so a
+		// device can sync the book before the next scan.
+		s.hashKosyncEbooks(ctx, lib, book.RelPath)
 	}
 	return err
 }
