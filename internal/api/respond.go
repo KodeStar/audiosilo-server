@@ -90,10 +90,27 @@ func writeJSONBytes(w http.ResponseWriter, body []byte) {
 
 func jsonHeader(w http.ResponseWriter, status int) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	if status == http.StatusUnauthorized && w.Header().Get(headerUnauthorized) == "" {
-		w.Header().Set(headerUnauthorized, unauthorizedPlain)
-	}
+	markServer401(w.Header(), status)
 	w.WriteHeader(status)
+}
+
+// markServer401 marks a 401 as the server's own (headerUnauthorized), unless
+// a refusal already set its code.
+func markServer401(h http.Header, status int) {
+	if status == http.StatusUnauthorized && h.Get(headerUnauthorized) == "" {
+		h.Set(headerUnauthorized, unauthorizedPlain)
+	}
+}
+
+// writePlain writes msg as a plain-text answer (the OPDS routes', whose
+// clients read no JSON), a 401 marked as jsonHeader marks one.
+func writePlain(w http.ResponseWriter, status int, msg string) {
+	h := w.Header()
+	h.Set("Content-Type", "text/plain; charset=utf-8")
+	h.Set("X-Content-Type-Options", "nosniff")
+	markServer401(h, status)
+	w.WriteHeader(status)
+	_, _ = io.WriteString(w, msg+"\n") //nolint:gosec // G705: text/plain with nosniff, never rendered as markup
 }
 
 // headerUnauthorized marks every 401 the server itself writes (jsonHeader), so

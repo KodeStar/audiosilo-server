@@ -42,6 +42,7 @@
       "my_devices": "boolean",
       "next_book": "boolean",
       "oidc": "boolean",
+      "opds": "boolean",
       "other_recordings": "boolean",
       "podcast_discovery": "boolean",
       "podcast_fetch": "boolean",

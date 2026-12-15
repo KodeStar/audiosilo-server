@@ -416,6 +416,7 @@ keep this index in step (one line per topic).
   - Password ends sessions (server#281: change, reset, Sign out everywhere; sessions, pairing codes, recovery code; the change's `signed_out` answer and the admin's End API keys (keys, e-reader tokens, the calendar link), server#285)
   - Personal API keys (`tokens.kind='api'`)
   - KOReader sync (v2.8.0 B1, capability `kosync`: e-reader tokens `tokens.kind='reader'`, `/kosync` routes, `/me/reader-tokens`, the book from a document id, push and pull, `kosync_places`, `koreader:` device ids)
+  - OPDS catalog (v2.8.0 B2, capability `opds`: `/opds` feeds and their paging, the e-reader token as HTTP Basic, `catalog.ebookScope`, the ebook and cover routes, entries, `opds_path`)
   - Single sign-on, Sign in with OpenID Connect (server#235, `internal/oidc`, `auth/identities.go`, `0077`: config `auth.oidc` and settings `signin`, the secret, public_url, Decide, pending sign-ins, the flow and its cookies, finish, role sync, the admin routes)
   - Web player at `/web`
   - Admin console (`admin-ui/` + `internal/web/adminui`)
@@ -500,7 +501,7 @@ keep this index in step (one line per topic).
 `export`, `browse_people`, `series_memberships`, `series_books`, `cover_sizes`, `next_book`, `queue`, `collections`,
 `user_stats`, `ratings`, `progress_edit`, `my_devices`, `annotations`, `bookmark_client_id`, `addresses`, `household`, `cast`,
 `household_members`, `bridge`, `podcast_fetch`, `podcast_discovery`, `podcast_opml`, `podcast_request_dismiss`, `ebooks`, `readalong`, `upcoming`,
-`upcoming_calendar`, `upcoming_covers`, `listening_sync`, `listening_stay`, `renditions`, `oidc`, `unauthorized_mark`, `kosync`), plus one flag per managed module (`contributions`, `podcasts`, `audible`); flip them on
+`upcoming_calendar`, `upcoming_covers`, `listening_sync`, `listening_stay`, `renditions`, `oidc`, `unauthorized_mark`, `kosync`, `opds`), plus one flag per managed module (`contributions`, `podcasts`, `audible`); flip them on
 as phases land. A module's flag is its toggle AND its Bridge requirement met (see Managed modules). `bridge` is true only while a paired Bridge's heartbeat is under two minutes old, with
 the `bridge: {version, features}` block beside `capabilities` for a signed-in caller only (see The Bridge above). `series_memberships` is true (books in several series: `memberships=1` on
 `/libraries/{id}/books?series=` and `/libraries/{id}/series`, and `series_list` on a player
@@ -608,7 +609,9 @@ KOReader sync (v2.8.0 B1, capability `kosync`): KOReader's custom sync server at
 (`GET /users/auth`, `POST /users/create` 402, `PUT /syncs/progress`, `GET /syncs/progress/{document}`),
 authenticated by an e-reader token's `x-auth-user`/`x-auth-key` only; the owner mints, lists and ends
 them on `GET`/`POST /me/reader-tokens`, `DELETE /me/reader-tokens/{id}` (session only); see KOReader sync
-in CONVENTIONS.md.
+in CONVENTIONS.md. The OPDS catalog (v2.8.0 B2, capability `opds`): an OPDS 1.2 catalog of the books with an
+ebook at `/opds` (feeds, search, `/opds/ebook` and `/opds/cover`), authenticated by the same e-reader token as
+HTTP Basic only, showing the owner's own scope; see OPDS catalog in CONVENTIONS.md.
 What to play after a book is `GET /libraries/{id}/next?path=` (authed, scoped like
 `item`: 400 bad id/missing path, 403 outside the grant, 404 no library/book;
 `{source: community|series|folder|none, next?, book?, work?}`, see Next book above).

@@ -132,13 +132,17 @@ func sqlText(v driver.Value) string {
 
 // ftsPhrase quotes value as one FTS5 phrase (a MATCH argument), in the index's
 // form (ftsText: 夏目漱石 is the phrase of its four characters); ok is false
-// when it has no letter or digit, so no phrase to match.
+// when it has no letter or digit, so no phrase to match. A NUL, which ends an
+// FTS5 string early (an "unterminated string" error), is a space.
 func ftsPhrase(value string) (phrase string, ok bool) {
 	if !strings.ContainsFunc(value, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }) {
 		return "", false
 	}
-	return `"` + strings.ReplaceAll(ftsText(value), `"`, `""`) + `"`, true
+	return `"` + ftsQuoter.Replace(ftsText(value)) + `"`, true
 }
+
+// ftsQuoter escapes a phrase's quotes and blanks its NULs (ftsPhrase).
+var ftsQuoter = strings.NewReplacer(`"`, `""`, "\x00", " ")
 
 // hasFTSPhrase reports whether a filter on value is looked up in the full-text
 // index (ftsPhrase finds a phrase in it).

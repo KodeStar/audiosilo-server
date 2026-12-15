@@ -159,6 +159,7 @@ func (a *API) coreCapabilities(bridgeOn *bridgeInfo) map[string]bool {
 		"oidc":                    a.oidcOn(),           // Sign in with OpenID Connect: GET /auth/oidc/start; the button's name in auth.oidc
 		"unauthorized_mark":       true,                 // every 401 the server writes carries X-AudioSilo-Unauthorized (headerUnauthorized), so a 401 without it came from a proxy
 		"kosync":                  true,                 // KOReader sync at /kosync with an e-reader token (GET/POST/DELETE /me/reader-tokens)
+		"opds":                    true,                 // the OPDS 1.2 catalog at /opds, an e-reader token as HTTP Basic
 	}
 }
 
