@@ -100,6 +100,9 @@ func TestEbookBooks(t *testing.T) {
 		{"a series in order", EbookQuery{Series: "discworld", Order: EbooksInSeries}, []string{"The Colour of Magic", "mort", "Guards! Guards!"}},
 		{"a series through more_series", EbookQuery{Series: "City Watch", Order: EbooksInSeries}, []string{"Guards! Guards!"}},
 		{"a series with no ebook", EbookQuery{Series: "Lonely", Order: EbooksInSeries}, nil},
+		// A name of no letter keys to itself, quoted into the order: a NUL in it
+		// must not end the SQL early.
+		{"a series of a NUL", EbookQuery{Series: "'\x00", Order: EbooksInSeries}, nil},
 		{"search", EbookQuery{Search: "guards", Order: EbooksByRank}, []string{"Guards! Guards!"}},
 		{"search by author", EbookQuery{Search: "gaiman", Order: EbooksByRank}, []string{"Good Omens"}},
 		{"search, no ebook", EbookQuery{Search: "nobody", Order: EbooksByRank}, nil},

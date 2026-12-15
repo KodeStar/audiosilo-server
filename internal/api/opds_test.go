@@ -671,6 +671,7 @@ func TestOPDSHostileXML(t *testing.T) {
 		EbookFile: catalog.EbookReading{Path: "A & <B>/b.epub", Sig: "1:1:b.epub", Size: 1}})
 	for _, p := range []string{"/opds/all", "/opds/new", "/opds/authors", "/opds/series", "/opds/search?q=jerry",
 		"/opds/series/books?name=" + url.QueryEscape("S <1> & \"2\""), "/opds/authors/books?name=" + url.QueryEscape("O'Brien & <Sons>\x00"),
+		"/opds/series/books?name=" + url.QueryEscape("'\x00"),
 		"/opds/search.xml", "/opds/search?q=" + url.QueryEscape("<&>\x01")} {
 		resp, body := opdsDo(t, e, "GET", p, "x", secret, nil)
 		if resp.StatusCode != http.StatusOK {
