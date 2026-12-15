@@ -4119,7 +4119,9 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   feature `readalong_narration`, which a Bridge sends in its heartbeat only once the reply's `accepts`
   lists it): a book with no real ebook (none, or the narration EPUB) in a library whose
   `readalong_from_narration` is on queues `readalong.align` instead of 409 `no_ebook`
-  (`narrationReadalong`, the one rule for the queue, the estimates and the chaining); the Bridge writes
+  (`narrationReadalong`, the one rule for the queue, the estimates and the chaining; never for a caller
+  that doesn't see narration EPUBs, `catalog.NarrationEbooksVisible`: an older player's queue is 409
+  `no_ebook` and its estimates answer `from_narration` and `readalong_follows` false, `transcripts` null); the Bridge writes
   the EPUB from the transcript beside the map. A `sidecars.generate` or `chapters.detect` job ending
   `done` on such a book queues one (`chainNarrationReadalong` from `OnEnded`, after commit; Enqueue's
   dedupe makes it nothing when one is open; queued for whoever asked for the first). The `book`

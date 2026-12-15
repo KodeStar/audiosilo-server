@@ -147,7 +147,7 @@ func (a *API) handleAdminBridgeEstimate(w http.ResponseWriter, r *http.Request) 
 
 	out := bridgeEstimate{Kind: kind, LibraryID: lib.ID, Path: book.RelPath, DurationSeconds: book.Duration,
 		Writable: h.Writable(lib.ID), CanDescribe: h.Online(time.Now()) && h.Offers(bridge.KindDescribe), Earlier: []earlierBook{},
-		ReadalongFollows: narrationReadalong(lib, book, h)}
+		ReadalongFollows: narrationReadalong(ctx, lib, book, h)}
 	if !brief {
 		out.Ebook = library.BookEbook(lib.Root, book.RelPath, book.IsFolder)
 	}
@@ -303,9 +303,10 @@ func (a *API) earlierWithoutRecaps(ctx context.Context, book *catalog.Book, st b
 // says the job makes the read-along from the narration (narrationReadalong: the
 // book has no real ebook, its library's switch is on and the Bridge can; ebook
 // is then null or the one made from the narration, source "transcript"), and
-// transcripts whether the Bridge still holds the book's transcript (null from
-// a Bridge that makes no read-along from the narration, which never reports,
-// and when the report can't be read: not known).
+// transcripts whether the Bridge still holds the book's transcript. It is null
+// (not known) from a Bridge that makes no read-along from the narration (it
+// never reports), for a caller that doesn't see narration EPUBs (from_narration
+// is false for it), and when the report can't be read.
 type readalongEstimate struct {
 	Kind          string               `json:"kind"`
 	ASRHours      float64              `json:"asr_hours"`
@@ -333,9 +334,9 @@ func (a *API) writeReadalongEstimate(w http.ResponseWriter, r *http.Request, lib
 	ctx := r.Context()
 	cost := h.EstimateSidecars(book.Duration, false)
 	out := readalongEstimate{Kind: bridge.KindReadalong, ASRHours: cost.ASRHours, Figures: cost.Figures,
-		Writable: h.Writable(lib.ID), Ebook: book.Ebook, FromNarration: narrationReadalong(lib, book, h)}
+		Writable: h.Writable(lib.ID), Ebook: book.Ebook, FromNarration: narrationReadalong(ctx, lib, book, h)}
 	out.Readalong = a.readalongOfBook(ctx, lib, book)
-	if h.NarrationReadalong() {
+	if h.NarrationReadalong() && catalog.NarrationEbooksVisible(ctx) {
 		// A hint, like readalong: a failure to read it is logged and answers
 		// null (not known), never fails the estimate.
 		until, ok, err := a.cat.BridgeTranscriptUntil(ctx, lib.ID, book.RelPath)
