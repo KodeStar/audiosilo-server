@@ -61,8 +61,11 @@ const BY_CODE: Record<string, string> = {
   import_not_ready: 'errors.importNotReady',
   import_not_applied: 'errors.importNotApplied',
   import_applied: 'errors.importApplied',
-  // A match run is working (starting another, applying, clearing matches, unlinking a book).
+  // A match run is working (starting another, applying or counting what an
+  // apply takes, clearing matches, unlinking a book).
   match_run_busy: 'errors.matchRunBusy',
+  // The match dialog's Accept, refused: the book changed since its proposal.
+  book_changed: 'book.match.changedSince',
   // Finding matches by title for the unknown-ASIN books while the report that
   // finds them is off (Health hides the action then; a stale page can still ask).
   report_off: 'errors.reportOff',

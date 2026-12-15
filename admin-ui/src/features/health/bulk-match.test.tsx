@@ -210,6 +210,41 @@ describe('bulk matching', () => {
     });
   });
 
+  it('says a run is working when the count is refused as busy, and counts once it is done (server#607)', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const ready = run();
+      let busy = true;
+      const calls = mockFetch(
+        routes([ready], {
+          'POST /admin/match-runs/5/preview': () =>
+            busy
+              ? {
+                  status: 409,
+                  body: { error: 'a match run is already working', code: 'match_run_busy' },
+                }
+              : { body: { ...ready, apply_count: 1 } },
+        }),
+      );
+      const user = userEvent.setup();
+      renderApp('/health?issue=unmatched');
+      await user.click(await screen.findByRole('button', { name: 'Review and apply' }));
+      const dialog = await screen.findByRole('dialog');
+      const working = 'A match run is working. Wait for it to finish, or stop it, then try again.';
+      expect(await within(dialog).findByText(working)).toBeInTheDocument();
+      // The runner's own busy line, never a failed count to retry.
+      expect(within(dialog).queryByText("Couldn't count the books to apply to")).toBeNull();
+      expect(within(dialog).getByRole('button', { name: 'Loading' })).toBeDisabled();
+      busy = false;
+      await act(() => vi.advanceTimersByTimeAsync(3000));
+      expect(await within(dialog).findByRole('button', { name: 'Apply to 1 book' })).toBeEnabled();
+      expect(within(dialog).queryByText(working)).toBeNull();
+      expect(calls.filter((c) => c.path.endsWith('/preview')).length).toBeGreaterThanOrEqual(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('shows the count returned for the current picks when an earlier preview arrives late', async () => {
     const ready = run({ counts: { ...run().counts, auto: 7, pending: 7 } });
     let release!: () => void;

@@ -144,6 +144,7 @@ export function acceptRequest(
       recording_id: proposal.recording_id,
       asin: proposal.values.asin ?? '',
       isbn: proposal.values.isbn ?? '',
+      ...(proposal.basis ? { basis: proposal.basis } : {}),
     },
   };
 }

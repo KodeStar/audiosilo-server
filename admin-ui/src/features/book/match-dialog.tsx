@@ -17,6 +17,7 @@ import { ApiError, api, type MatchBy } from '@/api/client';
 import {
   cachedCommunityCover,
   invalidateBookCover,
+  keys,
   settleBookEdit,
   useAdminBook,
   useBookCount,
@@ -312,6 +313,21 @@ function MatchCompare({
   const [choices, setChoices] = useState<Partial<Record<OverrideField, boolean>>>({});
   const [coverChoice, setCoverChoice] = useState<boolean>();
   const [busy, setBusy] = useState(false);
+  // An Accept refused because the book changed since this proposal was made
+  // (409 book_changed: another tab, another admin, a run). Shown until the next.
+  const [changed, setChanged] = useState(false);
+  // A plan for the book as it is now (asked again after a refusal, or when the
+  // window is focused again after an edit in another tab) starts the ticks from
+  // that plan: one ticked before may be over that edit now (server#607). Another
+  // edition's plan, for the same book, keeps them.
+  const [ticksBasis, setTicksBasis] = useState(proposal?.basis);
+  if (proposal?.basis && proposal.basis !== ticksBasis) {
+    setTicksBasis(proposal.basis);
+    if (ticksBasis) {
+      setChoices({});
+      setCoverChoice(undefined);
+    }
+  }
   // A series rename that would take the book away from the rest of its series
   // starts unticked (server#669): the count says whether others are there.
   // The series row is the same whichever way it's ticked (the tick only picks
@@ -359,9 +375,21 @@ function MatchCompare({
   const taking = ticks.size + Number(coverTick);
   const recordAlone = proposal?.match_alone || proposal?.records_offered;
 
+  // A refusal of the proposal as stale wrote nothing: ask for the book and the
+  // proposal again (its new basis starts the ticks afresh), saying why.
+  const changedSince = (err: unknown) => {
+    if (!(err instanceof ApiError && err.code === 'book_changed')) return false;
+    setChanged(true);
+    setBusy(false);
+    void qc.invalidateQueries({ queryKey: keys.book(b.library_id, b.path), exact: true });
+    void query.refetch();
+    return true;
+  };
+
   const accept = async () => {
     if (!proposal) return;
     setBusy(true);
+    setChanged(false);
     // The work and recording go with the ticked fields (acceptRequest's match),
     // before the cover. With no field ticked the cover goes first, then the match
     // alone when the plan records a new match or a changed offered identifier.
@@ -375,6 +403,7 @@ function MatchCompare({
     try {
       if (ticks.size) await edit();
     } catch (err) {
+      if (changedSince(err)) return;
       setBusy(false);
       toastError(t('book.match.acceptFailed'), err);
       return;
@@ -399,6 +428,8 @@ function MatchCompare({
     // The cover's reads wait for the match: a read of the book racing it could land
     // after it, and show the book unmatched.
     if (coverTick) invalidateBookCover(qc, b);
+    // With a cover taken, that is a change: closed below with the reason.
+    if (matchErr && !coverTick && changedSince(matchErr)) return;
     if (matchErr) {
       toastError(
         t(coverTick ? 'book.match.matchFailedCoverTaken' : 'book.match.matchFailed'),
@@ -434,6 +465,11 @@ function MatchCompare({
           bookSeconds={b.duration}
           onRecording={onRecording}
         />
+        {changed ? (
+          <p role="alert" className="text-[13px] text-warning">
+            {t('book.match.changedSince')}
+          </p>
+        ) : null}
         {query.isError ? (
           <QueryError
             title={t('book.match.compareError')}

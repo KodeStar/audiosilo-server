@@ -185,7 +185,8 @@ const (
 	codeCollectionsFull          = "collections_full"
 	codeNoRegion                 = "no_region"
 	codeMatchRunBusy             = "match_run_busy"
-	codeReportOff                = "report_off" // an unknown_asin match run while the unknown-ASIN report is off
+	codeBookChanged              = "book_changed" // 409: a match accept whose proposal's basis the book no longer has (catalog.ErrBookChanged)
+	codeReportOff                = "report_off"   // an unknown_asin match run while the unknown-ASIN report is off
 	codeMatchRunNotReady         = "match_run_not_ready"
 	codeMatchRunNotRunning       = "match_run_not_running"
 	codeInvalidRequest           = "invalid_request"    // a malformed field the message names (also sent as a literal by older handlers)

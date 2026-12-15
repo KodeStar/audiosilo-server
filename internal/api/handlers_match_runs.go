@@ -259,9 +259,9 @@ func (a *API) handleApplyMatchRun(w http.ResponseWriter, r *http.Request) {
 // body: the run with apply_count, the items that apply would take
 // (matchrun.Runner.PreviewApply: a run stuck marked working settled first, as
 // an apply settles it, then the selection Apply reads), changing nothing else.
-// It refuses what an apply refuses (matchrun.CheckApply: 409
-// match_run_not_ready, 400 for a scope the run's mode doesn't take); 404 for a
-// run that isn't there.
+// It refuses what an apply refuses (409 match_run_busy while a run is working;
+// matchrun.CheckApply: 409 match_run_not_ready, 400 for a scope the run's mode
+// doesn't take); 404 for a run that isn't there.
 func (a *API) handlePreviewMatchRun(w http.ResponseWriter, r *http.Request) {
 	run, opts := a.readApplyRequest(w, r)
 	if run == nil {
@@ -269,6 +269,9 @@ func (a *API) handlePreviewMatchRun(w http.ResponseWriter, r *http.Request) {
 	}
 	run, count, err := a.matchRuns.PreviewApply(r.Context(), run.ID, opts)
 	switch {
+	case errors.Is(err, matchrun.ErrBusy):
+		writeErrorCode(w, http.StatusConflict, codeMatchRunBusy, "a match run is already working")
+		return
 	case errors.Is(err, catalog.ErrNotFound): // cleared since matchRunFor loaded it
 		writeError(w, http.StatusNotFound, "no such match run")
 		return

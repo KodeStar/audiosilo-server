@@ -1129,7 +1129,9 @@ export function useMatchRuns(enabled = true) {
 /**
  * How many books an apply of these picks takes (POST /admin/match-runs/{id}/preview).
  * A new pick keeps the last count on show while it is asked again (the review's
- * Apply waits for the answer: isFetching).
+ * Apply waits for the answer: isFetching). Refused while another run is working
+ * (409 match_run_busy, as the apply would be): asked again every few seconds
+ * until it counts.
  */
 export function useMatchRunPreview(id: number, picks: MatchApplyRequest, enabled: boolean) {
   return useQuery({
@@ -1138,7 +1140,16 @@ export function useMatchRunPreview(id: number, picks: MatchApplyRequest, enabled
     enabled,
     retry: false,
     placeholderData: keepPreviousData,
+    refetchInterval: (q) => (matchRunBusy(q.state.error) ? MATCH_RUN_BUSY_POLL_MS : false),
   });
+}
+
+/** How often a review's count refused as busy is asked again. */
+const MATCH_RUN_BUSY_POLL_MS = 3000;
+
+/** Whether err is the server's refusal while a match run is working (409 match_run_busy). */
+export function matchRunBusy(err: unknown): boolean {
+  return err instanceof ApiError && err.code === 'match_run_busy';
 }
 
 /** One outcome's books of a match run, a page at a time (the review). */
@@ -1240,8 +1251,10 @@ export function useMatchCandidates(libraryId: number, path: string, by: MatchBy,
  * /admin/books/match-proposal): what each field would become, what is ticked to
  * begin with, and the series laid out for either choice of main series. Planned
  * against the book as it is now, so a closed dialog's answer is never kept
- * (gcTime 0): one opened again after an edit asks afresh rather than showing a
- * plan for the book as it was. Fresh as long as the search it comes from.
+ * (gcTime 0) and no answer stays fresh (no staleTime): a dialog opened again, or
+ * its window focused again after an edit in another tab, asks afresh rather than
+ * showing a plan for the book as it was. Its `basis` goes back with Accept, which
+ * the server refuses for a book changed since (server#607).
  */
 export function useMatchProposal(
   libraryId: number,
@@ -1256,7 +1269,6 @@ export function useMatchProposal(
     queryFn: () => api.matchProposal(libraryId, path, work, recording, clean),
     enabled: !!work,
     retry: false,
-    staleTime: 5 * 60_000,
     gcTime: 0,
   });
 }

@@ -871,6 +871,13 @@ type BookEdit struct {
 	// MatchIfArrival permits a first match on a new book that still has these
 	// identifiers of its own. A rescan or hand match wins.
 	MatchIfArrival *ArrivalIdentifiers
+	// IfBasis, when set, writes the edit only while the book's MatchState.Basis
+	// is still this one, checked in the edit's transaction; else nothing is
+	// written and EditBook returns ErrBookChanged. The match dialog's Accept
+	// sends its proposal's, so a proposal made before another edit never writes
+	// over it (server#607). "" writes as before (a console open across an
+	// upgrade sends none).
+	IfBasis string
 	// KeepEdited leaves a field an admin edited after the match run read the
 	// book as it is: a run never plans over an admin's edit (matchrun's plan
 	// and tidyTitle), so one there now was made since (a revert of a
@@ -953,7 +960,8 @@ func (e BookEdit) normalize() (BookEdit, error) {
 // one transaction. ErrNotFound when no book is indexed at the path.
 // An Unlink returns ErrMatchRunBusy while a match run that covers the book's
 // library (or every library) is applying; an edit whose MatchIf no longer holds
-// returns ErrMatchedSince, having written nothing.
+// returns ErrMatchedSince, and one whose IfBasis no longer holds ErrBookChanged,
+// having written nothing.
 func (c *Catalog) EditBook(ctx context.Context, libraryID int64, path string, edit BookEdit) error {
 	edit, err := edit.normalize()
 	if err != nil {
@@ -1024,6 +1032,15 @@ func (c *Catalog) editTx(ctx context.Context, tx *sql.Tx, ref Ref, edit BookEdit
 			return fmt.Errorf("%w: %s", ErrNotFound, path)
 		}
 		return err
+	}
+	if edit.IfBasis != "" {
+		st, err := bookMatchState(ctx, tx, ref.LibraryID, path)
+		if err != nil {
+			return err
+		}
+		if st.Basis() != edit.IfBasis {
+			return ErrBookChanged
+		}
 	}
 	editor := nullableID(edit.UserID)
 	at := Ref{LibraryID: ref.LibraryID, Path: path}

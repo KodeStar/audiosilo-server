@@ -1,5 +1,6 @@
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { focusManager } from '@tanstack/react-query';
 import { keys } from '@/api/hooks';
 import { setToken } from '@/api/token';
 import type {
@@ -1304,6 +1305,101 @@ describe('match with community metadata', () => {
     release();
     expect(await within(again).findByText('2011')).toBeInTheDocument();
     expect(within(again).getByRole('button', { name: 'Accept 1 field' })).toBeEnabled();
+  });
+
+  it('refuses a stale plan without writing over the edit made since: says so and asks again (server#607)', async () => {
+    let asked = 0;
+    let refuse = true;
+    const plan = (published: string, basis: string): BookMatchProposal => ({
+      work_id: candidate.work_id,
+      recording_id: 'r1',
+      cover_url: '',
+      cover: false,
+      match: true,
+      match_alone: false,
+      values: { published, narrator: 'Michael Kramer' },
+      set: { published },
+      basis,
+    });
+    const detail = bookDetail();
+    const calls = mockFetch(
+      matchRoutes(detail, {
+        'GET /admin/books/match-proposal': () => ({
+          body: ++asked === 1 ? plan('2010', 'b1') : plan('2011', 'b2'),
+        }),
+        'PATCH /admin/libraries/1/book': (req) => {
+          if (refuse) {
+            refuse = false;
+            return {
+              status: 409,
+              body: { error: 'the book changed since the proposal was made', code: 'book_changed' },
+            };
+          }
+          return { body: withFields(detail, (req.body as BookEditRequest).set ?? {}) };
+        },
+      }),
+    );
+    const { user, compare } = await openCompare();
+    const bookReads = () =>
+      calls.filter((c) => c.method === 'GET' && c.path === '/admin/libraries/1/book').length;
+    const readsBefore = bookReads();
+    // The admin ticks a field the plan left alone: after the refusal the ticks start
+    // from the new plan, as that field may be the other tab's edit now.
+    await user.click(within(compare).getByRole('checkbox', { name: 'Accept Narrator' }));
+    await user.click(within(compare).getByRole('button', { name: 'Accept 2 fields' }));
+
+    expect(await within(compare).findByRole('alert')).toHaveTextContent(
+      'This book changed since the proposal was made. Check the proposal again.',
+    );
+    // The plan for the book as it is now, and the book read again.
+    expect(await within(compare).findByText('2011')).toBeInTheDocument();
+    await waitFor(() => expect(bookReads()).toBeGreaterThan(readsBefore));
+    expect(calls.filter((c) => c.path === '/admin/books/match-proposal')).toHaveLength(2);
+    expect(within(compare).getByRole('checkbox', { name: 'Accept Narrator' })).not.toBeChecked();
+    expect(screen.queryByText(/^Accepted/)).toBeNull();
+
+    await user.click(within(compare).getByRole('button', { name: 'Accept 1 field' }));
+    expect(await screen.findByText('Accepted 1 field from the community')).toBeInTheDocument();
+    expect(patches(calls).map((c) => (c.body as BookEditRequest).match?.basis)).toEqual([
+      'b1',
+      'b2',
+    ]);
+  });
+
+  it('asks for the plan again when its window is focused again, ticks from the new plan (server#607)', async () => {
+    let asked = 0;
+    const plan: BookMatchProposal = {
+      work_id: candidate.work_id,
+      recording_id: 'r1',
+      cover_url: '',
+      cover: false,
+      match: true,
+      match_alone: false,
+      values: { published: '2010', narrator: 'Michael Kramer' },
+      set: { published: '2010' },
+    };
+    mockFetch(
+      matchRoutes(bookDetail(), {
+        'GET /admin/books/match-proposal': () => ({ body: { ...plan, basis: `b${++asked}` } }),
+      }),
+    );
+    const { user, compare } = await openCompare();
+    expect(asked).toBe(1);
+    const narrator = () => within(compare).getByRole('checkbox', { name: 'Accept Narrator' });
+    await user.click(narrator());
+    expect(narrator()).toBeChecked();
+    // Back from another tab that edited the book: the plan is never kept as fresh,
+    // and a tick made against the old one is not kept over the edit.
+    act(() => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
+    try {
+      await waitFor(() => expect(asked).toBe(2));
+      await waitFor(() => expect(narrator()).not.toBeChecked());
+    } finally {
+      focusManager.setFocused(undefined);
+    }
   });
 
   it('takes the community cover for a book without art', async () => {
