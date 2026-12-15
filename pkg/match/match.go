@@ -852,21 +852,21 @@ var titleSpan = regexp.MustCompile(`(?:^|[^\p{L}\p{N}])\d{1,3}\s*[-–]\s*\d{1,3
 // first volume, server#608).
 func SeqFromTitle(title, series string) (float64, bool) {
 	t := stripSeries(title, series)
-	if _, ok := leadingSpan(t); ok {
+	if _, _, ok := leadingSpan(t); ok {
 		return 0, false
 	}
 	return findFirstNumber(t)
 }
 
 // leadingSpan is the span of volumes t states (volumeSpan) when it is t's first
-// number: "Book 2: Days 1-3" is volume 2, not a pack.
-func leadingSpan(t string) ([2]float64, bool) {
+// number, and the offset it starts at: "Book 2: Days 1-3" is volume 2, not a pack.
+func leadingSpan(t string) ([2]float64, int, bool) {
 	span, at, ok := volumeSpan(t)
 	if ok {
 		_, before := findFirstNumber(t[:at])
 		ok = !before
 	}
-	return span, ok
+	return span, at, ok
 }
 
 // Pack is a pack of volumes a title states (PackOf). Span is the span it names
@@ -882,22 +882,41 @@ func (p Pack) Same(o Pack) bool { return !p.HasSpan || !o.HasSpan || p.Span == o
 
 // packWords are the box-set forms a title names a pack of volumes by, the tails
 // dropGenreSubtitle keeps (formatFluff).
-var packWords = regexp.MustCompile(`(?i)\b(?:box(?:ed)?\s*set|omnibus|complete\s+(?:collection|series))\b`)
+var packWords = regexp.MustCompile(`(?i)\b(?:box(?:ed)?[\s-]*set|omnibus|complete\s+(?:collection|series))\b`)
+
+// partWords name the parts of one book: a span after one ("Shogun: Parts 1-2",
+// "Chapters 1-12") is a range of those parts, never a pack of volumes.
+var partWords = map[string]bool{
+	"part": true, "parts": true, "pt": true, "pts": true, "chapter": true, "chapters": true, "ch": true,
+	"disc": true, "discs": true, "disk": true, "disks": true, "cd": true, "cds": true,
+	"episode": true, "episodes": true, "ep": true, "eps": true, "track": true, "tracks": true,
+	"act": true, "acts": true,
+}
 
 // PackOf reports whether title, once every spelling of each series is out, states
-// a pack of volumes: a span that is its first number ("Dragon Heart 1-3", "Books
-// 1 – 3", which SeqFromTitle reads no volume from), or a box-set form ("Box
-// Set", "Omnibus", "The Complete Collection"). Such a title is no single volume
-// of the series (server#608).
+// a pack of volumes: a rising span that is its first number ("Dragon Heart 1-3",
+// "Books 1 – 3", which SeqFromTitle reads no volume from) and no part range
+// (partWords), or a box-set form ("Box Set", "Omnibus", "The Complete
+// Collection"). Such a title is no single volume of the series (server#608).
+// "10-4" and "747-400" name no span of volumes.
 func PackOf(title string, series ...string) (Pack, bool) {
 	t := title
 	for _, s := range series {
 		t = stripSeries(t, s)
 	}
-	if span, ok := leadingSpan(t); ok {
+	if span, at, ok := leadingSpan(t); ok && span[0] > 0 && span[0] < span[1] && !partWords[lastWord(t[:at])] {
 		return Pack{Span: span, HasSpan: true}, true
 	}
 	return Pack{}, packWords.MatchString(t)
+}
+
+// lastWord is s's last run of letters, lower-cased ("" for none).
+func lastWord(s string) string {
+	words := strings.FieldsFunc(s, func(r rune) bool { return !unicode.IsLetter(r) })
+	if len(words) == 0 {
+		return ""
+	}
+	return strings.ToLower(words[len(words)-1])
 }
 
 // volumeSpan is the first span of volumes in t (titleSpan's), as its two numbers

@@ -556,6 +556,13 @@ func TestPackOf(t *testing.T) {
 		{"Dragon Heart 4: Parts 1-2", []string{"Dragon Heart"}, Pack{}, false},
 		{"The War 1914-18", nil, Pack{}, false},
 		{"The Collection", nil, Pack{}, false},
+		// A range of one book's parts, and numbers that span no volumes.
+		{"Shogun: Parts 1-2", nil, Pack{}, false},
+		{"Chapters 1-12", nil, Pack{}, false},
+		{"10-4", nil, Pack{}, false},
+		{"Flying the 747-400", nil, Pack{}, false},
+		{"Catch-22", nil, Pack{}, false},
+		{"The Expanse Box-Set", nil, Pack{}, true},
 	}
 	for _, tc := range cases {
 		got, ok := PackOf(tc.title, tc.series...)
