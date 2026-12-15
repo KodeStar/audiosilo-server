@@ -364,7 +364,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   case), `/opds/authors` and `/opds/series` (navigation, each name with "N ebooks"), `/opds/authors/books?name=`
   (the whole credit or one person it names, by series then title), `/opds/series/books?name=` (any spelling, its
   `more_series` members too, by the position in it), `/opds/search.xml` (OpenSearch, template
-  `/opds/search?q={searchTerms}`), `/opds/search?q=` (the catalog search's words, by rank), `/opds/ebook` and
+  `/opds/search?q={searchTerms}`), `/opds/search?q=` (the catalog search's words, by rank; a `q` with none, an empty one too, finds no book), `/opds/ebook` and
   `/opds/cover` (`?library=&path=`, the cover `&size=` one of `thumbSizes`). Every list takes `?library=` (one
   the caller can't reach, a podcasts library or not a number is 404) and `?page=` (1-based, 50 a page,
   `opdsPageSize`; 400 for anything but 1 to 10000), with `first`, `previous` (past page 1) and `next` (while

@@ -107,6 +107,7 @@ func TestEbookBooks(t *testing.T) {
 		{"search by author", EbookQuery{Search: "gaiman", Order: EbooksByRank}, []string{"Good Omens"}},
 		{"search, no ebook", EbookQuery{Search: "nobody", Order: EbooksByRank}, nil},
 		{"search, no words", EbookQuery{Search: "!!", Order: EbooksByRank}, nil},
+		{"search, empty", EbookQuery{Search: "", Order: EbooksByRank}, nil},
 	} {
 		tc.q.Scopes, tc.q.Limit = all, 50
 		if got, more := ebookTitles(t, c, ctx, tc.q); !slices.Equal(got, tc.want) || more {

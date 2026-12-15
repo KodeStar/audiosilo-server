@@ -26,7 +26,8 @@ const (
 	EbooksBySeries = "series"
 	// EbooksInSeries is by the position in EbookQuery.Series (a series' books).
 	EbooksInSeries = "position"
-	// EbooksByRank is the search's relevance (EbookQuery.Search).
+	// EbooksByRank is the search's relevance (EbookQuery.Search): a search, so
+	// a query with no words in Search finds none.
 	EbooksByRank = "rank"
 )
 
@@ -81,8 +82,9 @@ func (c *Catalog) EbookBooks(ctx context.Context, q EbookQuery) ([]Book, bool, e
 	from := `books b`
 	var where []string
 	var args []any
-	if q.Search != "" {
-		// The catalog search's words (Search), over the same index.
+	if q.Search != "" || q.Order == EbooksByRank {
+		// The catalog search's words (Search), over the same index. A search
+		// with none (an empty one too) finds no book, never every book.
 		match := buildMatchQuery(q.Search)
 		if match == "" {
 			return nil, false, nil

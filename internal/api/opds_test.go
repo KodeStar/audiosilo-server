@@ -369,7 +369,8 @@ func TestOPDSFeeds(t *testing.T) {
 	}
 
 	// Search: by title and by author; none for a book with no ebook.
-	for q, want := range map[string][]string{"unsouled": {"Unsouled"}, "sanderson": {"The Final Empire"}, "wight": {"Unsouled"}, "zzz": nil} {
+	for q, want := range map[string][]string{"unsouled": {"Unsouled"}, "sanderson": {"The Final Empire"}, "wight": {"Unsouled"}, "zzz": nil,
+		"": nil, "%21%21": nil} {
 		if got := getFeed(t, o.testEnv, "/opds/search?q="+q, pass).titles(); !slices.Equal(got, want) {
 			t.Errorf("search %q = %q, want %q", q, got, want)
 		}
