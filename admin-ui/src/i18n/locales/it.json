@@ -1098,6 +1098,7 @@
   "book.match.coverFailedFieldsTaken": "I campi sono stati accettati, ma non è stato possibile scaricare la copertina.",
   "book.match.matchFailedCoverTaken": "La copertina è stata accettata, ma l'abbinamento non è stato registrato.",
   "book.match.compareError": "Il confronto non si è caricato",
+  "book.match.changedSince": "Questo libro è cambiato da quando è stata fatta la proposta. Controlla di nuovo la proposta.",
   "books.heading": "Libri",
   "books.recent.title": "Aggiunti di recente",
   "books.recent.thisWeek_one": "{{formatted}} questa settimana",

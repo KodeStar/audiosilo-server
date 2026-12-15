@@ -1098,6 +1098,7 @@
   "book.match.coverFailedFieldsTaken": "Les champs ont été acceptés, mais la couverture n'a pas pu être récupérée.",
   "book.match.matchFailedCoverTaken": "La couverture a été acceptée, mais l'association n'a pas été enregistrée.",
   "book.match.compareError": "La comparaison ne s'est pas chargée",
+  "book.match.changedSince": "Ce livre a changé depuis que la proposition a été faite. Vérifiez à nouveau la proposition.",
   "books.heading": "Livres",
   "books.recent.title": "Ajoutés récemment",
   "books.recent.thisWeek_one": "{{formatted}} cette semaine",

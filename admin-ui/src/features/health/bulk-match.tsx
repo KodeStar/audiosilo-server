@@ -13,6 +13,7 @@ import {
   invalidateIssues,
   keys,
   matchRunActive,
+  matchRunBusy,
   useAllMatchRunItems,
   useLibraryRoots,
   useMatchRunItems,
@@ -558,8 +559,17 @@ function ReviewDialog({
     return picksForScope(picks, [...scopeItems.values()], run.mode, applyScope);
   }, [loaded, readAllAuto, autoRows, picks, run.mode, applyScope]);
   const request = applyRequest(applyScope, effectivePicks);
-  const preview = useMatchRunPreview(run.id, request, open && !readOnly && autoReady);
+  // Not asked while the runner is known to be working (it would refuse); asked
+  // again once it is done.
+  const preview = useMatchRunPreview(
+    run.id,
+    request,
+    open && !readOnly && autoReady && !runnerBusy,
+  );
   const count = preview.data?.apply_count;
+  // Another run started since this one finished (refused as the apply would be):
+  // said as the runner's own busy line, and asked again until it is done.
+  const previewBusy = matchRunBusy(preview.error);
   // Done can close an automatic review with no held books chosen, or a refresh
   // with nothing to change. The server's preview has confirmed the empty apply.
   const finishEmpty = (run.auto || run.mode === 'refresh') && autoReady && count === 0;
@@ -623,7 +633,7 @@ function ReviewDialog({
         {open ? (
           <>
             <DialogBody className="flex flex-col gap-4">
-              {runnerBusy && !readOnly ? (
+              {(runnerBusy || previewBusy) && !readOnly ? (
                 <p role="status" className="text-[13px] text-muted-foreground">
                   {t('errors.matchRunBusy')}
                 </p>
@@ -668,7 +678,7 @@ function ReviewDialog({
                   onRetry={() => void autoItems.refetch()}
                 />
               ) : null}
-              {preview.isError ? (
+              {preview.isError && !previewBusy ? (
                 <QueryError
                   title={t('health.bulkMatch.countError')}
                   error={preview.error}

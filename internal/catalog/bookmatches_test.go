@@ -1546,3 +1546,96 @@ func TestRevertCommunityTitleLocksTheFiles(t *testing.T) {
 		t.Errorf("a revert onto an over-long title left %d overrides, want a plain revert", n)
 	}
 }
+
+// TestEditWrittenOnlyIfBasisHolds: an edit carrying the basis a match proposal
+// was planned against (the dialog's Accept, server#607) is written while the
+// book is still as it was then, and refused, writing nothing, once another edit,
+// a match or a revert changed it. A cover set in between is no change (the
+// dialog takes its cover before a match accepted alone), and an edit with no
+// basis is written as before.
+func TestEditWrittenOnlyIfBasisHolds(t *testing.T) {
+	t.Parallel()
+	c, ctx := newTestCatalog(t)
+	lib, _ := c.CreateLibrary(ctx, Library{Name: "L", Root: t.TempDir()})
+	const p = "A/Book"
+	if _, err := c.UpsertBook(ctx, scannedBook(lib.ID, p)); err != nil {
+		t.Fatal(err)
+	}
+	state := func() *MatchState {
+		t.Helper()
+		st, err := c.BookMatchState(ctx, lib.ID, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+	basis := func() string { t.Helper(); return state().Basis() }
+	accept := func(title, basis string) error {
+		return c.EditBook(ctx, lib.ID, p, BookEdit{
+			Set: map[string]string{FieldTitle: title}, Match: &MatchAnchor{WorkID: "w"},
+			Source: SourceCommunity, IfBasis: basis,
+		})
+	}
+	edited := func(set map[string]string, revert ...string) {
+		t.Helper()
+		if err := c.EditBook(ctx, lib.ID, p, BookEdit{Set: set, Revert: revert}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := basis()
+	if again := basis(); again != read || read == "" {
+		t.Fatalf("basis = %q then %q, want the same, non-empty", read, again)
+	}
+	if err := c.SetCover(ctx, lib.ID, p, pngBytes, 0, SourceEdited); err != nil {
+		t.Fatal(err)
+	}
+	if got := basis(); got != read {
+		t.Fatalf("a cover changed the basis: %q -> %q", read, got)
+	}
+
+	// In order: the match leaves a community title, which the last case types
+	// in again by hand (the same text, now the admin's own).
+	for _, tc := range []struct {
+		name   string
+		change func()
+	}{
+		{"an edit", func() { edited(map[string]string{FieldNarrator: "Other Tab"}) }},
+		{"a revert", func() { edited(nil, FieldNarrator) }},
+		{"a match", func() { anchorBook(t, c, ctx, lib.ID, p, "hand-work") }},
+		{"the same text typed in", func() { edited(map[string]string{FieldTitle: "Community Title"}) }},
+		// Retagged under the title's edit: the value shown is the same, but a
+		// revert the proposal planned would go back to another title.
+		{"a rescan the edit hides", func() {
+			b := scannedBook(lib.ID, p)
+			b.Title = "Retagged Name"
+			if _, err := c.UpsertBook(ctx, b); err != nil {
+				t.Fatal(err)
+			}
+			if fv := state().Fields[FieldTitle]; fv.Value != "Community Title" || fv.Scanned != "Retagged Name" {
+				t.Fatalf("after the rescan the title is %+v, want the edit over the new tag", fv)
+			}
+		}},
+	} {
+		read = basis()
+		tc.change()
+		if err := accept("Stale", read); !errors.Is(err, ErrBookChanged) {
+			t.Fatalf("after %s: err = %v, want ErrBookChanged", tc.name, err)
+		}
+		if st := state(); st.Fields[FieldTitle].Value == "Stale" || st.Anchor.WorkID == "w" {
+			t.Fatalf("after %s: the refused edit wrote %+v", tc.name, st)
+		}
+	}
+	if err := accept("Current", basis()); err != nil {
+		t.Fatalf("accept with the current basis = %v", err)
+	}
+	if st := state(); st.Fields[FieldTitle].Value != "Current" || st.Anchor.WorkID != "w" {
+		t.Fatalf("accept with the current basis wrote %+v", st)
+	}
+	edited(map[string]string{FieldNarrator: "Since"})
+	if err := accept("No basis", ""); err != nil {
+		t.Fatalf("accept with no basis = %v", err)
+	}
+	if st := state(); st.Fields[FieldTitle].Value != "No basis" {
+		t.Fatalf("accept with no basis wrote %+v", st)
+	}
+}

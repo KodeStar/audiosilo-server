@@ -1047,6 +1047,7 @@
   "book.match.coverFailedFieldsTaken": "Die Felder wurden übernommen, aber das Cover konnte nicht geladen werden.",
   "book.match.matchFailedCoverTaken": "Das Cover wurde übernommen, aber der Abgleich wurde nicht gespeichert.",
   "book.match.compareError": "Der Vergleich wurde nicht geladen",
+  "book.match.changedSince": "Dieses Buch wurde geändert, seit der Vorschlag erstellt wurde. Prüfe den Vorschlag noch einmal.",
   "books.heading": "Bücher",
   "books.recent.title": "Neu hinzugefügt",
   "books.recent.thisWeek_one": "{{formatted}} diese Woche",

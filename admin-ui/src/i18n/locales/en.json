@@ -1047,6 +1047,7 @@
   "book.match.coverFailedFieldsTaken": "The fields were accepted, but the cover couldn't be fetched.",
   "book.match.matchFailedCoverTaken": "The cover was taken, but the match wasn't recorded.",
   "book.match.compareError": "The comparison didn't load",
+  "book.match.changedSince": "This book changed since the proposal was made. Check the proposal again.",
   "books.heading": "Books",
   "books.recent.title": "Recently added",
   "books.recent.thisWeek_one": "{{formatted}} this week",
