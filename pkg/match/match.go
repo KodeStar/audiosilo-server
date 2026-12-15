@@ -29,7 +29,6 @@ package match
 import (
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -97,7 +96,7 @@ type qNums struct {
 	vetoOK bool
 	conf   float64
 	confOK bool
-	span   [2]float64 // the span of volumes a bare title states (bareSpan)
+	span   [2]float64 // the span of volumes a bare title states (bareNums)
 	spanOK bool
 }
 
@@ -145,9 +144,9 @@ type prepBook struct {
 	ownDone bool // the bare branch under the candidate's own (non-blank) series
 	bare    bool // bareTitle(b.Title, b.Series, opts)
 	veto    float64
-	vetoOK  bool // bareSeq(b.Title, b.Series), made when bare
+	vetoOK  bool
 	span    [2]float64
-	spanOK  bool // bareSpan(b.Title, b.Series), made when bare
+	spanOK  bool // bareNums(b.Title, b.Series), made when bare
 
 	lowerDone  bool
 	lowerTitle string // strings.ToLower(b.Title)
@@ -225,8 +224,7 @@ func (x *Index) own(i int) *prepBook {
 		b := &x.books[i]
 		p.bare = len(tokenize(x.residual(i))) == 0
 		if p.bare {
-			p.veto, p.vetoOK = bareSeq(b.Title, b.Series)
-			p.span, p.spanOK = bareSpan(b.Title, b.Series)
+			p.veto, p.vetoOK, p.span, p.spanOK = bareNums(b.Title, b.Series)
 		}
 		p.ownDone = true
 	}
@@ -313,14 +311,19 @@ func (x *Index) BestScore(q Query) (int, float64, bool) {
 		qForms      []string // SeriesForms(q.Series), made when first needed
 		qFormsDone  bool
 		ownNums     qNums
-		qExact      string // Options.ExactTitle's key ("" = the rule is off for q)
+		qExact      string  // Options.ExactTitle's key ("" = the rule is off for q)
+		qTitleSeq   float64 // SeqFromTitle of the bracket-free title, under titleRule
+		qTitleSeqOK bool
+		qTitleSpan  bool // the title states a span of volumes, under titleRule
 		linkMemo    map[string]candLink
 	)
 	numsUnder := func(seriesRef string) qNums {
 		n := qNums{bare: bareTitle(q.Title, seriesRef, o)}
-		n.veto, n.vetoOK = bareSeq(q.Title, seriesRef)
+		var span [2]float64
+		var spanOK bool
+		n.veto, n.vetoOK, span, spanOK = bareNums(q.Title, seriesRef)
 		if n.bare {
-			n.span, n.spanOK = bareSpan(q.Title, seriesRef)
+			n.span, n.spanOK = span, spanOK
 			// A bare title's own number, else the sequence column it was scanned with.
 			n.conf, n.confOK = n.veto, n.vetoOK
 			if !n.confOK {
@@ -335,6 +338,10 @@ func (x *Index) BestScore(q Query) (int, float64, bool) {
 		return n
 	}
 
+	// Under the default options a query with no sequence column is judged on the
+	// numbers its title states against a series-named candidate (the seriesOnly
+	// rule below); they depend on the query alone, so they are read once.
+	titleRule := !o.WordlessFallback && !q.HasSequence
 	best, bestScore := -1, 0.0
 	for i := range books {
 		if !personMatch(x.gate(i), qa, qNarr) {
@@ -354,6 +361,10 @@ func (x *Index) BestScore(q Query) (int, float64, bool) {
 			// sibling volume.
 			if o.ExactTitle && (qSeries == "" || !ownNums.bare) {
 				qExact = exactTitleKey(q.Title)
+			}
+			if titleRule {
+				qTitleSeq, qTitleSeqOK = SeqFromTitle(stripParenGroups(q.Title), q.Series)
+				_, _, qTitleSpan = volumeSpan(stripSeries(q.Title, q.Series))
 			}
 			// Candidate lists repeat a series across its volumes, and this
 			// derivation depends only on (q.Title, b.Series), so it is memoized
@@ -445,8 +456,7 @@ func (x *Index) BestScore(q Query) (int, float64, bool) {
 					p := x.own(i)
 					bVetoSeq, bVetoOK, bSpan, bSpanOK = p.veto, p.vetoOK, p.span, p.spanOK
 				} else {
-					bVetoSeq, bVetoOK = bareSeq(b.Title, bSeriesRef)
-					bSpan, bSpanOK = bareSpan(b.Title, bSeriesRef)
+					bVetoSeq, bVetoOK, bSpan, bSpanOK = bareNums(b.Title, bSeriesRef)
 				}
 				bConf, bConfOK = bVetoSeq, bVetoOK
 				if !bConfOK {
@@ -510,11 +520,11 @@ func (x *Index) BestScore(q Query) (int, float64, bool) {
 					bSeq = 1
 				}
 				vSeq, vOK := qSeq, qHasSeq
-				if !o.WordlessFallback && !q.HasSequence {
+				if titleRule {
 					// Under the default options a number the query's title states
 					// vetoes only outside its brackets: "Dune (2021 Edition)" is no
 					// volume 2021, "The Mayor of Noobtown 2" is volume 2.
-					vSeq, vOK = SeqFromTitle(stripParenGroups(q.Title), q.Series)
+					vSeq, vOK = qTitleSeq, qTitleSeqOK
 				}
 				if vOK && !seqEqual(bSeq, vSeq) {
 					continue
@@ -522,7 +532,7 @@ func (x *Index) BestScore(q Query) (int, float64, bool) {
 				// A span of numbers in the query's title ("The Expanse 1-3", "(Books
 				// 1-3)") is a pack of volumes, never the candidate alone: its first
 				// number agreeing is no evidence either.
-				if !o.WordlessFallback && !q.HasSequence && titleSpan.MatchString(stripSeries(q.Title, q.Series)) {
+				if titleRule && qTitleSpan {
 					continue
 				}
 				// A query naming more than the series ("The Expanse Box Set", "...:
@@ -793,23 +803,26 @@ func isAlnumRune(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r)
 // rune that case-folds onto a keyword's letter (ſ, K).
 var markerSeq = regexp.MustCompile(`(?i)\b(?:book|bk|vol|volume|part|pt|episode|ep|#)\s*\.?\s*(\d+(?:\.\d+)?)\b`)
 
-// bareSeq derives the volume number of a bare "series + number" title from its
-// explicit marker ("… Volume 9") or, failing that, from a residual that is nothing
-// but the number ("Series Name 3"). It states a number the title itself spells
-// out, so it never grabs an incidental one (a "(2015)" year, a digit-named series
-// like "86") - which is what makes it, and only it, safe to veto a match on (see
-// bookSeqRef for the untrustworthy alternatives).
-func bareSeq(title, series string) (float64, bool) {
+// bareNums reads a bare "series + number" title once its series is out. veto is
+// the volume number from its explicit marker ("… Volume 9") or, failing that,
+// from a residual that is nothing but the number ("Series Name 3"). It states a
+// number the title itself spells out, so it never grabs an incidental one (a
+// "(2015)" year, a digit-named series like "86") - which is what makes it, and
+// only it, safe to veto a match on (see bookSeqRef for the untrustworthy
+// alternatives). span is the span of volumes the title states ("Dragon Heart
+// 1-3" in series "Dragon Heart"): a pack of them, never one.
+func bareNums(title, series string) (veto float64, vetoOK bool, span [2]float64, spanOK bool) {
 	t := stripSeries(title, series)
+	span, _, spanOK = volumeSpan(t)
 	if v, ok := findMarker(t); ok {
-		return v, true
+		return v, true, span, spanOK
 	}
 	if s := tidyTitle(t); isAllDigits(s) {
-		if v, err := strconv.ParseFloat(s, 64); err == nil {
-			return v, true
+		if v, ok := parseNumber(s); ok {
+			return v, true, span, spanOK
 		}
 	}
-	return 0, false
+	return 0, false, span, spanOK
 }
 
 // stripSeries removes every spelling of the series name (SeriesForms) from a
@@ -857,17 +870,10 @@ func volumeSpan(t string) (span [2]float64, at int, ok bool) {
 	// Two runs of 1-3 digits, titleSpan's, each always a number.
 	for i, part := range strings.FieldsFunc(m, func(r rune) bool { return r < '0' || r > '9' }) {
 		if i < len(span) {
-			span[i], _ = strconv.ParseFloat(part, 64)
+			span[i], _ = parseNumber(part)
 		}
 	}
 	return span, loc[0], true
-}
-
-// bareSpan is the span of volumes a bare title states once its series is out
-// ("Dragon Heart 1-3" in series "Dragon Heart"): a pack of them, never one.
-func bareSpan(title, series string) ([2]float64, bool) {
-	span, _, ok := volumeSpan(stripSeries(title, series))
-	return span, ok
 }
 
 // bookSeqRef is a candidate's volume number: its SeriesIndex column, else the
@@ -876,7 +882,7 @@ func bareSpan(title, series string) ([2]float64, bool) {
 // Heart 3" yields its number). CONFIRM-GRADE ONLY - never veto on it. Both
 // sources carry junk in real libraries: SeriesIndex is parsed from folder
 // shortcodes ("1PL02 - …" yields 1) or numbers a franchise rather than the
-// series, and SeqFromTitle grabs incidental numbers (a "(2015)" year). bareSeq
+// series, and SeqFromTitle grabs incidental numbers (a "(2015)" year). bareNums
 // is the only number trustworthy enough to disqualify a match.
 func bookSeqRef(b Book, seriesRef string) (float64, bool) {
 	if b.SeriesIndex > 0 {
@@ -1056,7 +1062,11 @@ var genreFluff = map[string]bool{
 }
 
 // formatFluff are the fluff words that say what a release is rather than its
-// genre. "series" is fluff only beside genre words alone ("A GameLit Dark
+// genre. Words naming a pack ("The Complete Collection", "Omnibus", "An
+// Anthology") are deliberately in no fluff list: such a tail is what tells a box
+// set from the series' first book, so it stays (dropped, "Dragon Heart: The
+// Complete Collection" was the bare series name, which volume 1 claims,
+// server#608). "series" is fluff only beside genre words alone ("A GameLit Dark
 // Adventure Series", "An Epic Fantasy Series"): with any of these ("An Audible
 // Original Series"), or alone ("Series 1-3"), the tail stays. Measured on
 // audiosilo-meta's 259k distinct work titles (#41): with "series" and "dark", 42
@@ -1065,18 +1075,10 @@ var formatFluff = map[string]bool{
 	"audible": true, "original": true, "dramatized": true, "adaptation": true, "edition": true,
 }
 
-// packWords name a release holding several books. A tail with one ("The Complete
-// Collection", "Omnibus", "An Anthology") is what tells a box set from the
-// series' first book, so it always stays: dropped, "Dragon Heart: The Complete
-// Collection" was the bare series name, which volume 1 claims (server#608).
-var packWords = map[string]bool{
-	"omnibus": true, "complete": true, "collection": true, "anthology": true,
-}
-
 // dropGenreSubtitle removes a trailing ": …" or " - …" segment whose significant
 // words are all genre/format fluff. It only fires when the whole tail is fluff, so a
 // real subtitle ("An Unexpected Journey", "Seventh Bridge to the Heavens") is kept,
-// and never on a tail naming a pack (packWords).
+// and never on a tail naming a pack (see formatFluff).
 func dropGenreSubtitle(s string) string {
 	sep := strings.LastIndex(s, ": ")
 	if d := strings.LastIndex(s, " - "); d > sep {
@@ -1091,8 +1093,6 @@ func dropGenreSubtitle(s string) string {
 		case len(w) < 2 || titleStopwords[w]:
 		case w == "series":
 			series = true
-		case packWords[w]:
-			return s
 		case formatFluff[w]:
 			any, format = true, true
 		case genreFluff[w]:
