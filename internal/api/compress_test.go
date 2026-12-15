@@ -191,14 +191,21 @@ func TestCompressLeavesOtherAnswers(t *testing.T) {
 // TestCompressExclusions: the request half of the rule. Only a route registered
 // with compressJSON is compressed, and only its GET (or HEAD) without a Range:
 // never a write (every credential is minted by one), a credential read
-// (/auth/tokens), the media (stream, cover, ebook, /meta/cover, a backup's
-// download, the Upcoming covers and the calendar feed), the Bridge's routes (the
-// long-poll claim) or a path no route opted in for (an unknown one's 404 too),
-// however large the JSON.
+// (/auth/tokens, /me/reader-tokens), the media (stream, cover, ebook,
+// /meta/cover, a backup's download, the Upcoming covers and the calendar feed),
+// the Bridge's routes (the long-poll claim), KOReader's /kosync routes (an
+// e-reader token's own, never opted in) or a path no route opted in for (an
+// unknown one's 404 too), however large the JSON. A kosync row carries a live
+// e-reader key, so it reaches the handler: a 401 from requireReaderAuth would
+// answer identity whatever the registration wraps.
 func TestCompressExclusions(t *testing.T) {
 	t.Parallel()
 	e := newTestEnv(t)
 	tok := adminSession(t, e)
+	_, secret := mintReader(t, e, tok, "Kobo")
+	revokeID, _ := mintReader(t, e, tok, "Old Kobo")
+	reader := map[string]string{"X-Auth-User": "reader", "X-Auth-Key": auth.ReaderKey(secret)}
+	pull := "/kosync/syncs/progress/" + strings.Repeat("ab", 16)
 	for _, c := range []struct {
 		method, path string
 		headers      map[string]string
@@ -228,11 +235,18 @@ func TestCompressExclusions(t *testing.T) {
 		{"POST", "/api/v1/demo/session", nil, false},
 		{"POST", "/api/v1/admin/covers", nil, false},
 		{"PUT", "/api/v1/me/queue", nil, false},
+		{"POST", "/api/v1/me/reader-tokens", nil, false},
+		{"DELETE", fmt.Sprintf("/api/v1/me/reader-tokens/%d", revokeID), nil, false},
+		{"POST", "/kosync/users/create", nil, false},
+		{"PUT", "/kosync/syncs/progress", reader, false},
 		{"HEAD", "/api/v1/libraries/1/books", nil, true},
 		{"HEAD", "/api/v1/libraries/1/stream", nil, false},
 		{"HEAD", "/api/v1/libraries/1/ebook", nil, false},
 		{"HEAD", "/api/v1/admin/backups/audiosilo-2026.db", nil, false},
 		{"HEAD", "/api/v1/auth/tokens", nil, false},
+		{"HEAD", "/api/v1/me/reader-tokens", nil, false},
+		{"HEAD", "/kosync/users/auth", reader, false},
+		{"HEAD", pull, reader, false},
 		{"HEAD", bridgeClaimPath, nil, false},
 		{"HEAD", "/api/v1/me/upcoming/releases.ics", nil, false},
 		{"HEAD", "/api/v1/me/upcoming/cover", nil, false},
@@ -253,6 +267,9 @@ func TestCompressExclusions(t *testing.T) {
 		{"GET", "/api/v1/admin/backups/audiosilo-2026.db", nil, false},
 		{"GET", "/api/v1/podcasts/discovery/artwork", nil, false},
 		{"GET", "/api/v1/podcasts/opml/export", nil, false},
+		{"GET", "/api/v1/me/reader-tokens", nil, false},
+		{"GET", "/kosync/users/auth", reader, false},
+		{"GET", pull, reader, false},
 		{"GET", "/api/v1/future-credential", nil, false},
 		{"GET", "/api/v1/bridge/jobs/next", nil, false},
 		{"GET", "/api/v1/bridge/libraries/1/book", nil, false},
@@ -262,11 +279,14 @@ func TestCompressExclusions(t *testing.T) {
 		{"GET", "/healthz", nil, false},
 	} {
 		resp, _ := e.raw(t, c.method, c.path, tok, true, c.headers)
+		if c.headers["X-Auth-Key"] != "" && resp.StatusCode == http.StatusUnauthorized {
+			t.Errorf("%s %s: the e-reader key was refused", c.method, c.path)
+		}
 		// Even a small JSON answer on an opted-in route advertises its coding.
 		if got := strings.HasPrefix(resp.Header.Get("Content-Type"), "application/json") && hasVaryAE(resp.Header); got != c.want {
 			t.Errorf("%s %s %v: status %d, headers %v, want compression eligible %v", c.method, c.path, c.headers, resp.StatusCode, resp.Header, c.want)
 		}
-		if !c.want && resp.Header.Get("Content-Encoding") == "gzip" && strings.HasPrefix(c.path, "/api/") {
+		if !c.want && resp.Header.Get("Content-Encoding") == "gzip" && (strings.HasPrefix(c.path, "/api/") || strings.HasPrefix(c.path, kosyncPath)) {
 			t.Errorf("%s %s unexpectedly gzipped", c.method, c.path)
 		}
 	}

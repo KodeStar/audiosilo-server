@@ -1101,7 +1101,8 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   `compressJSON` acts only on a GET (or its HEAD, which so carries the GET's `Vary` and
   `Content-Encoding`) without a Range or Upgrade header. Opt in only a reviewed JSON read: never
   a route that returns a credential (BREACH: every credential is minted by a POST, and
-  `GET /auth/tokens`, the Bridge's routes and the Upcoming calendar link stay out), and never a
+  `GET /auth/tokens`, `GET /me/reader-tokens`, the `/kosync` routes, the Bridge's routes and the
+  Upcoming calendar link stay out), and never a
   stream (media, a file download, a long poll, anything that flushes; the library
   export is JSON and opts in): `gzipWriter` has no Flush and holds the first 1 KiB back. A route
   that stays out has a `TestCompressExclusions` row
