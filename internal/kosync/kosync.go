@@ -99,14 +99,16 @@ type Place struct {
 const DefaultDevice = "AudioSilo"
 
 // book is the book a document id names for who, opened from the index: nil
-// when no book in who's scope has it (the document is unknown to them).
+// when no book in who's scope has it (the document is unknown to them). who's
+// scopes are read first, whether or not any book has the id, so a document in
+// a library outside them costs what one no book has does.
 func (s *Service) book(ctx context.Context, who Reader, document string) (*catalog.Library, *catalog.Book, error) {
-	matches, err := s.cat.BooksByEbookHash(ctx, document)
-	if err != nil || len(matches) == 0 {
-		return nil, nil, err
-	}
 	scopes, err := s.cat.CallerScopes(ctx, who.Caller)
 	if err != nil {
+		return nil, nil, err
+	}
+	matches, err := s.cat.BooksByEbookHash(ctx, document)
+	if err != nil || len(matches) == 0 {
 		return nil, nil, err
 	}
 	m, err := s.cat.PickKosyncBook(ctx, who.Caller.ID, scopes, matches)
