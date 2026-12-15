@@ -533,6 +533,41 @@ func TestSeqFromTitle(t *testing.T) {
 	}
 }
 
+func TestPackOf(t *testing.T) {
+	span13 := Pack{Span: [2]float64{1, 3}, HasSpan: true}
+	cases := []struct {
+		title  string
+		series []string
+		want   Pack
+		ok     bool
+	}{
+		// server#608's live book, with its series, with none, and in its folder's.
+		{"Dragon Heart 1-3", []string{"Dragon Heart"}, span13, true},
+		{"Dragon Heart 1-3", nil, span13, true},
+		{"Dragon Heart 1-3", []string{"", "Dragon Heart"}, span13, true},
+		{"The Expanse: Books 01 – 03", []string{"The Expanse"}, span13, true},
+		{"Dragon Heart: The Complete Collection", []string{"Dragon Heart"}, Pack{}, true},
+		{"The Expanse Box Set", nil, Pack{}, true},
+		{"Mistborn Omnibus", nil, Pack{}, true},
+		{"Harry Potter: The Complete Series", nil, Pack{}, true},
+		// One volume, whatever other numbers it carries.
+		{"Dragon Heart 1", []string{"Dragon Heart"}, Pack{}, false},
+		{"Dragon Heart - Book 1: Stone Will", []string{"Dragon Heart Series"}, Pack{}, false},
+		{"Dragon Heart 4: Parts 1-2", []string{"Dragon Heart"}, Pack{}, false},
+		{"The War 1914-18", nil, Pack{}, false},
+		{"The Collection", nil, Pack{}, false},
+	}
+	for _, tc := range cases {
+		got, ok := PackOf(tc.title, tc.series...)
+		if ok != tc.ok || got != tc.want {
+			t.Errorf("PackOf(%q, %q) = %v,%v want %v,%v", tc.title, tc.series, got, ok, tc.want, tc.ok)
+		}
+	}
+	if !span13.Same(Pack{}) || !span13.Same(span13) || span13.Same(Pack{Span: [2]float64{4, 6}, HasSpan: true}) {
+		t.Error("Same: a box set by name is any pack, two spans the same span")
+	}
+}
+
 func TestNormalize(t *testing.T) {
 	cases := map[string]string{
 		"L. A. McBride":     "lamcbride",

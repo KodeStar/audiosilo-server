@@ -121,12 +121,13 @@ func (q MatchQuery) limit() int {
 }
 
 // askLimit is how many hits Candidates asks works/match for: limit, and for a
-// run's BestOnly one more while the other-language rule may leave one out
-// (titleLanguage), so the work behind a listing left out still stands as the
-// runner-up the best's lead is read from (matchrun.Classify), rather than no
-// runner-up at all. The answer is cut back to limit.
+// run's BestOnly one more while a rule may leave one out (the other-language
+// rule's titleLanguage, the pack rule's bookPack), so the work behind a listing
+// left out still stands as the runner-up the best's lead is read from
+// (matchrun.Classify), rather than no runner-up at all. The answer is cut back
+// to limit.
 func (q MatchQuery) askLimit() int {
-	if q.BestOnly && q.titleLanguage() != "" {
+	if _, pack := q.bookPack(); q.BestOnly && (q.titleLanguage() != "" || pack) {
 		return q.limit() + 1
 	}
 	return q.limit()
@@ -720,8 +721,12 @@ func (s *Service) Candidates(ctx context.Context, q MatchQuery) ([]MatchCandidat
 			}
 		}
 	}
-	if lang := q.titleLanguage(); lang != "" {
-		cands = slices.DeleteFunc(cands, func(c MatchCandidate) bool { return otherLanguageListing(&c, lang) })
+	lang := q.titleLanguage()
+	pack, isPack := q.bookPack()
+	if lang != "" || isPack {
+		cands = slices.DeleteFunc(cands, func(c MatchCandidate) bool {
+			return otherLanguageListing(&c, lang) || isPack && packVolume(&c, pack)
+		})
 	}
 	slices.SortStableFunc(cands, func(a, b MatchCandidate) int {
 		return compareMatches(a.Score, a.IdentifierHit(), b.Score, b.IdentifierHit())
@@ -766,6 +771,64 @@ func otherLanguageListing(c *MatchCandidate, lang string) bool {
 	}
 	cl := NormalizeLanguage(c.Language)
 	return cl != "" && cl != lang
+}
+
+// bookPack is the pack of volumes the book states (match.PackOf): its title's or
+// its folder's ("Dragon Heart 1-3", "The Complete Collection"), or a range its
+// series position is (books 1-3), for packVolume. ok is false when it states
+// none, or the admin typed a search (the dialog then lists what it finds).
+func (q MatchQuery) bookPack() (pack match.Pack, ok bool) {
+	if strings.TrimSpace(q.Text) != "" {
+		return pack, false
+	}
+	if metadata.ValidSeriesRange(q.SeriesIndex, q.SeriesIndexEnd) {
+		return match.Pack{Span: [2]float64{q.SeriesIndex, q.SeriesIndexEnd}, HasSpan: true}, true
+	}
+	p := metadata.ReadPathLayout(q.Path, q.IsFolder)
+	_, folderSeries := metadata.SplitSeriesIndex(p.Series)
+	for _, title := range []string{q.Title, p.Title} {
+		if pack, ok = match.PackOf(title, q.Series, folderSeries); ok {
+			return pack, true
+		}
+	}
+	return pack, false
+}
+
+// packVolume reports whether c is a single volume of the series of a book that
+// states pack, a pack of its volumes (bookPack). Candidates leaves it out
+// (server#608): metaserve reads the span's first number as the book's volume, so
+// "Dragon Heart 1-3" at volume 1's length was proposed as "Dragon Heart - Book
+// 1: Stone Will" at 91, its series position credited and its runtime exact. A
+// candidate that is itself the same pack (its title, subtitle or series position
+// stating it), an identifier hit, one metaserve does not tie to the book's
+// series, or a stub whose details were not read is kept.
+func packVolume(c *MatchCandidate, pack match.Pack) bool {
+	if c.Reasons == nil || c.IdentifierHit() || c.Title == "" {
+		return false
+	}
+	if s := c.Reasons.Series; s != "position" && s != "name" && s != "conflict" {
+		return false
+	}
+	own, isPack := candidatePack(c)
+	return !isPack || !own.Same(pack)
+}
+
+// candidatePack is the pack of volumes c is, as bookPack reads a book: a range
+// position in one of its series, else its title or subtitle stating one.
+func candidatePack(c *MatchCandidate) (match.Pack, bool) {
+	names := make([]string, 0, len(c.Series))
+	for _, s := range c.Series {
+		if start, end, ok := ParseSpan(s.Position); ok && end > start {
+			return match.Pack{Span: [2]float64{start, end}, HasSpan: true}, true
+		}
+		names = append(names, s.Name)
+	}
+	for _, t := range []string{c.Title, c.Subtitle} {
+		if pack, ok := match.PackOf(t, names...); ok {
+			return pack, true
+		}
+	}
+	return match.Pack{}, false
 }
 
 // workCandidates is Candidates' answer for MatchQuery.WorkID: the work id names,
@@ -843,7 +906,7 @@ func setDefaultRecording(c *MatchCandidate, q MatchQuery) {
 // fewest requests, except that a failed read is an outage. The hits are put in
 // Candidates' order first, as the best is the one the details are for. A best that
 // is gone (ErrNotFound: a work dropped since the index was built), or one
-// Candidates leaves out (otherLanguageListing), gives way to the next; a best that
+// Candidates leaves out (otherLanguageListing, packVolume), gives way to the next; a best that
 // can't be read for any other reason is an outage at once (server#306). Standing the next in for it would record a weaker work as the
 // book's match while the service is down: the run would read an outage as a match,
 // or, the next being a stub that asks nothing, as no match.
@@ -852,6 +915,7 @@ func (s *Service) bestCandidates(ctx context.Context, q MatchQuery, hits []match
 		return compareMatches(a.score, a.reasons.Identifier != "", b.score, b.reasons.Identifier != "")
 	})
 	lang := q.titleLanguage()
+	pack, isPack := q.bookPack()
 	for i, h := range hits {
 		best, err := s.bestCandidate(ctx, q, h, asin)
 		if errors.Is(err, ErrNotFound) {
@@ -860,7 +924,7 @@ func (s *Service) bestCandidates(ctx context.Context, q MatchQuery, hits []match
 		if err != nil {
 			return nil, err
 		}
-		if otherLanguageListing(best, lang) {
+		if otherLanguageListing(best, lang) || isPack && packVolume(best, pack) {
 			continue // as Candidates leaves it out; the next is the best
 		}
 		// At most limit: the one more askLimit asked for stands in only for a

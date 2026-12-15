@@ -852,12 +852,54 @@ var titleSpan = regexp.MustCompile(`(?:^|[^\p{L}\p{N}])\d{1,3}\s*[-–]\s*\d{1,3
 // first volume, server#608).
 func SeqFromTitle(title, series string) (float64, bool) {
 	t := stripSeries(title, series)
-	if _, at, ok := volumeSpan(t); ok {
-		if _, before := findFirstNumber(t[:at]); !before {
-			return 0, false
-		}
+	if _, ok := leadingSpan(t); ok {
+		return 0, false
 	}
 	return findFirstNumber(t)
+}
+
+// leadingSpan is the span of volumes t states (volumeSpan) when it is t's first
+// number: "Book 2: Days 1-3" is volume 2, not a pack.
+func leadingSpan(t string) ([2]float64, bool) {
+	span, at, ok := volumeSpan(t)
+	if !ok {
+		return span, false
+	}
+	if _, before := findFirstNumber(t[:at]); before {
+		return span, false
+	}
+	return span, true
+}
+
+// Pack is a pack of volumes a title states (PackOf). Span is the span it names
+// ("Dragon Heart 1-3": 1 to 3) when HasSpan; a box set by name alone names none.
+type Pack struct {
+	Span    [2]float64
+	HasSpan bool
+}
+
+// Same reports whether p and o may be one pack: the same span when both name
+// one, else any two packs.
+func (p Pack) Same(o Pack) bool { return !p.HasSpan || !o.HasSpan || p.Span == o.Span }
+
+// packWords are the box-set forms a title names a pack of volumes by, the tails
+// dropGenreSubtitle keeps (formatFluff).
+var packWords = regexp.MustCompile(`(?i)\b(?:box(?:ed)?\s*set|omnibus|complete\s+(?:collection|series))\b`)
+
+// PackOf reports whether title, once every spelling of each series is out, states
+// a pack of volumes: a span that is its first number ("Dragon Heart 1-3", "Books
+// 1 – 3", which SeqFromTitle reads no volume from), or a box-set form ("Box
+// Set", "Omnibus", "The Complete Collection"). Such a title is no single volume
+// of the series (server#608).
+func PackOf(title string, series ...string) (Pack, bool) {
+	t := title
+	for _, s := range series {
+		t = stripSeries(t, s)
+	}
+	if span, ok := leadingSpan(t); ok {
+		return Pack{Span: span, HasSpan: true}, true
+	}
+	return Pack{}, packWords.MatchString(t)
 }
 
 // volumeSpan is the first span of volumes in t (titleSpan's), as its two numbers
