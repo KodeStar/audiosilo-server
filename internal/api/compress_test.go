@@ -196,8 +196,8 @@ func TestCompressLeavesOtherAnswers(t *testing.T) {
 // the Bridge's routes (the long-poll claim), KOReader's /kosync routes (an
 // e-reader token's own, never opted in) or a path no route opted in for (an
 // unknown one's 404 too), however large the JSON. A kosync row carries a live
-// e-reader key, so it reaches the handler: a 401 from requireReaderAuth would
-// answer identity whatever the registration wraps.
+// e-reader key, so it reaches the handler: requireReaderAuth's own 401, 429 or
+// 503 would answer identity whatever the registration wraps.
 func TestCompressExclusions(t *testing.T) {
 	t.Parallel()
 	e := newTestEnv(t)
@@ -278,8 +278,9 @@ func TestCompressExclusions(t *testing.T) {
 		{"GET", "/healthz", nil, false},
 	} {
 		resp, _ := e.raw(t, c.method, c.path, tok, true, c.headers)
-		if c.headers["X-Auth-Key"] != "" && resp.StatusCode == http.StatusUnauthorized {
-			t.Errorf("%s %s: the e-reader key was refused", c.method, c.path)
+		if c.headers["X-Auth-Key"] != "" && (resp.StatusCode == http.StatusUnauthorized ||
+			resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable) {
+			t.Errorf("%s %s: requireReaderAuth answered %d, the handler was not reached", c.method, c.path, resp.StatusCode)
 		}
 		// Even a small JSON answer on an opted-in route advertises its coding.
 		if got := strings.HasPrefix(resp.Header.Get("Content-Type"), "application/json") && hasVaryAE(resp.Header); got != c.want {
