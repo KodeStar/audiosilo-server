@@ -314,7 +314,7 @@ func (x *Index) BestScore(q Query) (int, float64, bool) {
 		qExact      string  // Options.ExactTitle's key ("" = the rule is off for q)
 		qTitleSeq   float64 // SeqFromTitle of the bracket-free title, under titleRule
 		qTitleSeqOK bool
-		qTitleSpan  bool // the title states a span of volumes, under titleRule
+		qTitleSpan  bool // the title states a span of volumes (a query with no sequence column)
 		linkMemo    map[string]candLink
 	)
 	numsUnder := func(seriesRef string) qNums {
@@ -364,6 +364,8 @@ func (x *Index) BestScore(q Query) (int, float64, bool) {
 			}
 			if titleRule {
 				qTitleSeq, qTitleSeqOK = SeqFromTitle(stripParenGroups(q.Title), q.Series)
+			}
+			if !q.HasSequence {
 				_, _, qTitleSpan = volumeSpan(stripSeries(q.Title, q.Series))
 			}
 			// Candidate lists repeat a series across its volumes, and this
@@ -531,8 +533,10 @@ func (x *Index) BestScore(q Query) (int, float64, bool) {
 				}
 				// A span of numbers in the query's title ("The Expanse 1-3", "(Books
 				// 1-3)") is a pack of volumes, never the candidate alone: its first
-				// number agreeing is no evidence either.
-				if titleRule && qTitleSpan {
+				// number agreeing is no evidence either. Under every option set:
+				// SeqFromTitle reads no number from a span (server#608), so under
+				// WordlessFallback nothing else would refuse "Dragon Heart 4-6".
+				if !q.HasSequence && qTitleSpan {
 					continue
 				}
 				// A query naming more than the series ("The Expanse Box Set", "...:

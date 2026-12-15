@@ -195,6 +195,17 @@ func TestBestPackNeverClaimsVolumeOne(t *testing.T) {
 			}
 		}
 	}
+	// Filed under another series name, a span is no volume 1 either: the
+	// series-named candidate's branch, where under WordlessFallback no number
+	// read from the span refuses it any more.
+	for _, o := range []Options{{}, ImportOptions()} {
+		for _, title := range []string{"Dragon Heart 1-3", "Dragon Heart 4-6", "Dragon Heart: Books 4-6"} {
+			other := Query{Title: title, Author: "Kirill Klevanski", Series: "Wolf Saga"}
+			if got, _, ok := BestWith(books[:1], other, o); ok {
+				t.Errorf("%q in another series under %+v claimed %q (%d)", title, o, books[0].Title, got)
+			}
+		}
+	}
 	// A query stating volume 1 still claims it.
 	vol1 := Query{Title: "Dragon Heart", Author: "Kirill Klevanski", Series: "Dragon Heart", Sequence: 1, HasSequence: true}
 	if _, ok := Best(books[1:], vol1); !ok {
