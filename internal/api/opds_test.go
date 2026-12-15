@@ -51,20 +51,22 @@ type testLink struct {
 }
 
 type testEntry struct {
-	Title    string   `xml:"title"`
-	ID       string   `xml:"id"`
-	Updated  string   `xml:"updated"`
-	Authors  []string `xml:"author>name"`
-	Language string   `xml:"http://purl.org/dc/terms/ language"`
-	Issued   string   `xml:"http://purl.org/dc/terms/ issued"`
-	Category []struct {
-		Scheme string `xml:"scheme,attr"`
-		Term   string `xml:"term,attr"`
-		Label  string `xml:"label,attr"`
-	} `xml:"category"`
-	Summary string     `xml:"summary"`
-	Content string     `xml:"content"`
-	Links   []testLink `xml:"link"`
+	Title    string         `xml:"title"`
+	ID       string         `xml:"id"`
+	Updated  string         `xml:"updated"`
+	Authors  []string       `xml:"author>name"`
+	Language string         `xml:"http://purl.org/dc/terms/ language"`
+	Issued   string         `xml:"http://purl.org/dc/terms/ issued"`
+	Category []testCategory `xml:"category"`
+	Summary  string         `xml:"summary"`
+	Content  string         `xml:"content"`
+	Links    []testLink     `xml:"link"`
+}
+
+type testCategory struct {
+	Scheme string `xml:"scheme,attr"`
+	Term   string `xml:"term,attr"`
+	Label  string `xml:"label,attr"`
 }
 
 // link is the href of the first link with rel ("" for none).
@@ -555,11 +557,7 @@ func TestOPDSNarration(t *testing.T) {
 	}
 	e := f.Entries[i]
 	if e.Title != "Unsouled" || !strings.HasPrefix(e.Summary, "Written from the narration.") ||
-		!slices.ContainsFunc(e.Category, func(c struct {
-			Scheme string `xml:"scheme,attr"`
-			Term   string `xml:"term,attr"`
-			Label  string `xml:"label,attr"`
-		}) bool {
+		!slices.ContainsFunc(e.Category, func(c testCategory) bool {
 			return c.Term == "from-the-narration" && c.Label == "From the narration"
 		}) {
 		t.Errorf("entry = %+v", e)
@@ -573,23 +571,19 @@ func TestOPDSNarration(t *testing.T) {
 	}
 }
 
-// opdsBulk is a library of n books with an ebook (and one without), each by
-// its own author, and a user's e-reader token granted it.
-func opdsBulk(t *testing.T, n int) (*testEnv, string) {
+// opdsLibEnv is a library named name holding books, and a user's e-reader
+// token granted it.
+func opdsLibEnv(t *testing.T, name string, books ...catalog.Book) (*testEnv, string) {
 	t.Helper()
 	e := newTestEnv(t)
 	ctx := context.Background()
-	lib, err := e.cat.CreateLibrary(ctx, catalog.Library{Name: "Bulk", Root: t.TempDir()})
+	lib, err := e.cat.CreateLibrary(ctx, catalog.Library{Name: name, Root: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i := range n + 1 {
-		rel := fmt.Sprintf("Book %03d", i)
-		b := &catalog.Book{LibraryID: lib.ID, RelPath: rel, IsFolder: true, Title: rel, Author: fmt.Sprintf("Author %03d", i)}
-		if i < n {
-			b.EbookFile = catalog.EbookReading{Path: rel + "/b.epub", Sig: "1:1:b.epub", Size: 1}
-		}
-		if _, err := e.cat.UpsertBook(ctx, b); err != nil {
+	for i := range books {
+		books[i].LibraryID = lib.ID
+		if _, err := e.cat.UpsertBook(ctx, &books[i]); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -599,6 +593,21 @@ func opdsBulk(t *testing.T, n int) (*testEnv, string) {
 	}
 	_, secret := mintReader(t, e, tok, "Kobo")
 	return e, secret
+}
+
+// opdsBulk is a library of n books with an ebook (and one without), each by
+// its own author, and a user's e-reader token granted it.
+func opdsBulk(t *testing.T, n int) (*testEnv, string) {
+	t.Helper()
+	books := make([]catalog.Book, n+1)
+	for i := range books {
+		rel := fmt.Sprintf("Book %03d", i)
+		books[i] = catalog.Book{RelPath: rel, IsFolder: true, Title: rel, Author: fmt.Sprintf("Author %03d", i)}
+		if i < n {
+			books[i].EbookFile = catalog.EbookReading{Path: rel + "/b.epub", Sig: "1:1:b.epub", Size: 1}
+		}
+	}
+	return opdsLibEnv(t, "Bulk", books...)
 }
 
 // TestOPDSPaging: 50 entries a page with first, previous (past the first) and
@@ -655,24 +664,11 @@ func TestOPDSPaging(t *testing.T) {
 // non-ASCII one rides as filename*.
 func TestOPDSHostileXML(t *testing.T) {
 	t.Parallel()
-	e := newTestEnv(t)
-	ctx := context.Background()
-	lib, err := e.cat.CreateLibrary(ctx, catalog.Library{Name: "L <&>", Root: t.TempDir()})
-	if err != nil {
-		t.Fatal(err)
-	}
 	title := `<b>Tom & "Jerry"</b> ]]> ` + "\u202e\u0639\u0631\u0628\u064a\x01\x1b end"
-	if _, err := e.cat.UpsertBook(ctx, &catalog.Book{LibraryID: lib.ID, RelPath: "A & <B>", IsFolder: true,
+	e, secret := opdsLibEnv(t, "L <&>", catalog.Book{RelPath: "A & <B>", IsFolder: true,
 		Title: title, Author: "O'Brien & <Sons>\x00", Series: "S <1> & \"2\"", SeriesIndex: 3, Language: "en\x7f",
 		Description: "Line one\x02\n<p>two</p> & \xff", Published: "1999-05",
-		EbookFile: catalog.EbookReading{Path: "A & <B>/b.epub", Sig: "1:1:b.epub", Size: 1}}); err != nil {
-		t.Fatal(err)
-	}
-	user, tok := newUserWithSession(t, e, "pat", false)
-	if err := e.cat.GrantWholeLibrary(ctx, user, lib.ID); err != nil {
-		t.Fatal(err)
-	}
-	_, secret := mintReader(t, e, tok, "Kobo")
+		EbookFile: catalog.EbookReading{Path: "A & <B>/b.epub", Sig: "1:1:b.epub", Size: 1}})
 	for _, p := range []string{"/opds/all", "/opds/new", "/opds/authors", "/opds/series", "/opds/search?q=jerry",
 		"/opds/series/books?name=" + url.QueryEscape("S <1> & \"2\""), "/opds/authors/books?name=" + url.QueryEscape("O'Brien & <Sons>\x00"),
 		"/opds/search.xml", "/opds/search?q=" + url.QueryEscape("<&>\x01")} {

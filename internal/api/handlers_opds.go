@@ -128,11 +128,10 @@ func (a *API) refuseOPDS(w http.ResponseWriter, r *http.Request, _ string, err e
 }
 
 // opdsScope is what an OPDS list reads: the caller's scopes (every books
-// library they reach, or the one ?library= names) and that query.
+// library they reach, or the one ?library= names).
 type opdsScope struct {
 	scopes []catalog.Scope
-	query  url.Values // {library} when scoped to one, else empty
-	lib    int64      // the library ?library= names, 0 for none
+	lib    int64 // the library ?library= names, 0 for none
 }
 
 // opdsScopeOf is the request's opdsScope: the token owner's scopes in books
@@ -144,15 +143,12 @@ func (a *API) opdsScopeOf(w http.ResponseWriter, r *http.Request) (opdsScope, bo
 	who.Podcasts = false // never a podcasts library: no ebooks there
 	scopes, err := a.cat.CallerScopes(r.Context(), who)
 	if err != nil {
-		if !requestGaveUp(r) {
-			a.log.Warn("opds scopes failed", "user", userFrom(r.Context()).ID, "err", err)
-		}
-		writePlain(w, http.StatusInternalServerError, "could not load the catalog")
+		a.opdsFailed(w, r, "scopes", err)
 		return opdsScope{}, false
 	}
 	raw := r.URL.Query().Get("library")
 	if raw == "" {
-		return opdsScope{scopes: scopes, query: url.Values{}}, true
+		return opdsScope{scopes: scopes}, true
 	}
 	id, err := strconv.ParseInt(raw, 10, 64)
 	s, ok := scopeIn(scopes, id)
@@ -160,7 +156,7 @@ func (a *API) opdsScopeOf(w http.ResponseWriter, r *http.Request) (opdsScope, bo
 		writePlain(w, http.StatusNotFound, "library not found")
 		return opdsScope{}, false
 	}
-	return opdsScope{scopes: []catalog.Scope{s}, query: url.Values{"library": {raw}}, lib: id}, true
+	return opdsScope{scopes: []catalog.Scope{s}, lib: id}, true
 }
 
 // opdsPageOf is ?page= (1-based, 1 when absent); 400 for anything else.
@@ -194,7 +190,7 @@ func opdsCount(n int) string {
 	return fmt.Sprintf("%d ebooks", n)
 }
 
-// opdsID is a feed or entry id under the scope (a library's own ids are its).
+// id is a feed or entry id under the scope (a library's own ids are its).
 func (s opdsScope) id(name string) string {
 	if s.lib != 0 {
 		return "urn:audiosilo:opds:library:" + strconv.FormatInt(s.lib, 10) + ":" + name
@@ -202,12 +198,18 @@ func (s opdsScope) id(name string) string {
 	return "urn:audiosilo:opds:" + name
 }
 
+// query is the scope's query: {library} when scoped to one, else empty.
+func (s opdsScope) query() url.Values {
+	if s.lib == 0 {
+		return url.Values{}
+	}
+	return url.Values{"library": {strconv.FormatInt(s.lib, 10)}}
+}
+
 // with is the scope's query plus key=value.
 func (s opdsScope) with(key, value string) url.Values {
-	q := url.Values{key: {value}}
-	if lib := s.query.Get("library"); lib != "" {
-		q.Set("library", lib)
-	}
+	q := s.query()
+	q.Set(key, value)
 	return q
 }
 
@@ -220,7 +222,6 @@ func (a *API) handleOPDSRoot(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	now := time.Now()
 	title, up := "AudioSilo", ""
 	var libs []catalog.EbookLibrary
 	if s.lib != 0 {
@@ -234,24 +235,24 @@ func (a *API) handleOPDSRoot(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		title, up = "AudioSilo: "+lib.Name, opdsPath
-	} else {
+	} else if len(s.scopes) > 1 { // a scope per library: a single one lists none
 		var err error
 		if libs, err = a.cat.EbookLibraries(r.Context(), s.scopes); err != nil {
 			a.opdsFailed(w, r, "libraries", err)
 			return
 		}
 	}
-	f := newOPDSFeed(opdsNavigation, s.id("root"), title, opdsPath, s.query, up, now)
-	stamp := now.UTC().Format(time.RFC3339)
-	f.nav(s.id("new"), "Recently added", "The newest ebooks", opdsHref(opdsPath+"/new", s.query, 0), opdsAcquisition, stamp)
-	f.nav(s.id("all"), "All ebooks", "Every ebook, by title", opdsHref(opdsPath+"/all", s.query, 0), opdsAcquisition, stamp)
-	f.nav(s.id("authors"), "Authors", "Ebooks by author", opdsHref(opdsPath+"/authors", s.query, 0), opdsNavigation, stamp)
-	f.nav(s.id("series"), "Series", "Ebooks by series", opdsHref(opdsPath+"/series", s.query, 0), opdsNavigation, stamp)
+	query := s.query()
+	f := newOPDSFeed(opdsNavigation, s.id("root"), title, opdsPath, query, up, time.Now())
+	f.nav(s.id("new"), "Recently added", "The newest ebooks", opdsHref(opdsPath+"/new", query, 0), opdsAcquisition)
+	f.nav(s.id("all"), "All ebooks", "Every ebook, by title", opdsHref(opdsPath+"/all", query, 0), opdsAcquisition)
+	f.nav(s.id("authors"), "Authors", "Ebooks by author", opdsHref(opdsPath+"/authors", query, 0), opdsNavigation)
+	f.nav(s.id("series"), "Series", "Ebooks by series", opdsHref(opdsPath+"/series", query, 0), opdsNavigation)
 	if len(libs) > 1 {
 		for _, l := range libs {
 			id := strconv.FormatInt(l.ID, 10)
 			f.nav("urn:audiosilo:opds:library:"+id, l.Name, opdsCount(l.Books),
-				opdsHref(opdsPath, url.Values{"library": {id}}, 0), opdsNavigation, stamp)
+				opdsHref(opdsPath, url.Values{"library": {id}}, 0), opdsNavigation)
 		}
 	}
 	f.write(w)
@@ -271,7 +272,7 @@ func (a *API) opdsBooks(w http.ResponseWriter, r *http.Request, s opdsScope, pat
 		a.opdsFailed(w, r, "books", err)
 		return
 	}
-	query := opdsLibraryQuery(s.query)
+	query := s.query()
 	for k, v := range own {
 		query[k] = v
 	}
@@ -287,7 +288,7 @@ func (a *API) opdsBooks(w http.ResponseWriter, r *http.Request, s opdsScope, pat
 // handleOPDSNew lists the ebooks newest first.
 func (a *API) handleOPDSNew(w http.ResponseWriter, r *http.Request) {
 	if s, ok := a.opdsScopeOf(w, r); ok {
-		a.opdsBooks(w, r, s, opdsPath+"/new", s.id("new"), "Recently added", nil, opdsHref(opdsPath, s.query, 0),
+		a.opdsBooks(w, r, s, opdsPath+"/new", s.id("new"), "Recently added", nil, opdsHref(opdsPath, s.query(), 0),
 			catalog.EbookQuery{Order: catalog.EbooksNewest})
 	}
 }
@@ -295,7 +296,7 @@ func (a *API) handleOPDSNew(w http.ResponseWriter, r *http.Request) {
 // handleOPDSAll lists every ebook by title.
 func (a *API) handleOPDSAll(w http.ResponseWriter, r *http.Request) {
 	if s, ok := a.opdsScopeOf(w, r); ok {
-		a.opdsBooks(w, r, s, opdsPath+"/all", s.id("all"), "All ebooks", nil, opdsHref(opdsPath, s.query, 0),
+		a.opdsBooks(w, r, s, opdsPath+"/all", s.id("all"), "All ebooks", nil, opdsHref(opdsPath, s.query(), 0),
 			catalog.EbookQuery{Order: catalog.EbooksByTitle})
 	}
 }
@@ -322,7 +323,7 @@ func (a *API) handleOPDSAuthorBooks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.opdsBooks(w, r, s, opdsPath+"/authors/books", s.id("author:"+url.PathEscape(name)), name, url.Values{"name": {name}},
-		opdsHref(opdsPath+"/authors", s.query, 0), catalog.EbookQuery{Author: name, Order: catalog.EbooksBySeries})
+		opdsHref(opdsPath+"/authors", s.query(), 0), catalog.EbookQuery{Author: name, Order: catalog.EbooksBySeries})
 }
 
 // handleOPDSSeriesBooks lists one series' ebooks (any spelling, its other
@@ -337,7 +338,7 @@ func (a *API) handleOPDSSeriesBooks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.opdsBooks(w, r, s, opdsPath+"/series/books", s.id("series:"+url.PathEscape(name)), name, url.Values{"name": {name}},
-		opdsHref(opdsPath+"/series", s.query, 0), catalog.EbookQuery{Series: name, Order: catalog.EbooksInSeries})
+		opdsHref(opdsPath+"/series", s.query(), 0), catalog.EbookQuery{Series: name, Order: catalog.EbooksInSeries})
 }
 
 // handleOPDSSearch lists the ebooks the catalog search finds for ?q=, by
@@ -353,25 +354,25 @@ func (a *API) handleOPDSSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.opdsBooks(w, r, s, opdsPath+"/search", s.id("search"), "Search: "+q, url.Values{"q": {q}},
-		opdsHref(opdsPath, s.query, 0), catalog.EbookQuery{Search: q, Order: catalog.EbooksByRank})
+		opdsHref(opdsPath, s.query(), 0), catalog.EbookQuery{Search: q, Order: catalog.EbooksByRank})
 }
 
-// opdsNames answers a navigation list of names (authors, series): page of
-// them, each with its count, linking to its books at booksPath.
-func (a *API) opdsNames(w http.ResponseWriter, r *http.Request, s opdsScope, path, kind, title, booksPath string, names []string, counts []int) {
+// opdsNames answers the navigation list of names at opdsPath/kind (authors,
+// series): page of them, each with its count, linking to its books at
+// opdsPath/kind/books.
+func (a *API) opdsNames(w http.ResponseWriter, r *http.Request, s opdsScope, kind, title string, names []string, counts []int) {
 	page, ok := opdsPageOf(w, r)
 	if !ok {
 		return
 	}
+	path := opdsPath + "/" + kind
 	start := min((page-1)*opdsPageSize, len(names))
 	end := min(start+opdsPageSize, len(names))
-	now := time.Now()
-	stamp := now.UTC().Format(time.RFC3339)
-	f := newOPDSFeed(opdsNavigation, s.id(kind), title, path, opdsLibraryQuery(s.query), opdsHref(opdsPath, s.query, 0), now)
+	f := newOPDSFeed(opdsNavigation, s.id(kind), title, path, s.query(), opdsHref(opdsPath, s.query(), 0), time.Now())
 	f.paged(path, page, end < len(names))
 	for i := start; i < end; i++ {
 		f.nav(s.id(kind+":"+url.PathEscape(names[i])), names[i], opdsCount(counts[i]),
-			opdsHref(booksPath, s.with("name", names[i]), 0), opdsAcquisition, stamp)
+			opdsHref(path+"/books", s.with("name", names[i]), 0), opdsAcquisition)
 	}
 	f.write(w)
 }
@@ -392,7 +393,7 @@ func (a *API) handleOPDSAuthors(w http.ResponseWriter, r *http.Request) {
 	for i, p := range people {
 		names[i], counts[i] = p.Name, p.Books
 	}
-	a.opdsNames(w, r, s, opdsPath+"/authors", "authors", "Authors", opdsPath+"/authors/books", names, counts)
+	a.opdsNames(w, r, s, "authors", "Authors", names, counts)
 }
 
 // handleOPDSSeries lists the series of the ebooks in scope, by name, each
@@ -411,7 +412,7 @@ func (a *API) handleOPDSSeries(w http.ResponseWriter, r *http.Request) {
 	for i, c := range series {
 		names[i], counts[i] = c.Name, c.Books
 	}
-	a.opdsNames(w, r, s, opdsPath+"/series", "series", "Series", opdsPath+"/series/books", names, counts)
+	a.opdsNames(w, r, s, "series", "Series", names, counts)
 }
 
 // handleOPDSSearchDescription is the OpenSearch description of the search
@@ -423,7 +424,7 @@ func (a *API) handleOPDSSearchDescription(w http.ResponseWriter, r *http.Request
 	}
 	writeOPDSXML(w, opdsSearchType+";charset=utf-8", openSearch{Xmlns: "http://a9.com/-/spec/opensearch/1.1/",
 		ShortName: "AudioSilo", Description: "Search the ebooks", InputEncoding: "UTF-8", OutputEncoding: "UTF-8",
-		URL: openSearchURL{Type: opdsFeedType(opdsAcquisition), Template: opdsSearchTemplate(opdsLibraryQuery(s.query))}})
+		URL: openSearchURL{Type: opdsFeedType(opdsAcquisition), Template: opdsSearchTemplate(s.query())}})
 }
 
 // opdsBookAt resolves ?library= and ?path= for the ebook and cover routes, as
@@ -431,47 +432,45 @@ func (a *API) handleOPDSSearchDescription(w http.ResponseWriter, r *http.Request
 // caller sees, in their scope, in a books library (an entry's own links);
 // anything else is 404 (an unreachable library or book is no different from
 // none), a path over the cap 400.
-func (a *API) opdsBookAt(w http.ResponseWriter) func(*http.Request) (*catalog.Library, string, catalog.Scope, bool) {
-	return func(r *http.Request) (*catalog.Library, string, catalog.Scope, bool) {
-		q := r.URL.Query()
-		id, err := strconv.ParseInt(q.Get("library"), 10, 64)
-		if err != nil {
-			writePlain(w, http.StatusNotFound, "not found")
-			return nil, "", catalog.Scope{}, false
-		}
-		lib, rel, scope, status, msg := a.scopedPath(r, id, q.Get("path"))
-		switch {
-		case status == http.StatusBadRequest && msg == msgPathTooLong:
-			writePlain(w, status, msg)
-			return nil, "", scope, false
-		case status == http.StatusBadRequest || status == http.StatusForbidden || status == http.StatusNotFound:
-			writePlain(w, http.StatusNotFound, "not found")
-			return nil, "", scope, false
-		case status != 0:
-			writePlain(w, status, msg)
-			return nil, "", scope, false
-		case lib.Kind != catalog.KindBooks:
-			writePlain(w, http.StatusNotFound, "not found")
-			return nil, "", scope, false
-		}
-		bookPath, has, err := a.cat.BookEbookAt(r.Context(), lib.ID, rel)
-		switch {
-		case errors.Is(err, catalog.ErrNotFound) || err == nil && (bookPath != rel || !has || !scope.Allows(bookPath)):
-			writePlain(w, http.StatusNotFound, "not found")
-		case err != nil:
-			a.opdsFailed(w, r, "book", err)
-		default:
-			return lib, rel, scope, true
-		}
+func (a *API) opdsBookAt(w http.ResponseWriter, r *http.Request) (*catalog.Library, string, catalog.Scope, bool) {
+	q := r.URL.Query()
+	id, err := strconv.ParseInt(q.Get("library"), 10, 64)
+	if err != nil {
+		writePlain(w, http.StatusNotFound, "not found")
+		return nil, "", catalog.Scope{}, false
+	}
+	lib, rel, scope, status, msg := a.scopedPath(r, id, q.Get("path"))
+	switch {
+	case status == http.StatusBadRequest && msg == msgPathTooLong:
+		writePlain(w, status, msg)
+		return nil, "", scope, false
+	case status == http.StatusBadRequest || status == http.StatusForbidden || status == http.StatusNotFound:
+		writePlain(w, http.StatusNotFound, "not found")
+		return nil, "", scope, false
+	case status != 0:
+		writePlain(w, status, msg)
+		return nil, "", scope, false
+	case lib.Kind != catalog.KindBooks:
+		writePlain(w, http.StatusNotFound, "not found")
 		return nil, "", scope, false
 	}
+	bookPath, has, err := a.cat.BookEbookAt(r.Context(), lib.ID, rel)
+	switch {
+	case errors.Is(err, catalog.ErrNotFound) || err == nil && (bookPath != rel || !has || !scope.Allows(bookPath)):
+		writePlain(w, http.StatusNotFound, "not found")
+	case err != nil:
+		a.opdsFailed(w, r, "book", err)
+	default:
+		return lib, rel, scope, true
+	}
+	return nil, "", scope, false
 }
 
 // handleOPDSEbook is an entry's acquisition: the book's EPUB as serveEbook
 // serves the player's (Range, validators, the bounded open), saved as
 // "<Title> - <Author>.epub".
 func (a *API) handleOPDSEbook(w http.ResponseWriter, r *http.Request) {
-	a.serveEbook(w, r, a.opdsBookAt(w), setOPDSAttachment)
+	a.serveEbook(w, r, a.opdsBookAt, setOPDSAttachment)
 }
 
 // setOPDSAttachment makes the ebook's answer a download saved as
@@ -481,7 +480,7 @@ func setOPDSAttachment(h http.Header, b *catalog.Book) { media.SetAttachment(h, 
 // handleOPDSCover is an entry's image or thumbnail (?size=, one of
 // thumbSizes): the book's cover as the player's cover route serves it.
 func (a *API) handleOPDSCover(w http.ResponseWriter, r *http.Request) {
-	if lib, rel, scope, ok := a.opdsBookAt(w)(r); ok {
+	if lib, rel, scope, ok := a.opdsBookAt(w, r); ok {
 		a.serveBookCover(w, r, lib, rel, scope)
 	}
 }

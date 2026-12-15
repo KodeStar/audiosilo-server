@@ -142,8 +142,8 @@ func (f *opdsFeed) paged(path string, page int, more bool) {
 }
 
 // nav adds a navigation entry: a subsection of kind at href.
-func (f *opdsFeed) nav(id, title, content, href, kind string, updated string) {
-	f.feed.Entries = append(f.feed.Entries, atomEntry{Title: opdsLine(title), ID: id, Updated: updated,
+func (f *opdsFeed) nav(id, title, content, href, kind string) {
+	f.feed.Entries = append(f.feed.Entries, atomEntry{Title: opdsLine(title), ID: id, Updated: f.feed.Updated,
 		Content: &atomText{Type: "text", Text: opdsLine(content)},
 		Links:   []atomLink{{Rel: "subsection", Href: href, Type: opdsFeedType(kind)}}})
 }

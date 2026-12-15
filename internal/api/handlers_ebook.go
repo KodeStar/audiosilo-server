@@ -39,7 +39,7 @@ const ebookCSP = "sandbox; default-src 'none'"
 // gone is, as the stream answers it; any other (a limit of the server's own,
 // too many open files) is 500, logged.
 func (a *API) handleEbook(w http.ResponseWriter, r *http.Request) {
-	a.serveEbook(w, r, func(lr *http.Request) (*catalog.Library, string, catalog.Scope, bool) {
+	a.serveEbook(w, r, func(w http.ResponseWriter, lr *http.Request) (*catalog.Library, string, catalog.Scope, bool) {
 		lib, rel, scope, status, msg := a.authorizedScope(lr)
 		if status != 0 {
 			writeError(w, status, msg)
@@ -51,17 +51,17 @@ func (a *API) handleEbook(w http.ResponseWriter, r *http.Request) {
 
 // serveEbook is handleEbook's answer once resolve has found the library, the
 // book's path and the caller's scope from the request it is given (writing the
-// refusal itself when it returns false): the OPDS acquisition
+// refusal to w itself when it returns false): the OPDS acquisition
 // (handleOPDSEbook) shares it, with attach naming the download (nil for none).
 func (a *API) serveEbook(w http.ResponseWriter, r *http.Request,
-	resolve func(*http.Request) (*catalog.Library, string, catalog.Scope, bool), attach func(http.Header, *catalog.Book)) {
+	resolve func(http.ResponseWriter, *http.Request) (*catalog.Library, string, catalog.Scope, bool), attach func(http.Header, *catalog.Book)) {
 	// The bytes outlive the request timeout (isStreamingPath), but the lookup
 	// before them is bounded like any request: a book indexed on demand waits for
 	// the one writer, which a stalled write could hold indefinitely.
 	lookup, cancel := context.WithTimeout(r.Context(), a.timeoutDur)
 	defer cancel()
 	lr := r.WithContext(lookup)
-	lib, rel, scope, ok := resolve(lr)
+	lib, rel, scope, ok := resolve(w, lr)
 	if !ok {
 		return
 	}
