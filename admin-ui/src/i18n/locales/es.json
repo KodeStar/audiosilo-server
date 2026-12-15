@@ -1098,6 +1098,7 @@
   "book.match.coverFailedFieldsTaken": "Los campos se han aceptado, pero no se ha podido obtener la portada.",
   "book.match.matchFailedCoverTaken": "La portada se ha aceptado, pero la asociación no se ha registrado.",
   "book.match.compareError": "La comparación no se ha cargado",
+  "book.match.changedSince": "Este libro ha cambiado desde que se hizo la propuesta. Vuelve a revisar la propuesta.",
   "books.heading": "Libros",
   "books.recent.title": "Añadidos recientemente",
   "books.recent.thisWeek_one": "{{formatted}} esta semana",

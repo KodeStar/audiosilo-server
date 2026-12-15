@@ -843,10 +843,15 @@ func (r *Runner) Apply(ctx, base context.Context, runID int64, o ApplyOptions) (
 // it would take (catalog.CountMatchItemsToApply, the selection Apply reads),
 // changing nothing else: a run left marked working with nothing behind it is
 // settled first, as Apply settles it (settleBeforeStart), so a stuck applying run
-// counts as the ready run Apply would apply. CheckApply's refusals as Apply's;
+// counts as the ready run Apply would apply. ErrBusy while a run is working, as
+// Apply refuses then (server#607); CheckApply's refusals as Apply's;
 // catalog.ErrNotFound for a run that isn't there.
 func (r *Runner) PreviewApply(ctx context.Context, runID int64, o ApplyOptions) (*catalog.MatchRun, int, error) {
 	r.mu.Lock()
+	if r.active != 0 {
+		r.mu.Unlock()
+		return nil, 0, ErrBusy
+	}
 	r.settleBeforeStart(ctx)
 	run, err := r.cat.GetMatchRun(ctx, runID)
 	r.mu.Unlock()

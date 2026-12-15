@@ -576,7 +576,14 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   the series offered, or whose series an admin cleared) doesn't get the offered one
   as another series either (`planSeriesDetails`, a run's plan too). The plan is for
   the book as it is, so the console keeps no closed dialog's answer
-  (`useMatchProposal`, gcTime 0) and accepts nothing while it is asked. Series carry
+  (`useMatchProposal`, gcTime 0, no staleTime: a window focused again asks again) and
+  accepts nothing while it is asked. The proposal's `basis` (`catalog.MatchState.Basis`: every
+  field's value and source and the recorded match, not the cover, which the dialog takes
+  before a match accepted alone) goes back with Accept as `match.basis`
+  (`BookEdit.IfBasis`, checked in the edit's transaction): a book changed since (another
+  tab, another admin, a run, a rescan) is 409 `book_changed`, nothing written, and the
+  dialog asks for the book and the plan again, ticks reset, saying so (server#607). An
+  Accept without one (a tab open across an upgrade) is written as before. Series carry
   an additive `id`. The facts come from `series/{id}`, each series once per request,
   concurrently through `workSem`, at most `maxSeriesFacts` per match within
   `seriesFactsTimeout` (none for a work they can't rule on: no language, one
@@ -3220,7 +3227,9 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   The review posts the selected scope, includes and excludes to `POST /admin/match-runs/{id}/preview`.
   The returned run's `apply_count` counts the same selection the apply reads, including older
   items with no recorded unchanged scopes, and it refuses what the apply refuses
-  (`matchrun.CheckApply`: not ready, a scope the mode doesn't take). A refresh still reads the confident pages to exclude
+  (409 `match_run_busy` while a run is working, server#607; `matchrun.CheckApply`: not
+  ready, a scope the mode doesn't take). The review shows a busy count as the runner's busy
+  line and asks again every 3 s (`useMatchRunPreview`). A refresh still reads the confident pages to exclude
   gone books, while leaving recorded no-ops to the shared SQL selection. A zero-count refresh
   finishes through Done. The apply's reply reports the number taken in `apply_total`.
   Apply caps manual includes at 20,000 ids; exclusions use the existing 1 MiB

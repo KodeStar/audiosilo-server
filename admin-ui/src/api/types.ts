@@ -2252,9 +2252,10 @@ export interface BookEditRequest {
    * admin's own edits stay). One book at a time: a bulk edit refuses it.
    * `asin`/`isbn` are the identifiers the match offered, ticked or not ("" for
    * none): recorded so a refresh never fills one back the admin unticked or
-   * reverted (server#330).
+   * reverted (server#330). `basis` is the match proposal's (BookMatchProposal.basis):
+   * the edit is written only while the book is still as the proposal saw it.
    */
-  match?: { work_id: string; recording_id?: string; asin?: string; isbn?: string };
+  match?: { work_id: string; recording_id?: string; asin?: string; isbn?: string; basis?: string };
 }
 
 /** catalog.Ref: a book by its identity. */
@@ -2658,6 +2659,12 @@ export interface BookMatchProposal extends SeriesPlan {
   match_alone: boolean;
   /** Accepting the recorded match without field edits would change its offered identifiers. */
   records_offered?: boolean;
+  /**
+   * The book as this proposal was planned against it (opaque). Accept sends it
+   * back as the edit's `match.basis`; a book changed since is refused, 409
+   * book_changed, nothing written (server#607).
+   */
+  basis?: string;
 }
 
 export interface MatchApplyRequest {

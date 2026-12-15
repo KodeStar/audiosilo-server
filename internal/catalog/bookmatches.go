@@ -132,6 +132,11 @@ func normalizeAnchor(a *MatchAnchor, source string) (*MatchAnchor, error) {
 // of the edit was written.
 var ErrMatchedSince = errors.New("the book's community match changed since it was read")
 
+// ErrBookChanged marks an edit with an IfBasis the book no longer has (it was
+// edited, matched or rescanned since the match proposal was made): nothing of
+// the edit was written.
+var ErrBookChanged = errors.New("the book changed since the match proposal was made")
+
 // writeAnchor stores the book's anchor at ref (a non-empty WorkID; an unlink is
 // clearCommunity's) in the edit's transaction. With was (BookEdit.MatchIf), only
 // while the recorded match is still was: else it writes nothing and returns
