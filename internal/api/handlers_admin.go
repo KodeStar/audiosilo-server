@@ -152,7 +152,8 @@ func (a *API) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 // access included), the shares granted to it, its issued auth codes (metadata
 // only - the plaintext codes are never stored), its own household members,
 // whether it has a calendar feed link (calendar_link: {active, created_at},
-// never the secret) and, for a member on "collections", the owner's
+// never the secret), how many live e-reader tokens it holds (reader_tokens,
+// for the End keys button) and, for a member on "collections", the owner's
 // collections shared with it. A
 // member's detail also carries what their owner reaches (owner_libraries,
 // owner_is_admin), so the console's Access tab needs no second detail.
@@ -211,6 +212,12 @@ func (a *API) handleGetUserDetail(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not load the calendar link")
 		return
 	}
+	readers, err := a.auth.ListReaderTokens(r.Context(), id)
+	if err != nil {
+		a.log.Warn("list e-reader tokens failed", "user", id, "err", err)
+		writeError(w, http.StatusInternalServerError, "could not load the e-reader tokens")
+		return
+	}
 	active, sso := a.oidcIssuer(), false
 	ids := make([]adminIdentity, len(identities))
 	for i, ident := range identities {
@@ -228,6 +235,7 @@ func (a *API) handleGetUserDetail(w http.ResponseWriter, r *http.Request) {
 		"member_collections":   shared,
 		"identities":           ids,
 		"calendar_link":        feed,
+		"reader_tokens":        len(readers),
 	}
 	if u.IsMember() {
 		ownerLibs, ownerAdmin := []catalog.Library{}, false
@@ -723,12 +731,13 @@ func (a *API) handleSignOutEverywhere(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]int64{"signed_out": n})
 }
 
-// handleEndKeys ends a person's API keys and their calendar feed link (the
-// console's "End API keys and calendar link" on People > a person > Devices,
-// server#285): every live key revoked and the link deleted in one write, so
-// neither works on the next request. Their sessions stay (Sign out everywhere
-// is the other lever). Answers {"api_keys": n, "calendar_link": bool}, what it
-// ended; audit user.end_keys with the same.
+// handleEndKeys ends a person's API keys, e-reader tokens and calendar feed
+// link (the console's End keys button on People > a person > Devices,
+// server#285, the e-reader tokens since server#234): every live key and token
+// revoked and the link deleted in one write, so none works on the next request.
+// Their sessions stay (Sign out everywhere is the other lever). Answers
+// {"api_keys": n, "reader_tokens": n, "calendar_link": bool}, what it ended;
+// audit user.end_keys with the same.
 func (a *API) handleEndKeys(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathInt(r, "id")
 	if !ok {
@@ -746,7 +755,7 @@ func (a *API) handleEndKeys(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.audit(r, "user.end_keys", a.userName(r, id),
-		map[string]any{"api_keys": ended.APIKeys, "calendar_link": ended.CalendarLink})
+		map[string]any{"api_keys": ended.APIKeys, "reader_tokens": ended.ReaderTokens, "calendar_link": ended.CalendarLink})
 	writeJSON(w, http.StatusOK, ended)
 }
 

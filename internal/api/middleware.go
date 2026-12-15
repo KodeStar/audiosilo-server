@@ -265,7 +265,8 @@ func clientIP(r *http.Request) string {
 // per-version cache, and one cold console page is forty-odd chunk requests.
 // Nor is /healthz (healthPatterns), whose probe a flood shares (healthReuse).
 // Media routes limit themselves (requireMediaAuth), and so do the authenticated
-// API routes outside /api/v1/auth/ (requireAuth, tokenKeyed), but an address
+// API routes outside /api/v1/auth/ (requireAuth, tokenKeyed) and KOReader's
+// (requireReaderAuth), but an address
 // whose general bucket is empty is refused here already, as they would refuse it,
 // before the timeout layer's goroutine and buffer. Everything else spends from
 // the general bucket, keyed by address because it runs before authentication: it
@@ -282,7 +283,8 @@ func (a *API) rateLimit(mux *http.ServeMux, next http.Handler) http.Handler {
 		}
 		ip := clientIP(r)
 		_, bridge := h.(bridgeHandler)
-		if bridge || isMedia(h) || tokenKeyed(h, pattern) {
+		_, reader := h.(readerHandler)
+		if bridge || reader || isMedia(h) || tokenKeyed(h, pattern) {
 			if !a.ipLimiter.Ready(ip) && (!bridge || !a.auth.MayBeBridgeToken(bearerToken(r, false))) {
 				rateLimited(w, a.ipLimiter.Wait(ip))
 				return
@@ -396,17 +398,29 @@ func (a *API) requireAuth(next http.Handler) http.Handler {
 // sets is on a 429 too. ok false means the answer (401 or 429, or 503 for a
 // token it could not check: refuseToken) is written.
 func (a *API) authLimited(w http.ResponseWriter, r *http.Request, l *quota.Limiter, queryToken bool, kinds []string, authed func(context.Context)) (ctx context.Context, ok bool) {
+	return a.limitedBy(w, r, l, func() (context.Context, string, error) { return a.authenticate(r, queryToken, kinds) },
+		a.refuseToken, authed)
+}
+
+// limitedBy is authLimited's sequence with the authentication (authn: the
+// request's context, or the failure and its error, as authenticate answers)
+// and the refusal (refuse: refuseToken's 401 or 503) given, for a route whose
+// credential rides elsewhere than the bearer (requireReaderAuth: KOReader's
+// x-auth-key) and whose refusal its client reads in its own shape.
+func (a *API) limitedBy(w http.ResponseWriter, r *http.Request, l *quota.Limiter,
+	authn func() (context.Context, string, error), refuse func(http.ResponseWriter, *http.Request, string, error),
+	authed func(context.Context)) (ctx context.Context, ok bool) {
 	ip := clientIP(r)
 	if l != nil && !a.ipLimiter.Ready(ip) {
 		rateLimited(w, a.ipLimiter.Wait(ip))
 		return nil, false
 	}
-	ctx, failure, err := a.authenticate(r, queryToken, kinds)
+	ctx, failure, err := authn()
 	if failure != "" {
 		if l != nil {
 			a.ipLimiter.Charge(ip)
 		}
-		a.refuseToken(w, r, failure, err)
+		refuse(w, r, failure, err)
 		return nil, false
 	}
 	if authed != nil {

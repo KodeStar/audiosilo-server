@@ -609,6 +609,7 @@ type wireMainEnv struct {
 	lib       *catalog.Library
 	metaLib   int64
 	adminTok  string
+	samID     int64
 	samTok    string
 	member    int64
 	memberTok string
@@ -673,7 +674,7 @@ func newWireMainEnv(t *testing.T) *wireMainEnv {
 		Title: "The Martian", Author: "Andy Weir", ASIN: "B00B5HZGUG", AddedAt: "2020-01-01"}); err != nil {
 		t.Fatal(err)
 	}
-	return &wireMainEnv{testEnv: e, lib: lib, metaLib: metaLib.ID, adminTok: adminSession(t, e), samTok: samTok,
+	return &wireMainEnv{testEnv: e, lib: lib, metaLib: metaLib.ID, adminTok: adminSession(t, e), samID: sam, samTok: samTok,
 		member: member.ID, memberTok: e.session(t, member.ID)}
 }
 
