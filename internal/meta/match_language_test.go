@@ -61,6 +61,48 @@ func TestCandidatesLeaveOutAListingInAnotherLanguage(t *testing.T) {
 	}
 }
 
+// A run asks for one hit more than it keeps while the rule may leave one out, so
+// the work behind a listing left out is still there as the best's runner-up
+// (its lead is read from it), and the answer stays within the run's limit.
+func TestCandidatesKeepARunnerUpBehindAListingLeftOut(t *testing.T) {
+	t.Parallel()
+	const other = `{"kind":"work","id":"the-sign-of-four-other","score":61,
+		"reasons":{"title":0.8,"author":"full","series":"position","runtime":0.3,"narrator":"none"}}`
+	q := signQuery
+	q.BestOnly, q.Limit, q.NoDetailsBelow = true, 2, 60
+	m := signMeta()
+	m.body = matchBody(avalonResult, signResult, other)
+	cands, err := m.service(t).Candidates(context.Background(), q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := m.got.Get("limit"); got != "3" {
+		t.Errorf("works/match asked for %s, want 3: the run's 2 and one the rule may leave out", got)
+	}
+	if ids := workIDs(cands); len(ids) != 2 || ids[0] != "the-sign-of-the-four-soundcraft-audiobooks" || ids[1] != "the-sign-of-four-other" {
+		t.Errorf("candidates = %v, want the work the title names, then its runner-up", ids)
+	}
+
+	// Nothing left out: the run's limit, as before.
+	m = signMeta()
+	m.body = matchBody(signResult, other, avalonResult)
+	if cands, err = m.service(t).Candidates(context.Background(), q); err != nil {
+		t.Fatal(err)
+	}
+	if len(cands) != 2 {
+		t.Errorf("candidates = %v, want the run's 2", workIDs(cands))
+	}
+	// A title saying no language asks for the run's limit alone.
+	q.Title = "Sherlock Holmes 2"
+	m = signMeta()
+	if _, err := m.service(t).Candidates(context.Background(), q); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.got.Get("limit"); got != "2" {
+		t.Errorf("works/match asked for %s with no title language, want 2", got)
+	}
+}
+
 // Each fact the rule stands on, taken away, keeps the listing: it is left out only
 // when nothing else said which language the book is in and the candidate won on
 // its listing alone.

@@ -2853,7 +2853,9 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   another) that scored on its series listing alone (`series` `position`, a `title` under 0.3,
   metaserve's distrust band, no identifier) is left out, in the dialog and in a run
   (`otherLanguageListing`, server#608: "The Sign of the Four" was "Der Avalon-Ritus", a German
-  "Sherlock Holmes" series' second volume, at 83). A typed `?asin=`/`?isbn=` with no text is a plain `lookup`.
+  "Sherlock Holmes" series' second volume, at 83). A run then asks for one hit more than it keeps
+  (`askLimit`), so the work behind a listing left out is still the best's runner-up, never none.
+  A typed `?asin=`/`?isbn=` with no text is a plain `lookup`.
   Fallback, FROZEN until the production metaserve serves `works/match` (then delete
   it): when the route is missing (404 through `works/{id}`, 405, or a 200 without
   `results`) `searchHits` runs the old `lookup` + `works/search` unchanged (typed

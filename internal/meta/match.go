@@ -120,6 +120,18 @@ func (q MatchQuery) limit() int {
 	return maxMatchCandidates
 }
 
+// askLimit is how many hits Candidates asks works/match for: limit, and for a
+// run's BestOnly one more while the other-language rule may leave one out
+// (titleLanguage), so the work behind a listing left out still stands as the
+// runner-up the best's lead is read from (matchrun.Classify), rather than no
+// runner-up at all. The answer is cut back to limit.
+func (q MatchQuery) askLimit() int {
+	if q.BestOnly && q.titleLanguage() != "" {
+		return q.limit() + 1
+	}
+	return q.limit()
+}
+
 // MatchCandidate is one community work a book might be.
 type MatchCandidate struct {
 	WorkID         string           `json:"work_id"`
@@ -660,8 +672,8 @@ func (s *Service) Candidates(ctx context.Context, q MatchQuery) ([]MatchCandidat
 	if !matched {
 		hits, legErrs = s.searchHits(ctx, q, text, asin, isbn, identifierOnly)
 	}
-	if len(hits) > q.limit() {
-		hits = hits[:q.limit()]
+	if len(hits) > q.askLimit() {
+		hits = hits[:q.askLimit()]
 	}
 	if q.BestOnly && matched {
 		return s.bestCandidates(ctx, q, hits, asin)
@@ -714,6 +726,9 @@ func (s *Service) Candidates(ctx context.Context, q MatchQuery) ([]MatchCandidat
 	slices.SortStableFunc(cands, func(a, b MatchCandidate) int {
 		return compareMatches(a.Score, a.IdentifierHit(), b.Score, b.IdentifierHit())
 	})
+	if len(cands) > q.limit() {
+		cands = cands[:q.limit()] // the one more askLimit asked for, when none was left out
+	}
 	return cands, nil
 }
 
@@ -848,10 +863,14 @@ func (s *Service) bestCandidates(ctx context.Context, q MatchQuery, hits []match
 		if otherLanguageListing(best, lang) {
 			continue // as Candidates leaves it out; the next is the best
 		}
-		cands := make([]MatchCandidate, 0, len(hits)-i)
+		// At most limit: the one more askLimit asked for stands in only for a
+		// best left out.
+		rest := hits[i+1:]
+		rest = rest[:min(len(rest), q.limit()-1)]
+		cands := make([]MatchCandidate, 0, 1+len(rest))
 		cands = append(cands, *best)
-		for _, rest := range hits[i+1:] {
-			cands = append(cands, rest.stub())
+		for _, h := range rest {
+			cands = append(cands, h.stub())
 		}
 		return cands, nil
 	}
@@ -1026,7 +1045,7 @@ func matchParams(q MatchQuery, text, asin, isbn string) url.Values {
 			add("narrator", n)
 		}
 	}
-	v.Set("limit", strconv.Itoa(q.limit()))
+	v.Set("limit", strconv.Itoa(q.askLimit()))
 	if q.BestOnly {
 		// lean leaves the work's CC BY-SA sidecars (characters, recaps, their
 		// summary and position scale) out of the inlined work: most of a long
