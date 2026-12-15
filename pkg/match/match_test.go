@@ -563,6 +563,10 @@ func TestPackOf(t *testing.T) {
 		{"Flying the 747-400", nil, Pack{}, false},
 		{"Catch-22", nil, Pack{}, false},
 		{"The Expanse Box-Set", nil, Pack{}, true},
+		// A span the series' removal makes, and a volume of a series named as a box set.
+		{"Vol. 2 - Dungeon Diving 102", []string{"Dungeon Diving"}, Pack{}, false},
+		{"Magic Steampunk Pirate Booty 2: Magic Steampunk Pirate Booty: The Complete Series", []string{"Magic Steampunk Pirate Booty"}, Pack{}, false},
+		{"Magic Steampunk Pirate Booty: Magic Steampunk Pirate Booty: The Complete Series, Book 1", []string{"Magic Steampunk Pirate Booty"}, Pack{}, false},
 	}
 	for _, tc := range cases {
 		got, ok := PackOf(tc.title, tc.series...)

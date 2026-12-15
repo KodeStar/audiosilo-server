@@ -895,17 +895,26 @@ var partWords = map[string]bool{
 
 // PackOf reports whether title, once every spelling of each series is out, states
 // a pack of volumes: a rising span that is its first number ("Dragon Heart 1-3",
-// "Books 1 – 3", which SeqFromTitle reads no volume from) and no part range
-// (partWords), or a box-set form ("Box Set", "Omnibus", "The Complete
-// Collection"). Such a title is no single volume of the series (server#608).
-// "10-4" and "747-400" name no span of volumes.
+// "Books 1 – 3", which SeqFromTitle reads no volume from), the title's own and no
+// part range (partWords), or a box-set form with no volume number ("Box Set",
+// "Omnibus", "The Complete Collection"). Such a title is no single volume of the
+// series (server#608). "10-4" and "747-400" name no span of volumes; "Vol. 2 -
+// Dungeon Diving 102" names none either, though "Vol. 2 - 102" is left once the
+// series is out; nor does "Pirate Booty 2: Pirate Booty: The Complete Series",
+// volume 2 of a series named so.
 func PackOf(title string, series ...string) (Pack, bool) {
 	t := title
 	for _, s := range series {
 		t = stripSeries(t, s)
 	}
-	if span, at, ok := leadingSpan(t); ok && span[0] > 0 && span[0] < span[1] && !partWords[lastWord(t[:at])] {
-		return Pack{Span: span, HasSpan: true}, true
+	if span, at, ok := leadingSpan(t); ok {
+		own, _, stated := volumeSpan(title)
+		if stated && own == span && span[0] > 0 && span[0] < span[1] && !partWords[lastWord(t[:at])] {
+			return Pack{Span: span, HasSpan: true}, true
+		}
+	}
+	if _, volume := findFirstNumber(t); volume {
+		return Pack{}, false
 	}
 	return Pack{}, packWords.MatchString(t)
 }

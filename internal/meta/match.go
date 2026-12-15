@@ -834,15 +834,14 @@ func packVolume(c *MatchCandidate, pack match.Pack) bool {
 	case "name":
 		// The series' name alone: a volume only when it holds a single position.
 		// A work it lists with none may be the pack itself under a title
-		// candidatePack does not read as one ("The Mistborn Trilogy").
+		// candidatePacks does not read as one ("The Mistborn Trilogy").
 		if !singlePosition(c) {
 			return false
 		}
 	default:
 		return false
 	}
-	own, isPack := candidatePack(c)
-	return !isPack || !own.Same(pack)
+	return !slices.ContainsFunc(candidatePacks(c), pack.Same)
 }
 
 // singlePosition reports whether c holds a single volume's position in one of
@@ -856,22 +855,24 @@ func singlePosition(c *MatchCandidate) bool {
 	return false
 }
 
-// candidatePack is the pack of volumes c is, as bookPack reads a book: a range
-// position in one of its series, else its title or subtitle stating one.
-func candidatePack(c *MatchCandidate) (match.Pack, bool) {
+// candidatePacks are the packs of volumes c is, as bookPack reads a book: a range
+// position in any of its series, its title or subtitle stating one. Each counts,
+// as they may disagree ("Books 1-6 and the Prequel Novella" at "0.5-6").
+func candidatePacks(c *MatchCandidate) []match.Pack {
+	var packs []match.Pack
 	names := make([]string, 0, len(c.Series))
 	for _, s := range c.Series {
 		if start, end, ok := metadata.ParseSeriesRange(s.Position); ok {
-			return match.Pack{Span: [2]float64{start, end}, HasSpan: true}, true
+			packs = append(packs, match.Pack{Span: [2]float64{start, end}, HasSpan: true})
 		}
 		names = append(names, s.Name)
 	}
 	for _, t := range []string{c.Title, c.Subtitle} {
 		if pack, ok := match.PackOf(t, names...); ok {
-			return pack, true
+			packs = append(packs, pack)
 		}
 	}
-	return match.Pack{}, false
+	return packs
 }
 
 // workCandidates is Candidates' answer for MatchQuery.WorkID: the work id names,

@@ -135,6 +135,8 @@ func TestCandidatesKeepAVolumeThePackRuleDoesNotCover(t *testing.T) {
 		"the same span in its title":    {work: asPack("Dragon Heart: Books 1-3", "1")},
 		"the same span as its position": {work: asPack("Dragon Heart Trilogy", "1-3")},
 		"a box set":                     {work: asPack("Dragon Heart: The Complete Collection", "1")},
+		// Its title states the span, its position another (a prequel novella in).
+		"the same span in its title, another as its position": {work: asPack("Dragon Heart: Books 1-3 and the Prequel Novella", "0.5-3")},
 	} {
 		q := packQuery
 		if tc.q != nil {
