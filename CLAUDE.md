@@ -135,6 +135,7 @@ internal/meta/        Phase 1.5 community metadata lookup: HTTP client + Service
 internal/chapteralign/ fits a community recording's chapter list onto a book's own audio (pure, no I/O): anchors by title + time, places the rest in proportion, snaps each to its pause (an injected Prober); classifies fill/titles/refine/restructure/same or why not (length_mismatch, structure_mismatch, crosses_files). testdata/mythos is a real 34-vs-174-chapter golden case
 internal/chaptercheck/ the community chapter check: a background pass (every 10 min, and on Catalog.OnBookChange) and on request (Start), meta.RecordingChapters (MatchChapters for a book with a recorded match, which names the recording as on /meta) -> chapteralign (ffmpeg silencedetect via media.DetectSilences) -> catalog.SaveCommunityChapters
 internal/covercolors/ the background cover colour pass: Runner reads the colour of every book whose cover may have art and holds none for it (catalog.CoverColorsDue), one at a time, once the start or a burst of OnBookChange kicks has been quiet 30 s (<= 10 min), and hourly; the reading is api.colorCover (a cached thumbnail, else an UNCACHED 160 px one), handed in as its Colorer; art with no colour is recorded as such (cover_color = the version alone, and books.cover_color_art = the art read, 0094, which takes the book out of the due index; CoverSource.Colored stays "has a colour", so a thumbnail that decodes still records over it); art files that aren't there (an unmounted share) are covercolors.ErrArtMissing: left due, not a failure
+internal/kosync/      KOReader sync (v2.8.0 B1): Service.Push and Pull, a document id's book (PickKosyncBook over BooksByEbookHash, the owner's scope), XPointer <-> CFI through internal/epubpos (Positions, OpenEbook), the echo of KOReader's own place; the routes are api/handlers_kosync.go, the credential auth/reader.go; see KOReader sync in CONVENTIONS.md
 internal/upcoming/    upcoming releases (Track U1): Classify (pure: preorder, released, missing), the daily job (Runner: Run/Kick/Wake, silent first-run baseline, book_released once per work via upcoming_announced) and List (GET /me/upcoming); announce.go: Announce, a run's book_released event; ics.go: ICS (Track U3, pure: the list as the calendar feed); see Upcoming releases in CONVENTIONS.md
 internal/coverage/    the opt-in daily report of unknown Audible ASINs (LibraForge C3, metadata.report_unknown): Runner (Run/Wake/RunOnce: candidates from catalog.UnknownASINCandidates, meta.Service.KnownASIN lookups (only a 404 is unknown), the POST via meta.Service.ReportUnknownASINs, quiet week on not_offered); see Unknown ASIN report in CONVENTIONS.md
 internal/pool/        Each: work over a list a few items at a time (the background jobs that wait on the community service share it); schedule.go: WhileOn (a run cancelled once its switch goes off) and Jittered, the daily jobs' (coverage, upcoming); WaitReady, a job's first run held while the metadata's local copy loads (chaptercheck, upcoming); pass.go: PassRunner, a background pass on an interval and on a settled Kick (chaptercheck, covercolors), Settle (upcoming's too) and FailureStreak
@@ -388,6 +389,8 @@ stays in `shared_with` and may be sent back; capabilities `queue`, `collections`
 
 `0102` (KOReader sync) adds `ebook_hashes` (KOReader's partial-MD5 document id of each file that has been a book's ebook, by the book's path, old ones kept; derived, no FK to `books`, cascaded with the library); see A book's ebook (KOReader's document ids) in CONVENTIONS.md.
 
+`0103` (v2.8.0 B1) adds `kosync_places` (an e-reader token's sync cache per book: KOReader's words, `wrote_version`, `seen_version`; deleted with its token, a trigger on its revoke), the partial index of live `reader` tokens per user; see KOReader sync in CONVENTIONS.md.
+
 Book identity carries `author`/`series`/`title` plus optional `asin`/`isbn` so a
 future metadata site can attach enrichment without reshaping the schema. The
 `books` metadata columns are the effective values (scan, then an Audiobookshelf
@@ -410,8 +413,9 @@ keep this index in step (one line per topic).
   - Home and away addresses (`addresses` capability)
   - Home HTTP (`tls.home_http`, security-relevant)
   - Invite vs recovery (`auth_codes.kind`)
-  - Password ends sessions (server#281: change, reset, Sign out everywhere; sessions, pairing codes, recovery code; the change's `signed_out` answer and the admin's End API keys and calendar link, server#285)
+  - Password ends sessions (server#281: change, reset, Sign out everywhere; sessions, pairing codes, recovery code; the change's `signed_out` answer and the admin's End API keys (keys, e-reader tokens, the calendar link), server#285)
   - Personal API keys (`tokens.kind='api'`)
+  - KOReader sync (v2.8.0 B1, capability `kosync`: e-reader tokens `tokens.kind='reader'`, `/kosync` routes, `/me/reader-tokens`, the book from a document id, push and pull, `kosync_places`, `koreader:` device ids)
   - Single sign-on, Sign in with OpenID Connect (server#235, `internal/oidc`, `auth/identities.go`, `0077`: config `auth.oidc` and settings `signin`, the secret, public_url, Decide, pending sign-ins, the flow and its cookies, finish, role sync, the admin routes)
   - Web player at `/web`
   - Admin console (`admin-ui/` + `internal/web/adminui`)
@@ -496,7 +500,7 @@ keep this index in step (one line per topic).
 `export`, `browse_people`, `series_memberships`, `series_books`, `cover_sizes`, `next_book`, `queue`, `collections`,
 `user_stats`, `ratings`, `progress_edit`, `my_devices`, `annotations`, `bookmark_client_id`, `addresses`, `household`, `cast`,
 `household_members`, `bridge`, `podcast_fetch`, `podcast_discovery`, `podcast_opml`, `podcast_request_dismiss`, `ebooks`, `readalong`, `upcoming`,
-`upcoming_calendar`, `upcoming_covers`, `listening_sync`, `listening_stay`, `renditions`, `oidc`, `unauthorized_mark`), plus one flag per managed module (`contributions`, `podcasts`, `audible`); flip them on
+`upcoming_calendar`, `upcoming_covers`, `listening_sync`, `listening_stay`, `renditions`, `oidc`, `unauthorized_mark`, `kosync`), plus one flag per managed module (`contributions`, `podcasts`, `audible`); flip them on
 as phases land. A module's flag is its toggle AND its Bridge requirement met (see Managed modules). `bridge` is true only while a paired Bridge's heartbeat is under two minutes old, with
 the `bridge: {version, features}` block beside `capabilities` for a signed-in caller only (see The Bridge above). `series_memberships` is true (books in several series: `memberships=1` on
 `/libraries/{id}/books?series=` and `/libraries/{id}/series`, and `series_list` on a player
@@ -600,6 +604,11 @@ players before 2.8.0), `GET /libraries/{id}/ebook?path=<book>` serves it (header
 `?token=`), `GET`/`PUT /libraries/{id}/reading-progress?path=` keep the reader's place (Sync v2's
 conflict rule, `other_place` on a diverged save), and `GET /web/reader.html` is the player's reader
 document under its own CSP (see Web player at `/web` and Path-addressed API in CONVENTIONS.md).
+KOReader sync (v2.8.0 B1, capability `kosync`): KOReader's custom sync server at `/kosync`
+(`GET /users/auth`, `POST /users/create` 403, `PUT /syncs/progress`, `GET /syncs/progress/{document}`),
+authenticated by an e-reader token's `x-auth-user`/`x-auth-key` only; the owner mints, lists and ends
+them on `GET`/`POST /me/reader-tokens`, `DELETE /me/reader-tokens/{id}` (session only); see KOReader sync
+in CONVENTIONS.md.
 What to play after a book is `GET /libraries/{id}/next?path=` (authed, scoped like
 `item`: 400 bad id/missing path, 403 outside the grant, 404 no library/book;
 `{source: community|series|folder|none, next?, book?, work?}`, see Next book above).

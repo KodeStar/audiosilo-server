@@ -39,7 +39,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
 - **Wire goldens (`internal/api/wire_golden_test.go`, `internal/api/testdata/wire/`, audiosilo#96, server#347)**: the
   shape of each important player envelope (`/server`, the session and pairing envelopes, `/me`, the library
   lists, `/item`, `/chapters`, progress, `/me/listening/sync`, bookmarks, favourites, `/meta`, `/me/upcoming`,
-  `/household/listening`), produced by the real handlers against seeded envs: each field's JSON type, never a
+  `/household/listening`, the e-reader tokens `/me/reader-tokens`), produced by the real handlers against seeded envs: each field's JSON type, never a
   value, so ids and times never churn it. `TestWireGolden` fails on any change: a field removed or retyped
   breaks shipped clients (CROSS-REPO.md §15), and an addition must show in the diff. After an intended change
   run `go test ./internal/api -run TestWireGolden -update`; the player keeps a copy (`src/api/__wire__/`,
@@ -65,7 +65,8 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   after, the triggers on other tables that name the rebuilt one (those on `books` and `book_matches`
   name each other's table; those on `progress` and `audible_titles` name `progress_change_counter`,
   and those on `audible_titles` also `progress` and `audible_accounts`; `invite_exchanges`' insert
-  trigger (0100, keying a rolled-back server's pairing-token insert on its code) names `tokens`). Left in place, they fail
+  trigger (0100, keying a rolled-back server's pairing-token insert on its code) names `tokens`; `tokens`' own
+  revoke trigger (0103, deleting a revoked e-reader token's places) names `kosync_places`). Left in place, they fail
   the rebuild: the new table's rename fails while one names the dropped table, and renaming the old
   table first rewrites them to name it, so once it is dropped every write that fires them fails
   (`no such table`).
@@ -255,25 +256,26 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   and their recovery code (its linked pairing tokens
   cascade). Their household members go the same way where the person put them (server#285): a member's
   session made on any of the person's devices but the kept one (`created_on_token_id`, the device
-  revoke's `also_members` rule, a device signed out earlier included), with the API keys and the
-  calendar feed link the member made from such a session (D5, server#361: `IssueAPIToken` and
+  revoke's `also_members` rule, a device signed out earlier included), with the API keys, the e-reader
+  tokens and the calendar feed link the member made from such a session (D5, server#361: `IssueAPIToken` and
   `IssueFeedToken` record the session's device, `auth.madeOn`, which refuses a mint from a session signed
   out since the request's check, `ErrInvalidToken`, a 401: the pass has already run; a key made before
   v2.7.0 recorded none and stays), and every member's open pairing code. Every credential a session asks
   for reads the asking session in its own write (server#444: `auth.madeOn`, and `auth.signedIn` where no
   device is recorded; signed out, another person's or a disabled account is the same 401,
   `writeSessionEnded`): a pairing code and a member's sign-in on the person's device (`POST /auth/pair`,
-  `POST /me/household/members[/{id}/session|pair]`), an API key, the calendar link, a recovery code
+  `POST /me/household/members[/{id}/session|pair]`), an API key, an e-reader token, the calendar link, a recovery code
   (`POST /auth/recovery`: it never expires, and one minted after the pass would outlive it) and a cast or
   editor token (`POST /cast/token`: dead as minted otherwise). A member's own paired device stays, with what was
-  made on it, and `signed_out` counts the person's sessions only. The person's own API keys stay (listed
-  and revoked on their own: the device lists, `/auth/tokens`), and so
+  made on it, and `signed_out` counts the person's sessions only. The person's own API keys and e-reader tokens stay (listed
+  and revoked on their own: the device lists, `/auth/tokens`, `/me/reader-tokens`), and so
   do their calendar `feed` token (the person's to end, `DELETE /me/upcoming/calendar`) and Bridge tokens
-  (the Bridge's). The admin's lever for the first two is **End API keys and calendar link**
+  (the Bridge's). The admin's lever for all three is **End API keys** (the console's button names what the
+  person has: keys, e-reader tokens, the calendar link)
   (`POST /admin/users/{id}/end-keys`, `auth.EndKeys`, server#285: every live key revoked and the feed
-  row deleted in one durable write, sessions kept; answers `{"api_keys": n, "calendar_link": bool}`,
+  row deleted in one durable write, sessions kept; answers `{"api_keys": n, "reader_tokens": n, "calendar_link": bool}`,
   audit `user.end_keys`; `GET /admin/users/{id}` says whether there is a link, `calendar_link
-  {active, created_at}`, never the secret); an invite is the admin's (listed and revoked in the
+  {active, created_at}`, never the secret, and how many live e-reader tokens, `reader_tokens`); an invite is the admin's (listed and revoked in the
   console). A cast token needs no write (its parent is checked on every request, `castGrant`). The
   write moves the content generation, so the token cache refuses an ended token on the very next
   request, media `?token=` included. A password sign-in racing the change gets no session:
@@ -302,7 +304,54 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   key cuts off everything it could reach (it cannot spawn another key/recovery
   code/pairing token/password that outlives its own revocation - GitHub's "a token
   cannot create tokens"). It may still list/revoke keys and clear a recovery code
-  (those only reduce access). Surfaced by the `api_keys` capability.
+  (those only reduce access). Surfaced by the `api_keys` capability. An e-reader token
+  (`tokens.kind='reader'`, KOReader sync below) is a kind of its own: `requireAuth` never lists it, and
+  an API key may not mint, list or revoke one (`denyAPIKey` on `/me/reader-tokens`).
+- **KOReader sync (v2.8.0 B1, capability `kosync`, `auth/reader.go`, `internal/kosync`, `catalog/kosync.go`,
+  `api/handlers_kosync.go`, `api/handlers_reader_tokens.go`, `0103`)**: KOReader's "custom sync server" at
+  `/kosync`, outside `/api/v1`: `GET /users/auth` (200 `{"authorized":"OK"}`), `POST /users/create` (403
+  `{"code":2002,"message"}`: no account is made there), `PUT /syncs/progress`, `GET
+  /syncs/progress/{document}`. **The credential** is an e-reader token (`tokens.kind='reader'`): 20
+  characters of lower-case Crockford base32, shown once, stored as the SHA-256 of its MD5 (KOReader's
+  `x-auth-key` is the MD5 of the password it was given) and resolved through the token cache like any
+  token (`ResolveReaderKey`: a key not 32 lower-case hex, an empty username or one over 200 bytes is a 401
+  before any lookup; the username is required, never checked). `requireReaderAuth` takes that kind only,
+  from `x-auth-user` and `x-auth-key` only (never Authorization or `?token=`), and no other route lists
+  the kind: a session, API key, cast, feed or Bridge token is a 401 on kosync, an e-reader token a 401
+  everywhere else. It is `requireAuth`'s sequence (`limitedBy`: the address refused while its bucket is
+  empty and charged for a failure, then the credential's `tokenLimiter` bucket; the `readerHandler`
+  marker keeps `rateLimit` off it). Every answer is JSON and no-store, every 401 `{"message":"Unauthorized"}`
+  (marked); an authenticated, valid PUT is always 200 `{"document","timestamp"}`, stored or not (KOReader
+  queues anything but 200 or 401 for weeks), an invalid body 400 `{"message"}`, a GET with nothing to give
+  200 `{}` (a 404 shows a generic error). **The owner's routes**: `GET`/`POST /me/reader-tokens`, `DELETE
+  /me/reader-tokens/{id}` (session only, `denyAPIKey`; create and revoke through `gateSelfService`, the
+  list `nonDemoAccount`; a kid may, owner answers 2026-12-15; 10 live at most, 409 `reader_limit`; a name of
+  1 to 100 characters; the mint reads its session in its write, `madeOn`; the answers carry `username` and
+  the relative `kosync_path`, which the player prefixes with the address it reaches the server at). A
+  reader token is not a device (the device lists, a device revoke by id and Sign out everywhere leave it).
+  It ends with its owner's revoke, the admin's End API keys, a member's made on a device that ends and a
+  member leaving their household (the `KindAPI` sites: `endSessions`, `revokeDeviceTx`, `leaveOwners`); a
+  disabled account's is refused while it is disabled; a switch to kid keeps it (`clearKidCredentials`)
+  and its requests then act as the kid (their own grants). **The book** is the document id's
+  (`BooksByEbookHash`: every effective ebook's partial MD5 in `ebook_hashes`, the narration EPUB included,
+  which an e-reader token sees, `seesNarrationEbooks`) kept where the owner's scope allows (`PickKosyncBook`:
+  a book holding the owner's reading place first, the newest, then the current ebook, the newest
+  `last_seen`, the lowest library and path); none, and the PUT stores nothing, the GET is `{}`. **A push**
+  (one `WithUserStateTx`, `SaveKosyncPush`) converts KOReader's XPointer to a CFI (`epubpos` over the
+  book's ebook, `library.OpenBookEbookBounded`; else its spine item's start; else no reading place) and
+  saves it as the owner's reading place by Sync v2's rule (`saveReadingTx`, `ResolvePlace`) as device
+  `koreader:<device_id>` (reserved: a player's save naming one is 400), the token's name its device name,
+  the base the token's `seen_version` (0 without a row: diverged, the further place kept). Either way the
+  token's `kosync_places` row keeps KOReader's words (progress, percentage, device); `wrote_version` and
+  `seen_version` advance only when the push was applied (KOReader never reads the PUT's answer). **A
+  pull** gives KOReader its own XPointer back while the reading place is still that push (a place row of
+  the owner's with that device id, `wrote_version` the place's version and the same document; the id
+  without `koreader:`), else the place's CFI converted (exact, else its spine item's start, else its
+  progression as a position), else `{}`, never a CFI or an empty progress; it then sets the token's
+  `seen_version` (written only on a change). The listening `progress` is never read or written.
+  `kosync_places` is a sync cache in `userStateTables`, not durable state: deleted with its token (the
+  FK's cascade, and `0103`'s trigger on a revoke), never carried by a move; a lost row only makes the
+  next push diverge. Reading places KOReader wrote carry `source: "koreader"` (omitempty).
 - **Web player at `/web`** (`web.go`, served from `cfg.WebDir`): a separate Expo
   Router project (`~/dev/audiosilo/audiosilo-frontend`) exported as a static site. It is
   **not vendored** in this repo or the binary - the server serves it at runtime
@@ -1108,12 +1157,13 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   writes: `SaveProgress` (a new row moves the listener generation), `RecordHeartbeat` (listening sessions),
   bookmarks and notes (add, edit, delete), `AddHistory`,
   `SetRating` / `DeleteRating`, the queue (`AddToQueue`, `SetQueue`, `RemoveFromQueue`),
-  `SaveReadingProgress`, `SyncListening` (Sync v2: `listening_events`, progress, sessions, history), `RecordServerEvent`,
+  `SaveReadingProgress`, KOReader's push and pull (`SaveKosyncPush`, `MarkKosyncSeen`: `reading_progress`
+  and `kosync_places`), `SyncListening` (Sync v2: `listening_events`, progress, sessions, history), `RecordServerEvent`,
   the Bridge's Audible title lists (`PutAudibleTitles`: `audible_titles` rows and the account's `last_poll_at`, a
   complete poll's `refused_at` cleared and `refusal_ended_at` stamped), the scheduler's `MarkAudibleQueued` (`last_queued_at`) and
   `MarkAudibleSyncQueued` (`sync_queued_at`), an ended sync's `FoldAudibleSync` (`last_sync_at`, `refused_at`),
   `PutMetaCache`, a match run recording a book (`RecordMatchItem`: a `match_run_items` row and the
-  run's `done`, read only by the uncached match-run routes; server#307), the Bridge's kept
+  run's `done`, read only by the uncached match-run routes; server#307),
   KOReader's document ids (`RecordEbookHash` and `PruneEbookHashes`, `ebook_hashes`, read only by
   KOReader sync; a move carries them as content), the Bridge's kept
   transcripts (`PutBridgeTranscripts`, `bridge_transcripts`, read only by the read-along estimate;
@@ -1321,7 +1371,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   starting `epubcfi(` or over 2048 bytes, a missing or null progression (never read as 0) or one
   outside [0,1], an updated_at that isn't RFC3339 (or falls before year 1 in UTC, whose stored form
   would be none), a missing or empty device id (two saves with none would read as one device's and
-  never diverge) or one over 200 bytes, a negative base or an unknown field (`device_name` is
+  never diverge) or one over 200 bytes or starting `koreader:` (KOReader's, see KOReader sync), a negative base or an unknown field (`device_name` is
   accepted and ignored: the name is the token's, `Credential.DeviceName`, never the body's; an
   echoed `other_place` is accepted, a whole stored row isn't). No listening heartbeat on a save.
   **The read-along map** (Bridge Phase 3c, capability `readalong`, `api/handlers_readalong.go`): `GET
@@ -2351,6 +2401,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   `BooksByEbookHash` answers only books indexed with an effective ebook, and under the narration
   gate (`NarrationEbooksVisible` false) only a real ebook's ids. The id samples fixed windows, so an
   edit outside them keeps the id while the text changed: a place is converted, never trusted.
+  `internal/kosync` reads `BooksByEbookHash` to find a KOReader push's book (see KOReader sync).
 - **Metadata overrides (admin redesign Phase 2a, `catalog/overrides.go`)**: an admin's
   edits never touch files. A `books` row holds the **effective** values - what the scan
   found (kept in `books.scanned`, JSON field -> value, stamped with the upsert's
