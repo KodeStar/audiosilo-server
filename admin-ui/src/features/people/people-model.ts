@@ -179,10 +179,15 @@ export function signedIn(devices: readonly Device[]): Device[] {
   return devices.filter((d) => d.kind === 'session');
 }
 
-/** What End API keys would end (server#285): the words of its button, title and body. */
-export type EndKeysWhat = 'keys' | 'link' | 'both';
+/**
+ * What End API keys would end (server#285; e-reader tokens since v2.8.0): the
+ * words of its button, title and body. 'several' is e-reader tokens with API
+ * keys or the calendar link.
+ */
+export type EndKeysWhat = 'keys' | 'link' | 'both' | 'readers' | 'several';
 
-export function endKeysWhat(keys: number, link: boolean): EndKeysWhat {
+export function endKeysWhat(keys: number, readers: number, link: boolean): EndKeysWhat {
+  if (readers) return keys || link ? 'several' : 'readers';
   if (!link) return 'keys';
   return keys ? 'both' : 'link';
 }
@@ -193,6 +198,10 @@ export function endKeysWhat(keys: number, link: boolean): EndKeysWhat {
  */
 export function endedKeysToast(t: TFunction, ended: EndedKeys, name: string, self = false): string {
   const key = self ? 'user.devices.endedKeysSelf' : 'user.devices.endedKeys';
+  if (ended.reader_tokens) {
+    if (ended.api_keys || ended.calendar_link) return t(`${key}.several`, { name });
+    return t(`${key}.readers`, { count: ended.reader_tokens, name });
+  }
   if (ended.api_keys && ended.calendar_link) {
     return t(`${key}.both`, { count: ended.api_keys, name });
   }

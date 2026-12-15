@@ -1639,11 +1639,15 @@ export interface UserDetail {
   identities?: OIDCIdentity[] | null;
   /** Whether the person has a calendar feed link, and since when (absent before server#285). */
   calendar_link?: { active: boolean; created_at?: string };
+  /** How many live e-reader tokens (KOReader sync) the person has (absent before v2.8.0). */
+  reader_tokens?: number;
 }
 
 /** POST /admin/users/{id}/end-keys (server#285): what it ended. */
 export interface EndedKeys {
   api_keys: number;
+  /** E-reader tokens ended (v2.8.0, KOReader sync). */
+  reader_tokens: number;
   calendar_link: boolean;
 }
 
