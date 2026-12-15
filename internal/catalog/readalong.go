@@ -166,6 +166,14 @@ func (c *Catalog) ReadalongEbooksDue(ctx context.Context, libraryID int64, bookP
 	        FROM book_attachments a JOIN books b ON b.id = a.book_id
 	       WHERE b.library_id = ? AND octet_length(a.readalong) > 0 AND ` + effectiveEbookPath("b.") + ` != ''
 	         AND b.ebook_hashed_sig != ` + effectiveEbookSig("b.")
+	return c.ebooksDue(ctx, q, true, libraryID, bookPath)
+}
+
+// ebooksDue runs a due query q (selecting b.rel_path, b.ebook_path,
+// b.narration_ebook_path, b.is_folder and, withSig, b.ebook_hashed_sig, with
+// the library as its one argument) narrowed to the book at bookPath when it
+// isn't "", each row's ebook its effective one.
+func (c *Catalog) ebooksDue(ctx context.Context, q string, withSig bool, libraryID int64, bookPath string) ([]EbookDue, error) {
 	args := []any{libraryID}
 	if bookPath != "" {
 		q += ` AND b.rel_path = ?`
@@ -173,7 +181,11 @@ func (c *Catalog) ReadalongEbooksDue(ctx context.Context, libraryID int64, bookP
 	}
 	return queryRows(ctx, c.db, func(rows *sql.Rows, d *EbookDue) error {
 		var realPath, narration string
-		if err := rows.Scan(&d.BookPath, &realPath, &narration, &d.IsFolder, &d.HashedSig); err != nil {
+		dest := []any{&d.BookPath, &realPath, &narration, &d.IsFolder}
+		if withSig {
+			dest = append(dest, &d.HashedSig)
+		}
+		if err := rows.Scan(dest...); err != nil {
 			return err
 		}
 		d.Ebook = *effectiveEbook(realPath, 0, narration, 0, true) // the WHERE keeps one

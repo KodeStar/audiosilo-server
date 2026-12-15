@@ -6,7 +6,6 @@ import (
 	"database/sql"
 	"errors"
 	"slices"
-	"time"
 )
 
 // KOReader sync (v2.8.0 B1, server#234, migration 0103): a KOReader device's
@@ -124,7 +123,7 @@ func (c *Catalog) SaveKosyncPush(ctx context.Context, userID int64, in KosyncPus
 			base := seen
 			kept, _, applied, err := c.saveReadingTx(ctx, tx, userID, ReadingSave{Ref: in.Ref, CFI: in.CFI,
 				Progression: in.Percentage, DeviceID: KoreaderDevicePrefix + in.DeviceID, DeviceName: in.DeviceName,
-				UpdatedAt: c.now().UTC().Format(time.RFC3339Nano), BaseVersion: &base})
+				UpdatedAt: c.stamp(), BaseVersion: &base})
 			if err != nil {
 				return err
 			}
@@ -196,26 +195,21 @@ func (c *Catalog) PickKosyncBook(ctx context.Context, userID int64, scopes []Sco
 		if !ScopesAllow(scopes, Ref{LibraryID: m.LibraryID, Path: m.BookPath}) {
 			continue
 		}
-		var at sql.NullString
-		err := c.db.QueryRowContext(ctx,
-			`SELECT updated_at FROM reading_progress WHERE user_id = ? AND library_id = ? AND rel_path = ?`,
-			userID, m.LibraryID, m.BookPath).Scan(&at)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		r, err := getReading(ctx, c.db, userID, Ref{LibraryID: m.LibraryID, Path: m.BookPath})
+		if err != nil {
 			return nil, err
 		}
-		cands = append(cands, ranked{m: m, place: at.String})
+		var place string
+		if r != nil {
+			place = r.UpdatedAt
+		}
+		cands = append(cands, ranked{m: m, place: place})
 	}
 	if len(cands) == 0 {
 		return nil, nil
 	}
 	slices.SortStableFunc(cands, func(a, b ranked) int {
-		if (a.place != "") != (b.place != "") {
-			if a.place != "" {
-				return -1
-			}
-			return 1
-		}
-		if c := cmp.Compare(b.place, a.place); c != 0 {
+		if c := cmp.Compare(b.place, a.place); c != 0 { // newest place first, none ("") last
 			return c
 		}
 		if a.m.Current != b.m.Current {

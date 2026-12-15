@@ -66,19 +66,7 @@ func (c *Catalog) KosyncEbooksDue(ctx context.Context, libraryID int64, bookPath
 	         AND NOT EXISTS(SELECT 1 FROM ebook_hashes h
 	                         WHERE h.library_id = b.library_id AND h.rel_path = b.rel_path
 	                           AND h.sig = ` + effectiveEbookSig("b.") + `)`
-	args := []any{libraryID}
-	if bookPath != "" {
-		q += ` AND b.rel_path = ?`
-		args = append(args, bookPath)
-	}
-	return queryRows(ctx, c.db, func(rows *sql.Rows, d *EbookDue) error {
-		var realPath, narration string
-		if err := rows.Scan(&d.BookPath, &realPath, &narration, &d.IsFolder); err != nil {
-			return err
-		}
-		d.Ebook = *effectiveEbook(realPath, 0, narration, 0, true) // the WHERE keeps one
-		return nil
-	}, q, args...)
+	return c.ebooksDue(ctx, q, false, libraryID, bookPath)
 }
 
 // RecordEbookHash records md5, the KOReader id of the book at bookPath's ebook
