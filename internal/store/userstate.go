@@ -83,6 +83,10 @@ var userStateTables = map[string]tableRule{
 	"server_events":      {rows: true},
 	"meta_cache":         {rows: true},
 
+	// KOReader's document ids (catalog.RecordEbookHash, migration 0102):
+	// read only by KOReader sync, never by a content cache.
+	"ebook_hashes": {rows: true},
+
 	// The notification outbox (migration 0089): what each destination is still
 	// owed, read only by internal/notify.
 	"notify_outbox": {rows: true},

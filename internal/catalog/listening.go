@@ -987,8 +987,9 @@ func mergedOver(kept, other UserProgress) UserProgress {
 }
 
 // moveBookState carries the book's own path-keyed state (enrichment, match
-// hints, ignored issues, an admin's metadata and chapter edits, a custom cover,
-// its recorded community match) from oldPath to newPath. Its Audible titles move with the per-user
+// hints, ignored issues, its ebook's KOReader ids, an admin's metadata and
+// chapter edits, a custom cover, its recorded community match) from oldPath to
+// newPath. Its Audible titles move with the per-user
 // state instead (moveAudibleTitles).
 func moveBookState(ctx context.Context, tx *sql.Tx, libraryID int64, oldPath, newPath string, now time.Time) error {
 	if err := movePodcastState(ctx, tx, libraryID, oldPath, newPath); err != nil {
@@ -1024,6 +1025,11 @@ func moveBookState(ctx context.Context, tx *sql.Tx, libraryID int64, oldPath, ne
 	}
 	// So do its Bridge jobs (migration 0047).
 	if err := bridge.MoveJobs(ctx, tx, libraryID, oldPath, newPath, now); err != nil {
+		return err
+	}
+	// And its ebook's KOReader ids (0102), old ones too: a device's copy of the
+	// file still names this book.
+	if err := moveEbookHashes(ctx, tx, libraryID, oldPath, newPath); err != nil {
 		return err
 	}
 	// An admin's edits (its chapter choice and edited chapters too), custom cover

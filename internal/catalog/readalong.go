@@ -142,10 +142,11 @@ func (c *Catalog) BookReadalongAt(ctx context.Context, libraryID int64, bookPath
 	return out, nil
 }
 
-// EbookDue is a book whose ebook the scan should hash: it has a read-along
-// map, and no digest for the ebook it has now (Ebook: its real one, else the
-// one made from its narration; HashedSig: the signature of the file the
-// stored digest was computed for, "" for none).
+// EbookDue is a book whose ebook the scan should hash: for its read-along map
+// (ReadalongEbooksDue: no digest for the ebook it has now) or for KOReader
+// (KosyncEbooksDue: no id for it). Ebook is its real one, else the one made
+// from its narration; HashedSig the signature of the file the stored digest
+// was computed for ("" for none; ReadalongEbooksDue's only).
 type EbookDue struct {
 	BookPath  string
 	Ebook     Ebook
