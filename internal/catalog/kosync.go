@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"slices"
+	"time"
 )
 
 // KOReader sync (v2.8.0 B1, server#234, migration 0103): a KOReader device's
@@ -96,8 +97,9 @@ type KosyncPush struct {
 
 // SaveKosyncPush applies a push in one writer transaction. A push whose token
 // was revoked since the request's check stores nothing. With a CFI it saves the
-// place through ResolvePlace (saveReadingTx) as device "koreader:"+DeviceID, on
-// the base the token last saw (its row's SeenVersion; 0 with no row: the
+// place through ResolvePlace (saveReadingTx) as device "koreader:"+DeviceID,
+// stamped now but after the stored place (kosyncStamp), on the base the token
+// last saw (its row's SeenVersion; 0 with no row: the
 // diverged rule, the further place kept); without one (an XPointer from another
 // file, a DOM the converter can't follow) reading_progress is left alone. Either
 // way the token's row then holds the push verbatim, WroteVersion the version
@@ -121,9 +123,13 @@ func (c *Catalog) SaveKosyncPush(ctx context.Context, userID int64, in KosyncPus
 		var wrote int64
 		if in.CFI != "" {
 			base := seen
+			at, err := c.kosyncStamp(ctx, tx, userID, in.Ref)
+			if err != nil {
+				return err
+			}
 			kept, _, applied, err := c.saveReadingTx(ctx, tx, userID, ReadingSave{Ref: in.Ref, CFI: in.CFI,
 				Progression: in.Percentage, DeviceID: KoreaderDevicePrefix + in.DeviceID, DeviceName: in.DeviceName,
-				UpdatedAt: c.stamp(), BaseVersion: &base})
+				UpdatedAt: at, BaseVersion: &base})
 			if err != nil {
 				return err
 			}
@@ -144,6 +150,24 @@ func (c *Catalog) SaveKosyncPush(ctx context.Context, userID int64, in KosyncPus
 		return err
 	})
 	return stored, err
+}
+
+// kosyncStamp is a KOReader push's updated_at, read inside tx: KOReader sends
+// no time, so it is the server's clock, but always after the stored place's,
+// whose time a player's clock wrote (ahead by up to plausibleUpdatedAt's
+// skew). A push the conflict rule orders by time (its token saw the stored
+// place, or its device wrote it) came after that place, so a player's clock
+// running ahead must not make it the older one (PlaceStale: dropped unseen).
+func (c *Catalog) kosyncStamp(ctx context.Context, tx *sql.Tx, userID int64, ref Ref) (string, error) {
+	at := c.now()
+	stored, err := getReading(ctx, tx, userID, ref)
+	if err != nil || stored == nil {
+		return formatSessionTime(at), err
+	}
+	if t, err := time.Parse(time.RFC3339, stored.UpdatedAt); err == nil && !at.After(t) {
+		at = t.Add(time.Millisecond)
+	}
+	return formatSessionTime(at), nil
 }
 
 // MarkKosyncSeen records that reader token tokenID was answered reading_progress

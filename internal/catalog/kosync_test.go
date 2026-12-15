@@ -140,6 +140,29 @@ func TestSaveKosyncPush(t *testing.T) {
 	}
 }
 
+// A push after the token saw a place whose time a player's clock wrote ahead
+// of the server's (within the skew a save may have) is still the newer write:
+// stored, stamped after that place, never dropped as older.
+func TestKosyncPushAfterClockAhead(t *testing.T) {
+	t.Parallel()
+	f := newKosyncFixture(t)
+	ctx := t.Context()
+	// The reader's clock runs 4 minutes ahead of the server's.
+	ahead := f.clock.Add(4 * time.Minute).Format(time.RFC3339)
+	kept, _ := f.save(t, f.ann, ReadingSave{CFI: "epubcfi(/6/20!/4/2/1:0)", Progression: 0.6, DeviceID: "web",
+		UpdatedAt: ahead, BaseVersion: base(0)})
+	if err := f.c.MarkKosyncSeen(ctx, f.ann, f.kobo, f.ref("A/Book"), "ae2666c78baed5346c8084413e9ce345", kept.Version); err != nil {
+		t.Fatal(err)
+	}
+	// A minute later by the server's clock, KOReader goes back on purpose.
+	if !f.push(t, f.kobo, "epubcfi(/6/8!/4/2/1:0)", 0.3, "/body/DocFragment[4]/body/p.0") {
+		t.Fatal("a push after a pull lost to a player's clock running ahead")
+	}
+	if r := f.reading(t); r.Progression != 0.3 || r.UpdatedAt <= kept.UpdatedAt {
+		t.Fatalf("after the push: %+v (the reader's place at %s)", r, kept.UpdatedAt)
+	}
+}
+
 // Denied: a push or a pull's mark by a token revoked since the request's
 // check, or by a token that isn't the user's, stores nothing; a revoke takes
 // the token's rows.
