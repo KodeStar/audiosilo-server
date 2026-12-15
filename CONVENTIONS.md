@@ -338,7 +338,9 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   a book holding the owner's reading place first, the newest, then the current ebook, the newest
   `last_seen`, the lowest library and path); none, and the PUT stores nothing, the GET is `{}`. **A push**
   (one `WithUserStateTx`, `SaveKosyncPush`) converts KOReader's XPointer to a CFI (`epubpos` over the
-  book's ebook, `library.OpenBookEbookBounded`; else its spine item's start; else no reading place) and
+  book's ebook, `library.OpenBookEbookBounded`, then each read a `metadata.Bounded` call too,
+  `kosync.OpenEbook`; within `epubpos`' caps, a document's nodes and attributes included; else its
+  spine item's start; else no reading place) and
   saves it as the owner's reading place by Sync v2's rule (`saveReadingTx`, `ResolvePlace`) as device
   `koreader:<device_id>` (reserved: a player's save naming one is 400), the token's name its device name,
   the base the token's `seen_version` (0 without a row: diverged, the further place kept), stamped with

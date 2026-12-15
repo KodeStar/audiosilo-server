@@ -10,6 +10,7 @@ import (
 
 	"github.com/kodestar/audiosilo-server/internal/catalog"
 	"github.com/kodestar/audiosilo-server/internal/epubpos"
+	"github.com/kodestar/audiosilo-server/internal/metadata"
 	"github.com/kodestar/audiosilo-server/internal/store"
 	"github.com/kodestar/audiosilo-server/internal/store/storetest"
 )
@@ -343,5 +344,45 @@ func TestScope(t *testing.T) {
 	admin := Reader{Caller: catalog.Caller{ID: e.bob, Admin: true}, TokenID: e.bobReader, TokenName: "Boox"}
 	if !e.push(t, admin, doc, xParis, 0.7) {
 		t.Fatal("an admin's push was not stored")
+	}
+}
+
+// An ebook opened before its share stopped answering: each read after the
+// open gives up at the timeout rather than holding the request. Not parallel:
+// metadata.HoldReadsForTests swaps the mount lookup.
+func TestBoundedReads(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "book.epub")
+	if err := os.WriteFile(path, []byte("0123456789"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	r := boundedReads{ctx: t.Context(), path: path, wait: 100 * time.Millisecond, f: f}
+	p := make([]byte, 4)
+	if n, err := r.ReadAt(p, 3); err != nil || string(p[:n]) != "3456" {
+		t.Fatalf("ReadAt on a share that answers = %q, %v", p[:n], err)
+	}
+	release := metadata.HoldReadsForTests(dir)
+	defer release()
+	p = []byte("xxxx")
+	start := time.Now()
+	n, err := r.ReadAt(p, 0)
+	if !errors.Is(err, metadata.ErrNotAnswered) || n != 0 || string(p) != "xxxx" {
+		t.Errorf("ReadAt on a share that stopped answering = %d, %v, %q; want 0, ErrNotAnswered, p untouched", n, err, p)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("ReadAt held %v past its timeout", d)
+	}
+	release()
+	time.Sleep(10 * time.Millisecond) // the held read returns into its own buffer
+	if string(p) != "xxxx" {
+		t.Errorf("a read answering late wrote %q into the caller's buffer", p)
 	}
 }

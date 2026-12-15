@@ -10,12 +10,15 @@ package kosync
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/kodestar/audiosilo-server/internal/catalog"
 	"github.com/kodestar/audiosilo-server/internal/epubpos"
 	"github.com/kodestar/audiosilo-server/internal/library"
+	"github.com/kodestar/audiosilo-server/internal/metadata"
 )
 
 // Positions converts places in one opened ebook (an *epubpos.Book).
@@ -32,21 +35,40 @@ type Positions interface {
 type Opener func(ctx context.Context, lib catalog.Library, book *catalog.Book) (pos Positions, done func(), err error)
 
 // OpenEbook is the Opener the server uses: the ebook opened as the reader's
-// route opens it (library.OpenBookEbookBounded, at most timeout on a share that
-// stopped answering), read by epubpos.
+// route opens it (library.OpenBookEbookBounded), read by epubpos, the open and
+// each of its reads a metadata.Bounded call (ctx, at most timeout each): on a
+// share that stopped answering, a conversion is given up on rather than held.
 func OpenEbook(timeout time.Duration) Opener {
 	return func(ctx context.Context, lib catalog.Library, book *catalog.Book) (Positions, func(), error) {
 		f, info, err := library.OpenBookEbookBounded(ctx, lib, book, timeout)
 		if err != nil {
 			return nil, nil, err
 		}
-		b, err := epubpos.Open(f, info.Size())
+		r := boundedReads{ctx: ctx, path: filepath.Join(lib.Root, filepath.FromSlash(book.Ebook.Path)), wait: timeout, f: f}
+		b, err := epubpos.Open(r, info.Size())
 		if err != nil {
 			_ = f.Close()
 			return nil, nil, err
 		}
 		return b, func() { _ = f.Close() }, nil
 	}
+}
+
+// boundedReads is an opened ebook whose every read is a metadata.Bounded call
+// on its path's mount (ctx, at most wait). A read given up on reads into a
+// buffer of its own, so one returning late writes nothing epubpos holds.
+type boundedReads struct {
+	ctx  context.Context
+	path string
+	wait time.Duration
+	f    *os.File
+}
+
+func (r boundedReads) ReadAt(p []byte, off int64) (int, error) {
+	buf := make([]byte, len(p))
+	n, err := metadata.Bounded(r.ctx, r.path, r.wait, func() (int, error) { return r.f.ReadAt(buf, off) }, nil)
+	copy(p, buf[:n]) // n is 0 for a read given up on
+	return n, err
 }
 
 // Config is what a Service reads.
