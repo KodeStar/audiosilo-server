@@ -827,6 +827,9 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("POST "+kosyncPath+"/users/create", a.handleKosyncRegister)
 	mux.Handle("PUT "+kosyncPath+"/syncs/progress", a.requireReaderAuth(a.handleKosyncPush))
 	mux.Handle("GET "+kosyncPath+"/syncs/progress/{document}", a.requireReaderAuth(a.handleKosyncPull))
+	// The OPDS catalog (handlers_opds.go), outside /api/v1 where a reader
+	// app's catalog points: an e-reader token as HTTP Basic only.
+	a.mountOPDS(mux)
 	mux.Handle("GET /api/v1/me/devices", a.requireAuth(compressJSON(a.handleListMyDevices)))
 	mux.Handle("DELETE /api/v1/me/devices/{id}", a.requireAuth(http.HandlerFunc(a.handleRevokeMyDevice)))
 

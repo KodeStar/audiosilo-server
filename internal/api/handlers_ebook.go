@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"path"
@@ -39,15 +38,26 @@ const ebookCSP = "sandbox; default-src 'none'"
 // gone is, as the stream answers it; any other (a limit of the server's own,
 // too many open files) is 500, logged.
 func (a *API) handleEbook(w http.ResponseWriter, r *http.Request) {
-	// The bytes outlive the request timeout (isLibraryMedia), but the lookup
-	// before them is bounded like any request: a book indexed on demand waits for
-	// the one writer, which a stalled write could hold indefinitely.
-	lookup, cancel := context.WithTimeout(r.Context(), a.timeoutDur)
+	a.serveEbook(w, r, func(w http.ResponseWriter, lr *http.Request) (*catalog.Library, string, catalog.Scope, bool) {
+		lib, rel, scope, status, msg := a.authorizedScope(lr)
+		if status != 0 {
+			writeError(w, status, msg)
+			return nil, "", scope, false
+		}
+		return lib, rel, scope, true
+	}, nil)
+}
+
+// serveEbook is handleEbook's answer once resolve has found the library, the
+// book's path and the caller's scope from the request it is given (writing the
+// refusal to w itself when it returns false): the OPDS acquisition
+// (handleOPDSEbook) shares it, with attach naming the download (nil for none).
+func (a *API) serveEbook(w http.ResponseWriter, r *http.Request,
+	resolve func(http.ResponseWriter, *http.Request) (*catalog.Library, string, catalog.Scope, bool), attach func(http.Header, *catalog.Book)) {
+	lr, cancel := a.boundLookup(r)
 	defer cancel()
-	lr := r.WithContext(lookup)
-	lib, rel, scope, status, msg := a.authorizedScope(lr)
-	if status != 0 {
-		writeError(w, status, msg)
+	lib, rel, scope, ok := resolve(w, lr)
+	if !ok {
 		return
 	}
 	book, ok := a.ebookBook(w, lr, lib, scope, rel, "could not load the ebook")
@@ -83,6 +93,9 @@ func (a *API) handleEbook(w http.ResponseWriter, r *http.Request) {
 	h.Set("Content-Security-Policy", ebookCSP)
 	h.Set("Cache-Control", "private, no-cache")
 	h.Set("ETag", fileETag(info))
+	if attach != nil {
+		attach(h, book)
+	}
 	http.ServeContent(w, r, path.Base(book.Ebook.Path), info.ModTime(), f)
 }
 

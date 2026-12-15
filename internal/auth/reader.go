@@ -7,18 +7,21 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"strings"
 )
 
-// KindReader is a user-minted e-reader token for KOReader sync (and OPDS):
-// valid only on /kosync/* (and /opds/*), stored as sha256(md5hex(secret))
-// because KOReader sends md5hex(secret) as its credential.
+// KindReader is a user-minted e-reader token for KOReader sync and the OPDS
+// catalog: valid only on /kosync/* and /opds*, stored as
+// sha256(md5hex(secret)) because KOReader's sync sends md5hex(secret) as its
+// credential (the OPDS route takes the secret itself as the HTTP Basic
+// password and hashes it the same way, so one token serves both).
 //
-// The token is narrow by construction (v2.8.0 B1, server#234):
+// The token is narrow by construction (v2.8.0 B1, server#234; B2, server#233):
 //
-//   - its routes only: only the kosync routes list KindReader
-//     (api.requireReaderAuth), and they list no other kind, so a session, API
-//     key, cast, feed or Bridge token is a 401 there and a reader token a 401
-//     everywhere else;
+//   - its routes only: only the kosync routes (api.requireReaderAuth) and the
+//     OPDS routes (api.requireOPDSAuth) list KindReader, and they list no
+//     other kind, so a session, API key, cast, feed or Bridge token is a 401
+//     there and a reader token a 401 everywhere else;
 //   - the wire credential is md5hex(secret), replayable, so the row stores its
 //     SHA-256 (hashSecret of the md5), never the md5 itself;
 //   - an API key's lifecycle: up to MaxReaderTokens live per person, labelled,
@@ -74,6 +77,23 @@ func generateReaderToken() (secret, hash string, err error) {
 func ReaderKey(secret string) string {
 	sum := md5.Sum([]byte(secret)) //nolint:gosec // KOReader's credential format, not a stored hash
 	return hex.EncodeToString(sum[:])
+}
+
+// ValidReaderSecret reports whether secret has the form a minted one has:
+// readerSecretLen characters of readerAlphabet. The OPDS catalog checks its
+// Basic password so before hashing it (ReaderKey, always 32 hex), so a
+// password no token can have is refused before any lookup, as a key not of
+// validReaderKey's form is.
+func ValidReaderSecret(secret string) bool {
+	if len(secret) != readerSecretLen {
+		return false
+	}
+	for i := range len(secret) {
+		if strings.IndexByte(readerAlphabet, secret[i]) < 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // validReaderKey reports whether key has the form ReaderKey gives: 32
@@ -184,9 +204,10 @@ func (s *Service) RevokeReaderToken(ctx context.Context, userID, id int64) error
 	return s.revokeKey(ctx, "RevokeReaderToken", userID, id, KindReader)
 }
 
-// ResolveReaderKey authenticates a kosync request: username is KOReader's
-// x-auth-user (required, at most 200 bytes, otherwise not checked) and key its
-// x-auth-key, which must be 32 lower-case hex characters (else ErrInvalidToken
+// ResolveReaderKey authenticates a kosync or OPDS request: username is
+// KOReader's x-auth-user or the Basic username (required, at most 200 bytes,
+// otherwise not checked) and key its x-auth-key or ReaderKey of the Basic
+// password, which must be 32 lower-case hex characters (else ErrInvalidToken
 // before any lookup). The key is looked up as a reader token only
 // (hashSecret(key), the stored sha256(md5hex(secret))), with every token's
 // checks (revoked, a disabled account) and the touch (last_seen, the address).

@@ -1510,7 +1510,12 @@ func (a *API) handleCover(w http.ResponseWriter, r *http.Request) {
 		a.servePodcastCover(w, r, lib, path)
 		return
 	}
+	a.serveBookCover(w, r, lib, path, scope)
+}
 
+// serveBookCover is handleCover for a books library's path the caller's scope
+// allows (the OPDS image links' handleOPDSCover shares it).
+func (a *API) serveBookCover(w http.ResponseWriter, r *http.Request, lib *catalog.Library, path string, scope catalog.Scope) {
 	if r.URL.Query().Has("size") {
 		a.handleCoverThumbnail(w, r, lib, path, scope)
 		return

@@ -72,7 +72,14 @@ func (a *API) requireReaderAuth(next http.HandlerFunc) http.Handler {
 // authenticateReader is authenticate for requireReaderAuth: KOReader's headers
 // only.
 func (a *API) authenticateReader(r *http.Request) (context.Context, string, error) {
-	user, key := r.Header.Get("X-Auth-User"), r.Header.Get("X-Auth-Key")
+	return a.authenticateReaderKey(r, r.Header.Get("X-Auth-User"), r.Header.Get("X-Auth-Key"))
+}
+
+// authenticateReaderKey is authenticateReader's and authenticateOPDS's
+// lookup: user and key (the MD5 KOReader sends, or the OPDS password's)
+// resolved as an e-reader token (auth.ResolveReaderKey), as authenticate
+// answers.
+func (a *API) authenticateReaderKey(r *http.Request, user, key string) (context.Context, string, error) {
 	if user == "" || key == "" {
 		return nil, "missing credentials", nil
 	}
