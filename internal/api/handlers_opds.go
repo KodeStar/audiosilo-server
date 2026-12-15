@@ -178,8 +178,8 @@ func opdsPageOf(w http.ResponseWriter, r *http.Request) (int, bool) {
 	return page, true
 }
 
-// opdsFailed answers a catalog read that failed: 500 (opdsTimedOut's 503 when
-// r's bound ran out), logged unless the client left.
+// opdsFailed answers a catalog read that failed: 500 (opdsTimedOut's 503 past
+// boundLookup's bound), logged unless the client left.
 func (a *API) opdsFailed(w http.ResponseWriter, r *http.Request, what string, err error) {
 	if !requestGaveUp(r) {
 		a.log.Warn("opds "+what+" failed", "user", userFrom(r.Context()).ID, "err", err)
@@ -189,9 +189,9 @@ func (a *API) opdsFailed(w http.ResponseWriter, r *http.Request, what string, er
 	}
 }
 
-// opdsTimedOut answers a request whose bound ran out (the timeout middleware's,
-// or boundLookup's on the ebook and cover) with the 503 of any timed-out
-// lookup, as plain text, and reports whether it did.
+// opdsTimedOut answers a lookup past boundLookup's bound (the ebook and cover;
+// on a feed the timeout middleware answers its own 503) with the 503 of any
+// timed-out lookup, as plain text, and reports whether it did.
 func opdsTimedOut(w http.ResponseWriter, r *http.Request) bool {
 	if !errors.Is(r.Context().Err(), context.DeadlineExceeded) {
 		return false
@@ -507,9 +507,8 @@ func (a *API) handleOPDSEbook(w http.ResponseWriter, r *http.Request) {
 func setOPDSAttachment(h http.Header, b *catalog.Book) { media.SetAttachment(h, opdsFileName(b)) }
 
 // handleOPDSCover is an entry's image or thumbnail (?size=, one of
-// thumbSizes): the book's cover as the player's cover route serves it. Its
-// lookup is bounded as serveEbook's is (boundLookup: a reader app loads one
-// cover a book, and none of them may wait with no end), its bytes are not.
+// thumbSizes): the book's cover as the player's cover route serves it, its
+// lookup bounded (boundLookup), its bytes not.
 func (a *API) handleOPDSCover(w http.ResponseWriter, r *http.Request) {
 	lr, cancel := a.boundLookup(r)
 	lib, rel, scope, ok := a.opdsBookAt(w, lr)

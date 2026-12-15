@@ -54,9 +54,6 @@ func (a *API) handleEbook(w http.ResponseWriter, r *http.Request) {
 // (handleOPDSEbook) shares it, with attach naming the download (nil for none).
 func (a *API) serveEbook(w http.ResponseWriter, r *http.Request,
 	resolve func(http.ResponseWriter, *http.Request) (*catalog.Library, string, catalog.Scope, bool), attach func(http.Header, *catalog.Book)) {
-	// The bytes outlive the request timeout (isStreamingPath), but the lookup
-	// before them is bounded like any request: a book indexed on demand waits for
-	// the one writer, which a stalled write could hold indefinitely.
 	lr, cancel := a.boundLookup(r)
 	defer cancel()
 	lib, rel, scope, ok := resolve(w, lr)
