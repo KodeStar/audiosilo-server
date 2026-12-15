@@ -303,10 +303,10 @@ func (a *API) earlierWithoutRecaps(ctx context.Context, book *catalog.Book, st b
 // says the job makes the read-along from the narration (narrationReadalong: the
 // book has no real ebook, its library's switch is on and the Bridge can; ebook
 // is then null or the one made from the narration, source "transcript"), and
-// transcripts whether the Bridge still holds the book's transcript (null from
-// a Bridge that makes no read-along from the narration, which never reports,
-// for a caller that doesn't see narration EPUBs, as from_narration is false
-// for it, and when the report can't be read: not known).
+// transcripts whether the Bridge still holds the book's transcript. It is null
+// (not known) from a Bridge that makes no read-along from the narration (it
+// never reports), for a caller that doesn't see narration EPUBs (from_narration
+// is false for it), and when the report can't be read.
 type readalongEstimate struct {
 	Kind          string               `json:"kind"`
 	ASRHours      float64              `json:"asr_hours"`

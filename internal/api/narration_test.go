@@ -497,8 +497,8 @@ func TestNarrationGenerateEstimate(t *testing.T) {
 // TestNarrationEstimateGate: a caller that doesn't see narration EPUBs (a
 // 2.7.1 player) sees Cradle as a book with no ebook, so it is never told, or
 // let queue, a read-along from the narration the book already has: both
-// estimates answer false (and no transcripts) and the queue is 409 no_ebook;
-// a 2.8.0 player is.
+// estimates answer false (and no transcripts) and the queue is 409 no_ebook,
+// as for a caller naming no client; the console and a 2.8.0 player are.
 func TestNarrationEstimateGate(t *testing.T) {
 	t.Parallel()
 	n := newNarrationEnv(t)
@@ -516,17 +516,26 @@ func TestNarrationEstimateGate(t *testing.T) {
 		return n.as(t, client, "POST", "/api/v1/admin/bridge/jobs", n.adminTok,
 			fmt.Sprintf(`{"kind":"readalong.align","library_id":%d,"path":%q}`, n.lib.ID, cradleBook))
 	}
-	// Denied: the 2.7.1 player.
-	if got := readalongEst(clientOld); string(got["from_narration"]) != "false" || string(got["ebook"]) != "null" ||
-		string(got["readalong"]) != "null" || string(got["transcripts"]) != "null" {
-		t.Errorf("2.7.1: from_narration %s ebook %s readalong %s transcripts %s, want false and nulls",
-			got["from_narration"], got["ebook"], got["readalong"], got["transcripts"])
+	// Denied: the 2.7.1 player, and a caller naming no client.
+	for _, client := range []string{clientOld, ""} {
+		if got := readalongEst(client); string(got["from_narration"]) != "false" || string(got["ebook"]) != "null" ||
+			string(got["readalong"]) != "null" || string(got["transcripts"]) != "null" {
+			t.Errorf("%q: from_narration %s ebook %s readalong %s transcripts %s, want false and nulls",
+				client, got["from_narration"], got["ebook"], got["readalong"], got["transcripts"])
+		}
+		if got := generateFollows(client); got != "false" {
+			t.Errorf("%q: readalong_follows %s, want false", client, got)
+		}
+		if code, body := queue(client); code != http.StatusConflict || !strings.Contains(body, `"code":"no_ebook"`) {
+			t.Errorf("%q: queue = %d %s, want 409 no_ebook", client, code, body)
+		}
 	}
-	if got := generateFollows(clientOld); got != "false" {
-		t.Errorf("2.7.1: readalong_follows %s, want false", got)
+	// Allowed: the console's estimates.
+	if got := readalongEst(clientConsole); string(got["from_narration"]) != "true" {
+		t.Errorf("console: from_narration %s, want true", got["from_narration"])
 	}
-	if code, body := queue(clientOld); code != http.StatusConflict || !strings.Contains(body, `"code":"no_ebook"`) {
-		t.Errorf("2.7.1: queue = %d %s, want 409 no_ebook", code, body)
+	if got := generateFollows(clientConsole); got != "true" {
+		t.Errorf("console: readalong_follows %s, want true", got)
 	}
 	// Allowed: the 2.8.0 player.
 	if got := readalongEst(clientNew); string(got["from_narration"]) != "true" || !strings.Contains(string(got["ebook"]), `"source":"transcript"`) ||
