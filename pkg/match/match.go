@@ -862,13 +862,11 @@ func SeqFromTitle(title, series string) (float64, bool) {
 // number: "Book 2: Days 1-3" is volume 2, not a pack.
 func leadingSpan(t string) ([2]float64, bool) {
 	span, at, ok := volumeSpan(t)
-	if !ok {
-		return span, false
+	if ok {
+		_, before := findFirstNumber(t[:at])
+		ok = !before
 	}
-	if _, before := findFirstNumber(t[:at]); before {
-		return span, false
-	}
-	return span, true
+	return span, ok
 }
 
 // Pack is a pack of volumes a title states (PackOf). Span is the span it names
