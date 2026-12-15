@@ -120,13 +120,25 @@ func (q MatchQuery) limit() int {
 	return maxMatchCandidates
 }
 
+// packAskMore is how many more hits a run asks for while the pack rule may leave
+// candidates out: it leaves out every single volume of the book's series, so
+// several can rank above the pack itself.
+const packAskMore = maxMatchCandidates
+
 // askLimit is how many hits Candidates asks works/match for: limit, and for a
-// run's BestOnly one more while a rule may leave one out (leftOut), so the work
-// behind a listing left out still stands as the runner-up the best's lead is
-// read from (matchrun.Classify), rather than no runner-up at all. The answer is
-// cut back to limit.
+// run's BestOnly more while a rule may leave some out (leftOut): one for the
+// other-language rule, packAskMore for the pack rule. So the work behind a
+// listing left out still stands as the runner-up the best's lead is read from
+// (matchrun.Classify), rather than no runner-up at all, which reads as a lead
+// of the best's whole score. The answer is cut back to limit.
 func (q MatchQuery) askLimit() int {
-	if q.BestOnly && q.leftOut() != nil {
+	if !q.BestOnly {
+		return q.limit()
+	}
+	if _, ok := q.bookPack(); ok {
+		return q.limit() + packAskMore
+	}
+	if q.titleLanguage() != "" {
 		return q.limit() + 1
 	}
 	return q.limit()
@@ -742,7 +754,7 @@ func (s *Service) Candidates(ctx context.Context, q MatchQuery) ([]MatchCandidat
 		return compareMatches(a.Score, a.IdentifierHit(), b.Score, b.IdentifierHit())
 	})
 	if len(cands) > q.limit() {
-		cands = cands[:q.limit()] // the one more askLimit asked for, when none was left out
+		cands = cands[:q.limit()] // the more askLimit asked for, when none was left out
 	}
 	return cands, nil
 }
@@ -811,16 +823,37 @@ func (q MatchQuery) bookPack() (match.Pack, bool) {
 // 1: Stone Will" at 91, its series position credited and its runtime exact. A
 // candidate that is itself the same pack (its title, subtitle or series position
 // stating it), an identifier hit, one metaserve does not tie to the book's
-// series, or a stub whose details were not read is kept.
+// series, one tied by the series' name alone that holds no single position in
+// it, or a stub whose details were not read is kept.
 func packVolume(c *MatchCandidate, pack match.Pack) bool {
 	if c.Reasons == nil || c.IdentifierHit() || c.Title == "" {
 		return false
 	}
-	if s := c.Reasons.Series; s != "position" && s != "name" && s != "conflict" {
+	switch c.Reasons.Series {
+	case "position", "conflict":
+	case "name":
+		// The series' name alone: a volume only when it holds a single position.
+		// A work it lists with none may be the pack itself under a title
+		// candidatePack does not read as one ("The Mistborn Trilogy").
+		if !singlePosition(c) {
+			return false
+		}
+	default:
 		return false
 	}
 	own, isPack := candidatePack(c)
 	return !isPack || !own.Same(pack)
+}
+
+// singlePosition reports whether c holds a single volume's position in one of
+// its series ("1", not "1-3" or none).
+func singlePosition(c *MatchCandidate) bool {
+	for _, s := range c.Series {
+		if start, end, ok := metadata.ParseSeriesPosition(strings.TrimSpace(s.Position)); ok && end == 0 && start > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // candidatePack is the pack of volumes c is, as bookPack reads a book: a range
@@ -936,8 +969,8 @@ func (s *Service) bestCandidates(ctx context.Context, q MatchQuery, hits []match
 		if drop != nil && drop(best) {
 			continue // as Candidates leaves it out; the next is the best
 		}
-		// At most limit: the one more askLimit asked for stands in only for a
-		// best left out.
+		// At most limit: the more askLimit asked for stand in only for a best
+		// left out.
 		rest := hits[i+1:]
 		rest = rest[:min(len(rest), q.limit()-1)]
 		cands := make([]MatchCandidate, 0, 1+len(rest))

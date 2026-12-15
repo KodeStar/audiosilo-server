@@ -2855,12 +2855,14 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   metaserve's distrust band, no identifier) is left out, in the dialog and in a run
   (`otherLanguageListing`, server#608: "The Sign of the Four" was "Der Avalon-Ritus", a German
   "Sherlock Holmes" series' second volume, at 83). Likewise, with nothing typed, a book stating a
-  pack of volumes (`bookPack`: its title or folder by `match.PackOf`, a leading span "1-3" or a box-set
-  form, or a range series position) leaves out a single volume of its series (`series` `position`,
-  `name` or `conflict`, no identifier, not itself the same pack: `packVolume`, server#608: metaserve
-  read volume 1 out of "Dragon Heart 1-3" and proposed Book 1 at 91, runtime exact). A run then asks
-  for one hit more than it keeps while either rule may leave one out (`askLimit`), so the work behind
-  a listing left out is still the best's runner-up, never none.
+  pack of volumes (`bookPack`: its title or folder by `match.PackOf`, a leading rising span "1-3" that
+  is no part range ("Parts 1-2") or a box-set form, or a range series position) leaves out a single
+  volume of its series (`series` `position` or `conflict`, or `name` with a single position, no
+  identifier, not itself the same pack: `packVolume`, server#608: metaserve read volume 1 out of
+  "Dragon Heart 1-3" and proposed Book 1 at 91, runtime exact). A run then asks for more hits than it
+  keeps while a rule may leave some out (`askLimit`: one for the language rule, `packAskMore` for the
+  pack rule, which leaves out every volume ranked above the pack), so the work behind a listing left
+  out is still the best's runner-up, never none.
   A typed `?asin=`/`?isbn=` with no text is a plain `lookup`.
   Fallback, FROZEN until the production metaserve serves `works/match` (then delete
   it): when the route is missing (404 through `works/{id}`, 405, or a 200 without

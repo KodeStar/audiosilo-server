@@ -70,8 +70,8 @@ func TestCandidatesLeaveOutAVolumeOfAPackTheBookIs(t *testing.T) {
 				t.Errorf("%s, %s: candidates = %v, want volume 1 left out", name, kind, workIDs(cands))
 			}
 			if kind == "run" {
-				if got := m.got.Get("limit"); got != "3" {
-					t.Errorf("%s: works/match asked for %s, want 3: the run's 2 and one the rule may leave out", name, got)
+				if got := m.got.Get("limit"); got != "8" {
+					t.Errorf("%s: works/match asked for %s, want 8: the run's 2 and the volumes the rule may leave out", name, got)
 				}
 			}
 		}
@@ -173,6 +173,54 @@ func TestCandidatesLeaveOutAnotherPackOfTheSeries(t *testing.T) {
 		}
 		if ids := workIDs(cands); len(ids) != 1 || ids[0] != "matabar-3" {
 			t.Errorf("position %s: candidates = %v, want books 4-6 left out of a 1-3 pack", position, ids)
+		}
+	}
+}
+
+// Several volumes of the series may rank above the pack: a run still finds the
+// pack, and the work behind it still stands as its runner-up, never none (which
+// Classify reads as a lead of the pack's whole score).
+func TestCandidatesRunKeepsARunnerUpBehindSeveralVolumesLeftOut(t *testing.T) {
+	t.Parallel()
+	volume := func(id, title, position string) string {
+		w := strings.Replace(stoneWillWork, `"id":"dragon-heart-book-1-stone-will"`, `"id":"`+id+`"`, 1)
+		w = strings.Replace(w, `"title":"Dragon Heart - Book 1: Stone Will"`, `"title":"`+title+`"`, 1)
+		return strings.Replace(w, `"position":"1"`, `"position":"`+position+`"`, 1)
+	}
+	m := packMeta(stoneWillAtVolume,
+		`{"kind":"work","id":"dh-2","score":89,"reasons":{"title":0.5,"author":"full","series":"conflict","runtime":0}}`,
+		`{"kind":"work","id":"dh-pack","score":88,"reasons":{"title":1,"author":"full","series":"position","runtime":0}}`,
+		`{"kind":"work","id":"dh-other-pack","score":85,"reasons":{"title":0.9,"author":"full","series":"position","runtime":0}}`)
+	m.works["dh-2"] = volume("dh-2", "Dragon Heart - Book 2: Black Steel", "2")
+	m.works["dh-pack"] = volume("dh-pack", "Dragon Heart: Books 1-3", "1-3")
+	cands, err := m.service(t).Candidates(context.Background(), packRun(packQuery))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ids := workIDs(cands); len(ids) != 2 || ids[0] != "dh-pack" || ids[1] != "dh-other-pack" {
+		t.Errorf("candidates = %v, want the pack with the work behind it as its runner-up", ids)
+	}
+}
+
+// A work tied by the series' name alone that holds no single position in it may
+// be the pack under a title PackOf does not read ("The Dragon Heart Trilogy"): kept.
+func TestCandidatesKeepANameOnlyWorkWithNoPosition(t *testing.T) {
+	t.Parallel()
+	nameOnly := `{"kind":"work","id":"dragon-heart-book-1-stone-will","score":80,
+		"reasons":{"title":0.6,"author":"full","series":"name","runtime":0}}`
+	for position, kept := range map[string]bool{"": true, "1": false} {
+		m := packMeta(nameOnly, matabarResult)
+		w := strings.Replace(stoneWillWork, `"title":"Dragon Heart - Book 1: Stone Will"`, `"title":"The Dragon Heart Trilogy"`, 1)
+		m.works["dragon-heart-book-1-stone-will"] = strings.Replace(w, `"position":"1"`, fmt.Sprintf(`"position":%q`, position), 1)
+		q := packQuery
+		q.Title, q.Path = "Dragon Heart: The Complete Collection", "Kirill Klevanski/Dragon Heart: The Complete Collection"
+		cands, err := m.service(t).Candidates(context.Background(), q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids := workIDs(cands)
+		if got := len(ids) > 0 && ids[0] == "dragon-heart-book-1-stone-will"; got != kept {
+			t.Errorf("position %q: candidates = %v, want kept %v", position, ids, kept)
 		}
 	}
 }
