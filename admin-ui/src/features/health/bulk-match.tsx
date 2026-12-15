@@ -559,7 +559,13 @@ function ReviewDialog({
     return picksForScope(picks, [...scopeItems.values()], run.mode, applyScope);
   }, [loaded, readAllAuto, autoRows, picks, run.mode, applyScope]);
   const request = applyRequest(applyScope, effectivePicks);
-  const preview = useMatchRunPreview(run.id, request, open && !readOnly && autoReady);
+  // Not asked while the runner is known to be working (it would refuse); asked
+  // again once it is done.
+  const preview = useMatchRunPreview(
+    run.id,
+    request,
+    open && !readOnly && autoReady && !runnerBusy,
+  );
   const count = preview.data?.apply_count;
   // Another run started since this one finished (refused as the apply would be):
   // said as the runner's own busy line, and asked again until it is done.
