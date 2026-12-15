@@ -740,11 +740,17 @@ func (q MatchQuery) titleLanguage() string {
 // language stated metaserve lets that listing vouch for it. "The Sign of the Four"
 // (Sherlock Holmes 2) was proposed as "Der Avalon-Ritus", the second volume of a
 // German "Sherlock Holmes", at 83. A typed search, an identifier hit, a work whose
-// title agrees or whose language is unknown is kept.
+// title agrees or whose language is unknown is kept, and with lang "" every work.
 func otherLanguageListing(c *MatchCandidate, lang string) bool {
+	if lang == "" || c.Reasons == nil || c.IdentifierHit() {
+		return false
+	}
 	r := c.Reasons
-	return r != nil && r.Identifier == "" && r.Series == "position" && r.Title != nil && *r.Title < titleSharesNothing &&
-		c.Language != "" && NormalizeLanguage(c.Language) != lang
+	if r.Series != "position" || r.Title == nil || *r.Title >= titleSharesNothing {
+		return false
+	}
+	cl := NormalizeLanguage(c.Language)
+	return cl != "" && cl != lang
 }
 
 // workCandidates is Candidates' answer for MatchQuery.WorkID: the work id names,
@@ -839,7 +845,7 @@ func (s *Service) bestCandidates(ctx context.Context, q MatchQuery, hits []match
 		if err != nil {
 			return nil, err
 		}
-		if lang != "" && otherLanguageListing(best, lang) {
+		if otherLanguageListing(best, lang) {
 			continue // as Candidates leaves it out; the next is the best
 		}
 		cands := make([]MatchCandidate, 0, len(hits)-i)

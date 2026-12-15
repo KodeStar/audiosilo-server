@@ -2,6 +2,7 @@ package meta
 
 import (
 	"context"
+	"strings"
 	"testing"
 )
 
@@ -68,6 +69,7 @@ func TestCandidatesKeepAListingTheRuleDoesNotCover(t *testing.T) {
 	for name, tc := range map[string]struct {
 		q    func(*MatchQuery)
 		body string
+		work string // the listed work's record, when not avalonWork
 	}{
 		// metaserve judges a stated language itself.
 		"the book states its language": {q: func(q *MatchQuery) { q.Language = "en" }},
@@ -80,6 +82,8 @@ func TestCandidatesKeepAListingTheRuleDoesNotCover(t *testing.T) {
 		// A title the candidate's shares words with is the title agreeing.
 		"its title agrees": {body: matchBody(`{"kind":"work","id":"der-avalon-ritus","score":83,
 			"reasons":{"title":0.5,"author":"full","series":"position","runtime":0}}`, signResult)},
+		// A language the record does not know ("mul", "und") is no other one.
+		"its language unknown": {work: strings.Replace(avalonWork, `"language":"de"`, `"language":"mul"`, 1)},
 		// Not the series listing's vouch.
 		"no series position": {body: matchBody(`{"kind":"work","id":"der-avalon-ritus","score":83,
 			"reasons":{"title":0.2,"author":"full","series":"name","runtime":0}}`, signResult)},
@@ -91,6 +95,9 @@ func TestCandidatesKeepAListingTheRuleDoesNotCover(t *testing.T) {
 		m := signMeta()
 		if tc.body != "" {
 			m.body = tc.body
+		}
+		if tc.work != "" {
+			m.works["der-avalon-ritus"] = tc.work
 		}
 		cands, err := m.service(t).Candidates(context.Background(), q)
 		if err != nil {
