@@ -186,6 +186,9 @@ func creChildren(n *node) []*node {
 // rawAt[len(cre)] is the number of raw runes.
 func collapse(raw string) (cre []rune, rawAt []int) {
 	rs := []rune(raw)
+	// At most one each a raw rune: sized once, not grown by doubling (a text
+	// node may be a whole 16 MiB item).
+	cre, rawAt = make([]rune, 0, len(rs)), make([]int, 0, len(rs)+1)
 	for i := 0; i < len(rs); i++ {
 		cre = append(cre, rs[i])
 		rawAt = append(rawAt, i)
@@ -200,5 +203,13 @@ func collapse(raw string) (cre []rune, rawAt []int) {
 	return cre, rawAt
 }
 
-// utf16Len is the length of rs in UTF-16 code units (a CFI's offsets).
-func utf16Len(rs []rune) int { return len(utf16.Encode(rs)) }
+// utf16Len is the length of rs in UTF-16 code units (a CFI's offsets),
+// counted without encoding them (collapsedOffset asks it a rune at a time): a
+// rune UTF-16 can't hold is one unit, the U+FFFD utf16.Encode writes for it.
+func utf16Len(rs []rune) int {
+	n := 0
+	for _, r := range rs {
+		n += max(utf16.RuneLen(r), 1)
+	}
+	return n
+}
