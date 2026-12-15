@@ -1114,6 +1114,8 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   `MarkAudibleSyncQueued` (`sync_queued_at`), an ended sync's `FoldAudibleSync` (`last_sync_at`, `refused_at`),
   `PutMetaCache`, a match run recording a book (`RecordMatchItem`: a `match_run_items` row and the
   run's `done`, read only by the uncached match-run routes; server#307), the Bridge's kept
+  KOReader's document ids (`RecordEbookHash` and `PruneEbookHashes`, `ebook_hashes`, read only by
+  KOReader sync; a move carries them as content), the Bridge's kept
   transcripts (`PutBridgeTranscripts`, `bridge_transcripts`, read only by the read-along estimate;
   Bridge Phase 3d), the upcoming releases job's tables
   (`upcoming_owned` while it only renews `checked_at`, `upcoming_series`, `meta_series`,
@@ -2329,6 +2331,26 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   404 from `/ebook` and no read-along for that book; the list cache keys on it. A library's
   `readalong_from_narration` (books kind only, 400 `invalid_library_kind`) lets its Bridge make one;
   switched off, it stops new jobs only, and what exists is still served.
+  **KOReader's document ids** (KOReader sync, `0102`, `catalog/ebookhashes.go`,
+  `library/ebookhash.go`): KOReader keys a place on a partial MD5 of the EPUB file it opened
+  (`epubpos.PartialMD5`, its "binary" method: 1 KiB at each of 12 fixed offsets, so at most 12 KiB
+  read a file). `ebook_hashes` keeps, by the BOOK's path, the id of each file that has been its
+  ebook (the effective one: real, else the narration EPUB as `source` `transcript`), with the
+  signature (`EbookSig`) of the file hashed, so the row whose `sig` is the book's ebook's now is
+  `Current`. Every ebook is hashed, unlike the read-along digest: the scan's post-pass
+  (`Scanner.hashKosyncEbooks`, after `hashReadalongEbooks`; every ebook after the upgrade, as `0102`
+  starts empty), an on-demand index (`indexBook`: `IndexPath`, `IndexMoved`, `ReindexPath`) and
+  `RefreshAttachments` (a narration EPUB just written) hash the books `KosyncEbooksDue` lists (no row
+  for the effective ebook's signature), each open and its reads one `metadata.Bounded` call
+  (`lookTimeout`; the pass stops once one is given up on). `RecordEbookHash` adds or refreshes a row
+  (only while a book is indexed at the path) and keeps a book's newest 8: a replaced ebook's old ids
+  stay, so a device holding an older copy still finds the book (KOReader keeps the first id it saw in
+  its sidecar). A move carries them with the book's own state (`moveEbookHashes` in `moveBookState`,
+  dropping what an earlier book left at the new path); a join leaves the parts' ids to the prune;
+  the ids of a path no book is at go after 90 days (`PruneEbookHashes`, a full scan's post-pass).
+  `BooksByEbookHash` answers only books indexed with an effective ebook, and under the narration
+  gate (`NarrationEbooksVisible` false) only a real ebook's ids. The id samples fixed windows, so an
+  edit outside them keeps the id while the text changed: a place is converted, never trusted.
 - **Metadata overrides (admin redesign Phase 2a, `catalog/overrides.go`)**: an admin's
   edits never touch files. A `books` row holds the **effective** values - what the scan
   found (kept in `books.scanned`, JSON field -> value, stamped with the upsert's
