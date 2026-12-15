@@ -1561,14 +1561,15 @@ func TestEditWrittenOnlyIfBasisHolds(t *testing.T) {
 	if _, err := c.UpsertBook(ctx, scannedBook(lib.ID, p)); err != nil {
 		t.Fatal(err)
 	}
-	basis := func() string {
+	state := func() *MatchState {
 		t.Helper()
 		st, err := c.BookMatchState(ctx, lib.ID, p)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return st.Basis()
+		return st
 	}
+	basis := func() string { t.Helper(); return state().Basis() }
 	accept := func(title, basis string) error {
 		return c.EditBook(ctx, lib.ID, p, BookEdit{
 			Set: map[string]string{FieldTitle: title}, Match: &MatchAnchor{WorkID: "w"},
@@ -1603,31 +1604,26 @@ func TestEditWrittenOnlyIfBasisHolds(t *testing.T) {
 		{"a match", func() { anchorBook(t, c, ctx, lib.ID, p, "hand-work") }},
 		{"the same text typed in", func() { edited(map[string]string{FieldTitle: "Community Title"}) }},
 	} {
-		name, change := tc.name, tc.change
 		read = basis()
-		change()
+		tc.change()
 		if err := accept("Stale", read); !errors.Is(err, ErrBookChanged) {
-			t.Fatalf("after %s: err = %v, want ErrBookChanged", name, err)
+			t.Fatalf("after %s: err = %v, want ErrBookChanged", tc.name, err)
 		}
-		st, err := c.BookMatchState(ctx, lib.ID, p)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if st.Fields[FieldTitle].Value == "Stale" || st.Anchor.WorkID == "w" {
-			t.Fatalf("after %s: the refused edit wrote %+v", name, st)
+		if st := state(); st.Fields[FieldTitle].Value == "Stale" || st.Anchor.WorkID == "w" {
+			t.Fatalf("after %s: the refused edit wrote %+v", tc.name, st)
 		}
 	}
 	if err := accept("Current", basis()); err != nil {
 		t.Fatalf("accept with the current basis = %v", err)
 	}
-	if st, _ := c.BookMatchState(ctx, lib.ID, p); st.Fields[FieldTitle].Value != "Current" || st.Anchor.WorkID != "w" {
+	if st := state(); st.Fields[FieldTitle].Value != "Current" || st.Anchor.WorkID != "w" {
 		t.Fatalf("accept with the current basis wrote %+v", st)
 	}
 	edited(map[string]string{FieldNarrator: "Since"})
 	if err := accept("No basis", ""); err != nil {
 		t.Fatalf("accept with no basis = %v", err)
 	}
-	if st, _ := c.BookMatchState(ctx, lib.ID, p); st.Fields[FieldTitle].Value != "No basis" {
+	if st := state(); st.Fields[FieldTitle].Value != "No basis" {
 		t.Fatalf("accept with no basis wrote %+v", st)
 	}
 }

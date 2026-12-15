@@ -500,22 +500,18 @@ func TestClearCommunityMatchesNoService(t *testing.T) {
 	}
 }
 
-// A run the community service asked to wait (a 429's Retry-After) says until
-// when, on the run and in the list, so the console can tell held progress from a
-// stuck run (server#307); a run that isn't waiting carries no such field.
-func TestMatchRunSaysItIsWaiting(t *testing.T) {
-	t.Parallel()
+// oneBookMatchEnv is a server whose community service answers works/match with
+// worksMatch, an admin's token, and one library holding one book, "A/Book".
+func oneBookMatchEnv(t *testing.T, worksMatch http.HandlerFunc) (*testEnv, string, int64) {
+	t.Helper()
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/v1/works/match", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Retry-After", "30")
-		w.WriteHeader(http.StatusTooManyRequests)
-	})
+	mux.HandleFunc("GET /api/v1/works/match", worksMatch)
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	e := newTestEnvWith(t, func(c *config.Config) {
 		c.Metadata.Enabled, c.Metadata.BaseURL = true, srv.URL
 	})
-	adminTok, _, _ := adminAndMember(t, e)
+	admin, _, _ := adminAndMember(t, e)
 	ctx := context.Background()
 	lib, err := e.cat.CreateLibrary(ctx, catalog.Library{Name: "Main", Root: t.TempDir()})
 	if err != nil {
@@ -525,6 +521,18 @@ func TestMatchRunSaysItIsWaiting(t *testing.T) {
 	if _, err := e.cat.UpsertBook(ctx, &b); err != nil {
 		t.Fatal(err)
 	}
+	return e, admin, lib.ID
+}
+
+// A run the community service asked to wait (a 429's Retry-After) says until
+// when, on the run and in the list, so the console can tell held progress from a
+// stuck run (server#307); a run that isn't waiting carries no such field.
+func TestMatchRunSaysItIsWaiting(t *testing.T) {
+	t.Parallel()
+	e, adminTok, _ := oneBookMatchEnv(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Retry-After", "30")
+		w.WriteHeader(http.StatusTooManyRequests)
+	})
 	resp, body := e.do(t, "POST", "/api/v1/admin/match-runs", adminTok, "")
 	if resp.StatusCode != http.StatusAccepted {
 		t.Fatalf("start = %d %s", resp.StatusCode, body)
@@ -683,8 +691,7 @@ func TestMatchAcceptRefusedWhenTheBookChanged(t *testing.T) {
 func TestMatchRunPreviewRefusedWhileARunWorks(t *testing.T) {
 	t.Parallel()
 	entered, release := make(chan struct{}, 1), make(chan struct{})
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/v1/works/match", func(w http.ResponseWriter, _ *http.Request) {
+	e, admin, lib := oneBookMatchEnv(t, func(w http.ResponseWriter, _ *http.Request) {
 		select {
 		case entered <- struct{}{}:
 		default:
@@ -692,26 +699,12 @@ func TestMatchRunPreviewRefusedWhileARunWorks(t *testing.T) {
 		<-release
 		_, _ = w.Write([]byte(`{"results":[]}`))
 	})
-	srv := httptest.NewServer(mux)
-	t.Cleanup(srv.Close)
-	e := newTestEnvWith(t, func(c *config.Config) {
-		c.Metadata.Enabled, c.Metadata.BaseURL = true, srv.URL
-	})
-	admin, _, _ := adminAndMember(t, e)
 	ctx := context.Background()
-	lib, err := e.cat.CreateLibrary(ctx, catalog.Library{Name: "Main", Root: t.TempDir()})
+	ready, err := e.cat.StartMatchRun(ctx, catalog.MatchRun{Mode: catalog.MatchModeMatch, LibraryID: &lib, Total: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
-	b := catalog.Book{LibraryID: lib.ID, RelPath: "A/Book", Title: "Book", Author: "A", IsFolder: true, AddedAt: "2020-01-01"}
-	if _, err := e.cat.UpsertBook(ctx, &b); err != nil {
-		t.Fatal(err)
-	}
-	ready, err := e.cat.StartMatchRun(ctx, catalog.MatchRun{Mode: catalog.MatchModeMatch, LibraryID: &lib.ID, Total: 1})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := e.cat.RecordMatchItem(ctx, ready, &catalog.MatchRunItem{LibraryID: lib.ID, Path: "A/Book", Outcome: catalog.OutcomeAuto}); err != nil {
+	if err := e.cat.RecordMatchItem(ctx, ready, &catalog.MatchRunItem{LibraryID: lib, Path: "A/Book", Outcome: catalog.OutcomeAuto}); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.cat.FinishMatching(ctx, ready, catalog.MatchReady, ""); err != nil {

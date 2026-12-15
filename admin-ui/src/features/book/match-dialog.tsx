@@ -428,9 +428,9 @@ function MatchCompare({
     // The cover's reads wait for the match: a read of the book racing it could land
     // after it, and show the book unmatched.
     if (coverTick) invalidateBookCover(qc, b);
-    // With a cover taken, that is a change: closed below with the reason.
-    if (matchErr && !coverTick && changedSince(matchErr)) return;
     if (matchErr) {
+      // With a cover taken, that is a change: closed below with the reason.
+      if (!coverTick && changedSince(matchErr)) return;
       toastError(
         t(coverTick ? 'book.match.matchFailedCoverTaken' : 'book.match.matchFailed'),
         matchErr,

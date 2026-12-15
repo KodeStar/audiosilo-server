@@ -1307,25 +1307,27 @@ describe('match with community metadata', () => {
     expect(within(again).getByRole('button', { name: 'Accept 1 field' })).toBeEnabled();
   });
 
+  // A plan setting the published year, the narrator offered unticked, against basis.
+  const basisPlan = (published: string, basis: string): BookMatchProposal => ({
+    work_id: candidate.work_id,
+    recording_id: 'r1',
+    cover_url: '',
+    cover: false,
+    match: true,
+    match_alone: false,
+    values: { published, narrator: 'Michael Kramer' },
+    set: { published },
+    basis,
+  });
+
   it('refuses a stale plan without writing over the edit made since: says so and asks again (server#607)', async () => {
     let asked = 0;
     let refuse = true;
-    const plan = (published: string, basis: string): BookMatchProposal => ({
-      work_id: candidate.work_id,
-      recording_id: 'r1',
-      cover_url: '',
-      cover: false,
-      match: true,
-      match_alone: false,
-      values: { published, narrator: 'Michael Kramer' },
-      set: { published },
-      basis,
-    });
     const detail = bookDetail();
     const calls = mockFetch(
       matchRoutes(detail, {
         'GET /admin/books/match-proposal': () => ({
-          body: ++asked === 1 ? plan('2010', 'b1') : plan('2011', 'b2'),
+          body: ++asked === 1 ? basisPlan('2010', 'b1') : basisPlan('2011', 'b2'),
         }),
         'PATCH /admin/libraries/1/book': (req) => {
           if (refuse) {
@@ -1368,19 +1370,9 @@ describe('match with community metadata', () => {
 
   it('asks for the plan again when its window is focused again, ticks from the new plan (server#607)', async () => {
     let asked = 0;
-    const plan: BookMatchProposal = {
-      work_id: candidate.work_id,
-      recording_id: 'r1',
-      cover_url: '',
-      cover: false,
-      match: true,
-      match_alone: false,
-      values: { published: '2010', narrator: 'Michael Kramer' },
-      set: { published: '2010' },
-    };
     mockFetch(
       matchRoutes(bookDetail(), {
-        'GET /admin/books/match-proposal': () => ({ body: { ...plan, basis: `b${++asked}` } }),
+        'GET /admin/books/match-proposal': () => ({ body: basisPlan('2010', `b${++asked}`) }),
       }),
     );
     const { user, compare } = await openCompare();
