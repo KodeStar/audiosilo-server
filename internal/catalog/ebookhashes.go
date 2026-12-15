@@ -40,12 +40,18 @@ type EbookHashMatch struct {
 // BooksByEbookHash returns the books whose ebook hashes to md5 (KOReader's
 // binary document id): only books that exist and have an effective ebook
 // visible under ctx's narration gate (NarrationEbooksVisible). A caller who
-// doesn't see narration EPUBs is matched by a real ebook's id only. Current
-// ones first, then the newest LastSeen, then by library and path.
+// doesn't see narration EPUBs is matched by a real ebook's id only. An old id
+// matches only while the book's ebook now is of the id's source (a real ebook,
+// or one made from the narration): a device holding the narration EPUB a real
+// ebook has since replaced, or the real ebook since removed, holds a different
+// book's text, and a place in it would convert against the wrong document.
+// Current ones first, then the newest LastSeen, then by library and path.
 func (c *Catalog) BooksByEbookHash(ctx context.Context, md5 string) ([]EbookHashMatch, error) {
 	q := `SELECT h.library_id, h.rel_path, h.sig = ` + effectiveEbookSig("b.") + ` AS current, h.last_seen
 	        FROM ebook_hashes h JOIN books b ON b.library_id = h.library_id AND b.rel_path = h.rel_path
-	       WHERE h.md5 = ? AND ` + effectiveEbookPath("b.") + ` != ''`
+	       WHERE h.md5 = ? AND ` + effectiveEbookPath("b.") + ` != ''
+	         AND (h.sig = ` + effectiveEbookSig("b.") + `
+	              OR h.source = CASE WHEN b.ebook_path != '' THEN '` + ebookHashSource + `' ELSE '` + EbookFromTranscript + `' END)`
 	if !NarrationEbooksVisible(ctx) {
 		q += ` AND b.ebook_path != '' AND h.source != '` + EbookFromTranscript + `'`
 	}

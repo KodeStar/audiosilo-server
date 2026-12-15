@@ -15,6 +15,8 @@ const (
 	md5A = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	md5B = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	md5C = "cccccccccccccccccccccccccccccccc"
+	md5D = "dddddddddddddddddddddddddddddddd"
+	md5E = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
 )
 
 // testClock is a settable clock for a catalog.
@@ -203,8 +205,10 @@ func TestEbookHashesKeepOld(t *testing.T) {
 
 // TestEbookHashesNarrationGate: a narration EPUB's id is recorded as such and
 // matches only for a caller who sees narration EPUBs (a KOReader reader token
-// does; a player before 2.8.0 doesn't), as does a real ebook's old
-// transcript id; a real ebook's id matches everyone.
+// does; a player before 2.8.0 doesn't); a real ebook's id matches everyone. An
+// old id matches only while the book's ebook is of its source: the narration
+// EPUB's once a real ebook replaced it, or the real ebook's once only the
+// narration EPUB is left, matches nothing.
 func TestEbookHashesNarrationGate(t *testing.T) {
 	t.Parallel()
 	clock := &testClock{t: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)}
@@ -226,8 +230,22 @@ func TestEbookHashesNarrationGate(t *testing.T) {
 	if got := matches(t, c, ctx, md5A); !slices.Equal(got, []string{"Narr:current"}) {
 		t.Errorf("seen: %v", got)
 	}
-	if got := matches(t, c, ctx, md5B); !slices.Equal(got, []string{"Both:old"}) {
-		t.Errorf("a narration id where a real ebook won: %v", got)
+	if got := matches(t, c, ctx, md5B); len(got) != 0 {
+		t.Errorf("a narration id where a real ebook won: %v, want none", got)
+	}
+	// An old id of the book's ebook's source still matches: a narration EPUB
+	// remade, a real ebook replaced.
+	if err := c.RecordEbookHash(ctx, lib.ID, "Narr", narr, md5D, "8:1:readalong.epub"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.RecordEbookHash(ctx, lib.ID, "Both", Ebook{Path: "Both/b.epub"}, md5E, "19:1:b.epub"); err != nil {
+		t.Fatal(err)
+	}
+	if got := matches(t, c, ctx, md5D); !slices.Equal(got, []string{"Narr:old"}) {
+		t.Errorf("an old narration id of a narration-only book: %v", got)
+	}
+	if got := matches(t, c, ctx, md5E); !slices.Equal(got, []string{"Both:old"}) {
+		t.Errorf("an old real ebook id of a book with a real ebook: %v", got)
 	}
 	old := WithNarrationEbooks(ctx, false)
 	for _, id := range []string{md5A, md5B} {
@@ -238,10 +256,20 @@ func TestEbookHashesNarrationGate(t *testing.T) {
 	if got := matches(t, c, old, md5C); !slices.Equal(got, []string{"Both:current"}) {
 		t.Errorf("hidden caller, a real ebook's id: %v", got)
 	}
-	// A book whose ebook is gone is no match, its rows kept.
+	// The real ebook removed: the narration EPUB is the book's again, its id
+	// current, and the real ebook's ids match nothing.
 	if err := c.SetEbooks(ctx, lib.ID, map[string]EbookReading{"Both": {}}); err != nil {
 		t.Fatal(err)
 	}
+	if got := matches(t, c, ctx, md5B); !slices.Equal(got, []string{"Both:current"}) {
+		t.Errorf("the narration id once the real ebook went: %v", got)
+	}
+	for _, id := range []string{md5C, md5E} {
+		if got := matches(t, c, ctx, id); len(got) != 0 {
+			t.Errorf("a real ebook id %s once only the narration EPUB is left: %v, want none", id, got)
+		}
+	}
+	// A book whose ebook is gone is no match, its rows kept.
 	if err := c.SetAttachments(ctx, lib.ID, map[string]AttachmentsReading{"Both": {Sig: "none"}}); err != nil {
 		t.Fatal(err)
 	}

@@ -2405,7 +2405,9 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   (`PruneEbookHashes`, a full scan's post-pass, which first marks each present book's current id
   seen, at most daily).
   `BooksByEbookHash` answers only books indexed with an effective ebook, and under the narration
-  gate (`NarrationEbooksVisible` false) only a real ebook's ids. The id samples fixed windows, so an
+  gate (`NarrationEbooksVisible` false) only a real ebook's ids. An old id matches only while the
+  book's ebook now is of the id's `source` (a narration EPUB's id once a real ebook replaced it is an
+  unknown document, so a place in the old file is never converted against the new one). The id samples fixed windows, so an
   edit outside them keeps the id while the text changed: a place is converted, never trusted.
   `internal/kosync` reads `BooksByEbookHash` to find a KOReader push's book (see KOReader sync).
 - **Metadata overrides (admin redesign Phase 2a, `catalog/overrides.go`)**: an admin's
