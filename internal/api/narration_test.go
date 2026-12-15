@@ -487,6 +487,63 @@ func TestNarrationGenerateEstimate(t *testing.T) {
 	}
 }
 
+// TestNarrationEstimateGate: a caller that doesn't see narration EPUBs (a
+// 2.7.1 player) sees Cradle as a book with no ebook, so it is never told, or
+// let queue, a read-along from the narration the book already has: both
+// estimates answer false and the queue is 409 no_ebook; a 2.8.0 player is.
+func TestNarrationEstimateGate(t *testing.T) {
+	t.Parallel()
+	n := newNarrationEnv(t)
+	n.setNarration(t, true)
+	readalongEst := func(client string) map[string]json.RawMessage {
+		t.Helper()
+		q := fmt.Sprintf("/api/v1/admin/bridge/estimate?kind=readalong.align&library_id=%d&path=%s", n.lib.ID, url.QueryEscape(cradleBook))
+		code, body := n.as(t, client, "GET", q, n.adminTok, "")
+		if code != http.StatusOK {
+			t.Fatalf("%s: read-along estimate = %d %s", client, code, body)
+		}
+		var out map[string]json.RawMessage
+		decodeInto(t, body, &out)
+		return out
+	}
+	generateFollows := func(client string) bool {
+		t.Helper()
+		q := fmt.Sprintf("/api/v1/admin/bridge/estimate?kind=sidecars.generate&library_id=%d&path=%s", n.lib.ID, url.QueryEscape(cradleBook))
+		code, body := n.as(t, client, "GET", q, n.adminTok, "")
+		var est bridgeEstimate
+		if code != http.StatusOK {
+			t.Fatalf("%s: generate estimate = %d %s", client, code, body)
+		}
+		decodeInto(t, body, &est)
+		return est.ReadalongFollows
+	}
+	queue := func(client string) (int, string) {
+		t.Helper()
+		return n.as(t, client, "POST", "/api/v1/admin/bridge/jobs", n.adminTok,
+			fmt.Sprintf(`{"kind":"readalong.align","library_id":%d,"path":%q}`, n.lib.ID, cradleBook))
+	}
+	// Denied: the 2.7.1 player.
+	if got := readalongEst(clientOld); string(got["from_narration"]) != "false" || string(got["ebook"]) != "null" || string(got["readalong"]) != "null" {
+		t.Errorf("2.7.1: from_narration %s ebook %s readalong %s, want false, null, null", got["from_narration"], got["ebook"], got["readalong"])
+	}
+	if generateFollows(clientOld) {
+		t.Error("2.7.1: readalong_follows true, want false")
+	}
+	if code, body := queue(clientOld); code != http.StatusConflict || !strings.Contains(body, `"code":"no_ebook"`) {
+		t.Errorf("2.7.1: queue = %d %s, want 409 no_ebook", code, body)
+	}
+	// Allowed: the 2.8.0 player.
+	if got := readalongEst(clientNew); string(got["from_narration"]) != "true" || !strings.Contains(string(got["ebook"]), `"source":"transcript"`) {
+		t.Errorf("2.8.0: from_narration %s ebook %s, want true and the narration EPUB", got["from_narration"], got["ebook"])
+	}
+	if !generateFollows(clientNew) {
+		t.Error("2.8.0: readalong_follows false, want true")
+	}
+	if code, body := queue(clientNew); code != http.StatusCreated {
+		t.Errorf("2.8.0: queue = %d %s, want 201", code, body)
+	}
+}
+
 // TestLibraryNarrationSwitch: PATCH /admin/libraries/{id} sets the switch (the
 // admin list and the answer carry it), refuses it on a podcasts library (400
 // invalid_library_kind, at create too) and is the admin's alone (403).

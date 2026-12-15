@@ -90,10 +90,14 @@ func (a *API) SetBridge(b *bridge.Service) {
 // makes its read-along from the narration (Bridge Phase 3d): the book has no
 // real ebook (none, or one made from the narration), its books library's switch
 // is on, and the Bridge (h, its last heartbeat) runs readalong.align from the
-// narration (bridge.Status.NarrationReadalong).
-func narrationReadalong(lib *catalog.Library, book *catalog.Book, h *bridge.Heartbeat) bool {
-	return (book.Ebook == nil || book.Ebook.Narration()) && lib.Kind == catalog.KindBooks && lib.ReadalongFromNarration &&
-		h != nil && h.NarrationReadalong()
+// narration (bridge.Status.NarrationReadalong). Never for a caller that doesn't
+// see narration EPUBs (ctx, catalog.NarrationEbooksVisible: an older player):
+// its book reads as one with no ebook even when it holds one made from the
+// narration (and its read-along), so it would be offered, or would queue, a
+// read-along the book already has.
+func narrationReadalong(ctx context.Context, lib *catalog.Library, book *catalog.Book, h *bridge.Heartbeat) bool {
+	return catalog.NarrationEbooksVisible(ctx) && (book.Ebook == nil || book.Ebook.Narration()) &&
+		lib.Kind == catalog.KindBooks && lib.ReadalongFromNarration && h != nil && h.NarrationReadalong()
 }
 
 // chainNarrationReadalong queues a readalong.align job for the book of job, a
@@ -138,7 +142,7 @@ func (a *API) chainNarrationReadalong(ctx context.Context, job bridge.Job) {
 		}
 		return // gone or moved since the job (the console offers Make read-along)
 	}
-	if !narrationReadalong(lib, book, h) {
+	if !narrationReadalong(ctx, lib, book, h) {
 		return // it has a real ebook
 	}
 	nj := bridge.NewJob{Kind: bridge.KindReadalong, LibraryID: &lib.ID, Path: &book.RelPath, Params: json.RawMessage(`{}`)}
@@ -1108,8 +1112,9 @@ func (a *API) handleAdminBridgeUnpair(w http.ResponseWriter, r *http.Request) {
 // list it finds would never be used) or whose edited chapters apply (409 code
 // chapters_edited: an edit stands over every other source), and a readalong.align job for a book the
 // index holds no real ebook for (none, or only the one made from the narration)
-// unless its read-along is made from the narration (narrationReadalong; 409 code
-// no_ebook: the Bridge refuses a narration EPUB's re-make with the switch off). A job that files to the community
+// unless its read-along is made from the narration (narrationReadalong, never
+// for a caller that doesn't see narration EPUBs; 409 code no_ebook: the Bridge
+// refuses a narration EPUB's re-make with the switch off). A job that files to the community
 // (sidecars.contribute, meta.correct, sidecars.generate with contribute
 // "issue") is 404 code module_off while the contributions module is off, and
 // 409 code cannot_contribute unless the Bridge says it can; a meta.correct
@@ -1180,14 +1185,15 @@ func (a *API) handleAdminBridgeQueue(w http.ResponseWriter, r *http.Request) {
 		if nj.Kind == bridge.KindReadalong && (book.Ebook == nil || book.Ebook.Narration()) {
 			// None of its own (none, or only the one made from the narration):
 			// made from the narration while the library's switch is on and the
-			// Bridge can (Phase 3d), else refused, as the Bridge would refuse a
-			// narration EPUB's re-make with the switch off (errNarrationOff).
+			// Bridge can (Phase 3d) and the caller sees narration EPUBs, else
+			// refused, as the Bridge would refuse a narration EPUB's re-make with
+			// the switch off (errNarrationOff).
 			h, err := a.bridge.LastHeartbeat(r.Context())
 			if err != nil {
 				a.writeCatalogError(w, err, "bridge queue failed", "could not read the bridge")
 				return
 			}
-			if !narrationReadalong(lib, book, h) {
+			if !narrationReadalong(r.Context(), lib, book, h) {
 				writeErrorCode(w, http.StatusConflict, "no_ebook", "this book has no ebook to align with its narration")
 				return
 			}
