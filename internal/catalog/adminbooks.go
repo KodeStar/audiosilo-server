@@ -928,11 +928,18 @@ func aggregateScope(libraryID int64, scope *Scope) (string, []any) {
 // either. The merge suggestions stay over whole credits, since a merge rewrites
 // the whole field of every book carrying a spelling.
 func (c *Catalog) People(ctx context.Context, field string, libraryID int64, scope *Scope) (*PeopleAggregate, error) {
+	frag, fargs := aggregateScope(libraryID, scope)
+	return c.people(ctx, field, frag, fargs)
+}
+
+// people is People over the books frag (a WHERE fragment over the bare books
+// table, with its fargs) selects: aggregateScope's, or the OPDS feeds'
+// ebookScope.
+func (c *Catalog) people(ctx context.Context, field, frag string, fargs []any) (*PeopleAggregate, error) {
 	q, ok := peopleQueries[field]
 	if !ok {
 		return nil, fmt.Errorf("unknown people field %q", field)
 	}
-	frag, fargs := aggregateScope(libraryID, scope)
 	rows, err := c.db.QueryContext(ctx, fmt.Sprintf(q, frag), fargs...)
 	if err != nil {
 		return nil, err
@@ -1073,6 +1080,13 @@ type SeriesCount struct {
 // seriesName; a series= filter on that name finds all its books (seriesFilter).
 func (c *Catalog) Series(ctx context.Context, libraryID int64, scope *Scope, memberships bool) ([]SeriesCount, error) {
 	frag, fargs := aggregateScope(libraryID, scope)
+	return c.series(ctx, frag, fargs, memberships)
+}
+
+// series is Series over the books frag (a WHERE fragment over the bare books
+// table, with its fargs) selects: aggregateScope's, or the OPDS feeds'
+// ebookScope.
+func (c *Catalog) series(ctx context.Context, frag string, fargs []any, memberships bool) ([]SeriesCount, error) {
 	// Without memberships, only main series: the narrower query of the books
 	// that have one, with no list to read.
 	q := `SELECT series, author, series_index, series_index_end, '[]', duration, ` + matchedExpr + ` FROM books b
