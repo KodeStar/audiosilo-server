@@ -810,15 +810,8 @@ func CheckApply(run *catalog.MatchRun, scope string) error {
 func (r *Runner) Apply(ctx, base context.Context, runID int64, o ApplyOptions) (*catalog.MatchRun, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.active != 0 {
-		return nil, ErrBusy
-	}
-	r.settleBeforeStart(ctx)
-	run, err := r.cat.GetMatchRun(ctx, runID)
+	run, err := r.applicableLocked(ctx, runID, o.Scope)
 	if err != nil {
-		return nil, err
-	}
-	if err := CheckApply(run, o.Scope); err != nil {
 		return nil, err
 	}
 	items, err := r.cat.MatchItemsToApply(ctx, runID, o.Scope, o.Include, o.Exclude)
@@ -839,6 +832,23 @@ func (r *Runner) Apply(ctx, base context.Context, runID int64, o ApplyOptions) (
 	return started, err
 }
 
+// applicableLocked is the run as an Apply now would find it, with r.mu held, so
+// Apply and PreviewApply refuse alike: ErrBusy while a run is working; a run
+// left marked working with nothing behind it settled first (settleBeforeStart);
+// catalog.ErrNotFound for a run that isn't there; else the run, with
+// CheckApply's refusal when it has one.
+func (r *Runner) applicableLocked(ctx context.Context, runID int64, scope string) (*catalog.MatchRun, error) {
+	if r.active != 0 {
+		return nil, ErrBusy
+	}
+	r.settleBeforeStart(ctx)
+	run, err := r.cat.GetMatchRun(ctx, runID)
+	if err != nil {
+		return nil, err
+	}
+	return run, CheckApply(run, scope)
+}
+
 // PreviewApply is the run as an Apply now would find it, with how many items
 // it would take (catalog.CountMatchItemsToApply, the selection Apply reads),
 // changing nothing else: a run left marked working with nothing behind it is
@@ -848,17 +858,9 @@ func (r *Runner) Apply(ctx, base context.Context, runID int64, o ApplyOptions) (
 // catalog.ErrNotFound for a run that isn't there.
 func (r *Runner) PreviewApply(ctx context.Context, runID int64, o ApplyOptions) (*catalog.MatchRun, int, error) {
 	r.mu.Lock()
-	if r.active != 0 {
-		r.mu.Unlock()
-		return nil, 0, ErrBusy
-	}
-	r.settleBeforeStart(ctx)
-	run, err := r.cat.GetMatchRun(ctx, runID)
+	run, err := r.applicableLocked(ctx, runID, o.Scope)
 	r.mu.Unlock()
 	if err != nil {
-		return nil, 0, err
-	}
-	if err := CheckApply(run, o.Scope); err != nil {
 		return run, 0, err
 	}
 	n, err := r.cat.CountMatchItemsToApply(ctx, runID, o.Scope, o.Include, o.Exclude)
