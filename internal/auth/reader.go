@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"strings"
 )
 
 // KindReader is a user-minted e-reader token for KOReader sync and the OPDS
@@ -76,6 +77,23 @@ func generateReaderToken() (secret, hash string, err error) {
 func ReaderKey(secret string) string {
 	sum := md5.Sum([]byte(secret)) //nolint:gosec // KOReader's credential format, not a stored hash
 	return hex.EncodeToString(sum[:])
+}
+
+// ValidReaderSecret reports whether secret has the form a minted one has:
+// readerSecretLen characters of readerAlphabet. The OPDS catalog checks its
+// Basic password so before hashing it (ReaderKey, always 32 hex), so a
+// password no token can have is refused before any lookup, as a key not of
+// validReaderKey's form is.
+func ValidReaderSecret(secret string) bool {
+	if len(secret) != readerSecretLen {
+		return false
+	}
+	for i := range len(secret) {
+		if strings.IndexByte(readerAlphabet, secret[i]) < 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // validReaderKey reports whether key has the form ReaderKey gives: 32

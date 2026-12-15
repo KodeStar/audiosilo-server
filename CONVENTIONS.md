@@ -373,7 +373,8 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   Go). Every feed has `self`, `start` (`/opds`, or the library's root), `up` where there is one, and two
   `search` links (the OpenSearch description, and the templated Atom URL for an app that reads none).
   **The credential** is an e-reader token (KOReader sync's) as HTTP Basic: the password is the secret as
-  minted, hashed as `auth.ReaderKey` and resolved by `ResolveReaderKey` (the username required, never checked),
+  minted (one not of a minted secret's form, `auth.ValidReaderSecret`, a 401 before any lookup), hashed as
+  `auth.ReaderKey` and resolved by `ResolveReaderKey` (the username required, never checked),
   so one token serves sync and the catalog. `requireOPDSAuth` reads Basic only (never Bearer, `?token=` or a
   cookie), is `requireReaderAuth`'s sequence (`limitedBy`) on the API's per-credential bucket, or the media
   bucket for `/opds/cover` (a list loads one a book; marked `mediaHandler`), and answers a refused or missing

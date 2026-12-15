@@ -102,11 +102,16 @@ func (a *API) requireOPDSAuth(next http.HandlerFunc, media bool) http.Handler {
 
 // authenticateOPDS is authenticate for requireOPDSAuth: Basic only, the
 // password's MD5 (auth.ReaderKey: what KOReader's sync sends for the same
-// secret) looked up as an e-reader token.
+// secret) looked up as an e-reader token. A password no token can have
+// (auth.ValidReaderSecret) is refused before any lookup, as kosync refuses a
+// key of the wrong form.
 func (a *API) authenticateOPDS(r *http.Request) (context.Context, string, error) {
 	user, pass, ok := r.BasicAuth()
 	if !ok || pass == "" {
 		return nil, "missing credentials", nil
+	}
+	if !auth.ValidReaderSecret(pass) {
+		return nil, "invalid credentials", nil
 	}
 	return a.authenticateReaderKey(r, user, auth.ReaderKey(pass))
 }

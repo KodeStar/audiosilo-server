@@ -37,7 +37,7 @@ func TestReaderSecretFormat(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(secret) != 20 || strings.Trim(secret, readerAlphabet) != "" || strings.ContainsAny(secret, "ilou") {
+		if len(secret) != 20 || strings.Trim(secret, readerAlphabet) != "" || strings.ContainsAny(secret, "ilou") || !ValidReaderSecret(secret) {
 			t.Fatalf("secret %q is not 20 lowercase Crockford characters", secret)
 		}
 		if hash != hashSecret(ReaderKey(secret)) || hash == ReaderKey(secret) || hash == hashSecret(secret) {
@@ -47,6 +47,13 @@ func TestReaderSecretFormat(t *testing.T) {
 			t.Fatalf("secret %q twice", secret)
 		}
 		seen[secret] = true
+	}
+	// Denied: anything but 20 characters of the alphabet.
+	for _, bad := range []string{"", "0123456789abcdefghj", "0123456789abcdefghjkm", "0123456789ABCDEFGHJK",
+		"0123456789abcdefghji", "0123456789abcdefghj\x00", "0123456789abcdefghjé"[:20]} {
+		if ValidReaderSecret(bad) {
+			t.Errorf("ValidReaderSecret(%q) = true", bad)
+		}
 	}
 	if got := ReaderKey("spiketoken"); got != "84f094a10be17367b7720a7a0a3536fa" {
 		t.Fatalf("ReaderKey(spiketoken) = %q, the spike's key", got)
