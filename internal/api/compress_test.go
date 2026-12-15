@@ -203,9 +203,8 @@ func TestCompressExclusions(t *testing.T) {
 	e := newTestEnv(t)
 	tok := adminSession(t, e)
 	_, secret := mintReader(t, e, tok, "Kobo")
-	revokeID, _ := mintReader(t, e, tok, "Old Kobo")
 	reader := map[string]string{"X-Auth-User": "reader", "X-Auth-Key": auth.ReaderKey(secret)}
-	pull := "/kosync/syncs/progress/" + strings.Repeat("ab", 16)
+	pull := kosyncPath + "/syncs/progress/" + kosyncDoc
 	for _, c := range []struct {
 		method, path string
 		headers      map[string]string
@@ -236,7 +235,7 @@ func TestCompressExclusions(t *testing.T) {
 		{"POST", "/api/v1/admin/covers", nil, false},
 		{"PUT", "/api/v1/me/queue", nil, false},
 		{"POST", "/api/v1/me/reader-tokens", nil, false},
-		{"DELETE", fmt.Sprintf("/api/v1/me/reader-tokens/%d", revokeID), nil, false},
+		{"DELETE", "/api/v1/me/reader-tokens/999999", nil, false},
 		{"POST", "/kosync/users/create", nil, false},
 		{"PUT", "/kosync/syncs/progress", reader, false},
 		{"HEAD", "/api/v1/libraries/1/books", nil, true},
@@ -286,7 +285,10 @@ func TestCompressExclusions(t *testing.T) {
 		if got := strings.HasPrefix(resp.Header.Get("Content-Type"), "application/json") && hasVaryAE(resp.Header); got != c.want {
 			t.Errorf("%s %s %v: status %d, headers %v, want compression eligible %v", c.method, c.path, c.headers, resp.StatusCode, resp.Header, c.want)
 		}
-		if !c.want && resp.Header.Get("Content-Encoding") == "gzip" && (strings.HasPrefix(c.path, "/api/") || strings.HasPrefix(c.path, kosyncPath)) {
+		// internal/web gzips its own static documents; every other answer here
+		// stays identity, whatever mount it is under.
+		static := strings.HasPrefix(c.path, "/web/") || strings.HasPrefix(c.path, "/admin/") || c.path == "/setup"
+		if !c.want && !static && resp.Header.Get("Content-Encoding") == "gzip" {
 			t.Errorf("%s %s unexpectedly gzipped", c.method, c.path)
 		}
 	}

@@ -113,8 +113,8 @@ func (a *API) handleKosyncAuth(w http.ResponseWriter, _ *http.Request) {
 }
 
 // handleKosyncRegister answers KOReader's Register (unauthenticated): no
-// account is made here, a token is made in AudioSilo. 402 (the only refusal
-// whose message KOReader shows) with a code and the message.
+// account is made here, a token is made in AudioSilo. 402 with a code and
+// kosyncRegistration.
 func (a *API) handleKosyncRegister(w http.ResponseWriter, _ *http.Request) {
 	writeNoStore(w, http.StatusPaymentRequired, map[string]any{"code": 2002, "message": kosyncRegistration})
 }

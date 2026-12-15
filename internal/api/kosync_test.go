@@ -175,8 +175,7 @@ func TestKosyncAuth(t *testing.T) {
 		wantKosync401(t, name+" as ?token=", resp, body)
 	}
 
-	// Registration: no account is made here. 402, the only refusal whose message
-	// KOReader shows (any other status is "Unknown server error").
+	// Registration: no account is made here (402, see kosyncRegistration).
 	resp, body := kosyncDo(t, b.testEnv, "POST", "/kosync/users/create", "", "", `{"username":"ann","password":"x"}`)
 	var reg map[string]any
 	if resp.StatusCode != http.StatusPaymentRequired || json.Unmarshal([]byte(body), &reg) != nil || len(reg) != 2 ||
