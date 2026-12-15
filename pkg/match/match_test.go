@@ -148,6 +148,71 @@ func TestBestBareSeriesTitle(t *testing.T) {
 	runBestCases(t, books, cases)
 }
 
+// TestBestVolumeOneNeverClaimsANumberedSibling pins server#608: the numberless
+// bare shape (just the series name) that volume 1 may claim must state no other
+// number in its own title. "Road to Craft" #1 claimed the server's "Road to Craft
+// 3" (indexed 3), the only volume of the series it holds, and the Bridge's poll
+// wrote volume 1's ASIN onto volume 3.
+func TestBestVolumeOneNeverClaimsANumberedSibling(t *testing.T) {
+	books := []Book{
+		0: {Author: "Daniel Schinhofen", Series: "Road to Craft", Title: "Road to Craft 3", SeriesIndex: 3},
+	}
+	q := func(title string, seq float64, has bool) Query {
+		return Query{Title: title, Author: "Daniel Schinhofen", Series: "Road to Craft", Sequence: seq, HasSequence: has}
+	}
+	runBestCases(t, books, []bestCase{
+		{"volume 1 by its column", q("Road to Craft", 1, true), -1},
+		{"a numberless volume", q("Road to Craft", 0, false), -1},
+		{"volume 3 still matches", q("Road to Craft", 3, true), 0},
+		{"volume 3 by its title", q("Road to Craft 3", 0, false), 0},
+	})
+	// A candidate stating volume 1 in its title is still that shape.
+	one := []Book{{Author: "Daniel Schinhofen", Series: "Road to Craft", Title: "Road to Craft 1"}}
+	runBestCases(t, one, []bestCase{
+		{"a numberless volume claims a stated volume 1", q("Road to Craft", 0, false), 0},
+		{"volume 1 claims a stated volume 1", q("Road to Craft", 1, true), 0},
+	})
+}
+
+// TestBestPackNeverClaimsVolumeOne pins server#608's pack shapes: a title naming
+// a span of volumes ("Dragon Heart 1-3") or a box set ("Dragon Heart: The Complete
+// Collection") is several books, never the series' first one, however bare the
+// rest of it is.
+func TestBestPackNeverClaimsVolumeOne(t *testing.T) {
+	books := []Book{
+		0: {Author: "Kirill Klevanski", Series: "Dragon Heart", Title: "Dragon Heart"},
+		1: {Author: "Kirill Klevanski", Series: "Dragon Heart", Title: "Dragon Heart 1", SeriesIndex: 1},
+	}
+	q := func(title string) Query {
+		return Query{Title: title, Author: "Kirill Klevanski", Series: "Dragon Heart"}
+	}
+	for _, o := range []Options{{}, ImportOptions()} {
+		for _, title := range []string{"Dragon Heart 1-3", "Dragon Heart: The Complete Collection"} {
+			for i := range books {
+				if got, _, ok := BestWith(books[i:i+1], q(title), o); ok {
+					t.Errorf("%q under %+v claimed %q (%d)", title, o, books[i].Title, got)
+				}
+			}
+		}
+	}
+	// A query stating volume 1 still claims it.
+	vol1 := Query{Title: "Dragon Heart", Author: "Kirill Klevanski", Series: "Dragon Heart", Sequence: 1, HasSequence: true}
+	if _, ok := Best(books[1:], vol1); !ok {
+		t.Error("volume 1 no longer claims a stated volume 1")
+	}
+	// A pack is no volume 1 from the other side either, and the same span is the pack.
+	packs := []Book{
+		0: {Author: "Kirill Klevanski", Series: "Dragon Heart", Title: "Dragon Heart 1-3"},
+		1: {Author: "Kirill Klevanski", Series: "Dragon Heart", Title: "Dragon Heart 4 – 6"},
+	}
+	runBestCases(t, packs, []bestCase{
+		{"volume 1 against packs", vol1, -1},
+		{"the same span", q("Dragon Heart 01-03"), 0},
+		{"another span", q("Dragon Heart 1-6"), -1},
+		{"a span written with an en dash", q("Dragon Heart 4-6"), 1},
+	})
+}
+
 // TestBestSeriesLessQuery pins the series-less query shape: a scanned library book
 // with no series column matched against catalog cards that nearly all carry one.
 // Before the candidate-series derivation nothing linked the two, so the bare branch
@@ -399,6 +464,13 @@ func TestCleanTitle(t *testing.T) {
 		{"Air Awakens: The Complete Series", "", "Air Awakens: The Complete"},
 		{"44 Scotland Street: Series 1-3", "", "44 Scotland Street: 1-3"},
 		{"Tangled: The Series", "", "Tangled: The"},
+		// server#608: a box set's tail is what tells it from the series' first
+		// book, so a pack word keeps it.
+		{"Dragon Heart: The Complete Collection", "Dragon Heart", "The Complete Collection"},
+		{"Dragon Heart: The Complete Collection", "", "Dragon Heart: The Complete Collection"},
+		{"Mistborn - Omnibus", "", "Mistborn - Omnibus"},
+		{"Discworld: An Anthology", "", "Discworld: An Anthology"},
+		{"Hilldiggers: An Audible Original", "", "Hilldiggers"},
 		// #41: a nested bracket group goes whole, with no orphan bracket.
 		{"Eric (Mundodisco 9) [Eric (Discworld)]", "", "Eric"},
 		{"Dragon Her Heels (A Magical Romantic Comedy (with a body count) Book 23)", "", "Dragon Her Heels"},
@@ -434,6 +506,13 @@ func TestSeqFromTitle(t *testing.T) {
 		{"Return of the Runebound Professor 3", "Return of the Runebound Professor", 3, true},
 		{"Diary of a Wimpy Kid: The Ugly Truth (Book 5)", "Diary of a Wimpy Kid", 5, true},
 		{"Legion's Fifth Vault", "Divine Apostasy", 0, false},
+		// server#608: a span of volumes is a pack, never its first volume.
+		{"Dragon Heart 1-3", "Dragon Heart", 0, false},
+		{"Dragon Heart 1 – 3", "Dragon Heart", 0, false},
+		{"The Expanse: Books 1-3", "The Expanse", 0, false},
+		{"Dragon Heart 3", "Dragon Heart", 3, true},
+		{"Dragon Heart 4: Parts 1-2", "Dragon Heart", 4, true},
+		{"Dune (1965)", "Dune", 1965, true},
 	}
 	for _, tc := range cases {
 		got, ok := SeqFromTitle(tc.title, tc.series)

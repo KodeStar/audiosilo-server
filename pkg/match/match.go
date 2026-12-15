@@ -97,6 +97,8 @@ type qNums struct {
 	vetoOK bool
 	conf   float64
 	confOK bool
+	span   [2]float64 // the span of volumes a bare title states (bareSpan)
+	spanOK bool
 }
 
 // candLink is the memoized derivation for one candidate SERIES against a
@@ -144,6 +146,8 @@ type prepBook struct {
 	bare    bool // bareTitle(b.Title, b.Series, opts)
 	veto    float64
 	vetoOK  bool // bareSeq(b.Title, b.Series), made when bare
+	span    [2]float64
+	spanOK  bool // bareSpan(b.Title, b.Series), made when bare
 
 	lowerDone  bool
 	lowerTitle string // strings.ToLower(b.Title)
@@ -222,6 +226,7 @@ func (x *Index) own(i int) *prepBook {
 		p.bare = len(tokenize(x.residual(i))) == 0
 		if p.bare {
 			p.veto, p.vetoOK = bareSeq(b.Title, b.Series)
+			p.span, p.spanOK = bareSpan(b.Title, b.Series)
 		}
 		p.ownDone = true
 	}
@@ -315,6 +320,7 @@ func (x *Index) BestScore(q Query) (int, float64, bool) {
 		n := qNums{bare: bareTitle(q.Title, seriesRef, o)}
 		n.veto, n.vetoOK = bareSeq(q.Title, seriesRef)
 		if n.bare {
+			n.span, n.spanOK = bareSpan(q.Title, seriesRef)
 			// A bare title's own number, else the sequence column it was scanned with.
 			n.conf, n.confOK = n.veto, n.vetoOK
 			if !n.confOK {
@@ -432,12 +438,15 @@ func (x *Index) BestScore(q Query) (int, float64, bool) {
 			// "Forged in Blood: Part 1" is The Emperor's Edge #6).
 			bVetoSeq, bVetoOK := 0.0, false
 			bConf, bConfOK := b.SeriesIndex, b.SeriesIndex > 0
+			var bSpan [2]float64
+			bSpanOK := false
 			if bBare {
 				if ownRef {
 					p := x.own(i)
-					bVetoSeq, bVetoOK = p.veto, p.vetoOK
+					bVetoSeq, bVetoOK, bSpan, bSpanOK = p.veto, p.vetoOK, p.span, p.spanOK
 				} else {
 					bVetoSeq, bVetoOK = bareSeq(b.Title, bSeriesRef)
+					bSpan, bSpanOK = bareSpan(b.Title, bSeriesRef)
 				}
 				bConf, bConfOK = bVetoSeq, bVetoOK
 				if !bConfOK {
@@ -464,16 +473,26 @@ func (x *Index) BestScore(q Query) (int, float64, bool) {
 			if qn.vetoOK && bVetoOK && !seqEqual(bVetoSeq, qn.veto) {
 				continue
 			}
+			// A bare title stating a span of volumes ("Dragon Heart 1-3") is a pack
+			// of them, whose number is the span: it is no single volume, and no
+			// single volume is it (server#608), but the same span is.
 			switch {
+			case qn.spanOK || bSpanOK:
+				if !qn.spanOK || !bSpanOK || qn.span != bSpan {
+					continue
+				}
+				score = scoreBareSeqAgree
 			case qn.confOK && bConfOK && seqEqual(bConf, qn.conf):
 				// Series + agreeing number is the whole identity - near-certain.
 				score = scoreBareSeqAgree
-			case qn.bare && bBare && (!qn.confOK || seqEqual(qn.conf, 1)):
+			case qn.bare && bBare && (!qn.confOK || seqEqual(qn.conf, 1)) && (!bVetoOK || seqEqual(bVetoSeq, 1)):
 				// Both titles are just the series name and the candidate's title
-				// states no number: that shape is a standalone / first volume, so
-				// volume 1 (or a numberless query) may claim it. A query volume
+				// states no number but 1: that shape is a standalone / first volume,
+				// so volume 1 (or a numberless query) may claim it. A query volume
 				// ≥ 2 must NOT fall back here - one numberless bare-titled server
-				// book would absorb every later volume of its series. The candidate
+				// book would absorb every later volume of its series - and neither
+				// may a candidate whose own title names another volume ("Road to
+				// Craft 3" is no volume 1, server#608). The candidate
 				// may still carry a SeriesIndex; it is deliberately NOT consulted,
 				// being the junk-prone column ("Some Series (Unabridged)" indexed 3
 				// is still claimable by volume 1 - pinned in TestBestSequenceConflict).
@@ -811,9 +830,44 @@ var titleSpan = regexp.MustCompile(`(?:^|[^\p{L}\p{N}])\d{1,3}\s*[-–]\s*\d{1,3
 
 // SeqFromTitle extracts a series sequence from a title by stripping the series name
 // and taking the first remaining number - the sequence in titles like "… 3",
-// "(Book 5)", "5: A …". Reports false when there is none.
+// "(Book 5)", "5: A …". Reports false when there is none, and when that number
+// opens a span of volumes ("Dragon Heart 1-3", "Books 1 – 3": a pack, never its
+// first volume, server#608).
 func SeqFromTitle(title, series string) (float64, bool) {
-	return findFirstNumber(stripSeries(title, series))
+	t := stripSeries(title, series)
+	if _, at, ok := volumeSpan(t); ok {
+		if _, before := findFirstNumber(t[:at]); !before {
+			return 0, false
+		}
+	}
+	return findFirstNumber(t)
+}
+
+// volumeSpan is the first span of volumes in t (titleSpan's), as its two numbers
+// ("1-3" of "Books 01 – 03" is {1, 3}), and the offset it starts at.
+func volumeSpan(t string) (span [2]float64, at int, ok bool) {
+	if !strings.ContainsAny(t, "-–") {
+		return span, 0, false // the common case
+	}
+	loc := titleSpan.FindStringIndex(t)
+	if loc == nil {
+		return span, 0, false
+	}
+	m := t[loc[0]:loc[1]]
+	// Two runs of 1-3 digits, titleSpan's, each always a number.
+	for i, part := range strings.FieldsFunc(m, func(r rune) bool { return r < '0' || r > '9' }) {
+		if i < len(span) {
+			span[i], _ = strconv.ParseFloat(part, 64)
+		}
+	}
+	return span, loc[0], true
+}
+
+// bareSpan is the span of volumes a bare title states once its series is out
+// ("Dragon Heart 1-3" in series "Dragon Heart"): a pack of them, never one.
+func bareSpan(title, series string) ([2]float64, bool) {
+	span, _, ok := volumeSpan(stripSeries(title, series))
+	return span, ok
 }
 
 // bookSeqRef is a candidate's volume number: its SeriesIndex column, else the
@@ -1003,19 +1057,26 @@ var genreFluff = map[string]bool{
 
 // formatFluff are the fluff words that say what a release is rather than its
 // genre. "series" is fluff only beside genre words alone ("A GameLit Dark
-// Adventure Series", "An Epic Fantasy Series"): with any of these ("The Complete
-// Series", "The Complete LitRPG Series"), or alone ("Series 1-3"), the tail tells
-// an omnibus from its first book and stays. Measured on audiosilo-meta's 259k
-// distinct work titles (#41): with "series" and "dark", 42 more genre tails drop
-// and none of the 400-odd complete-series titles collapses.
+// Adventure Series", "An Epic Fantasy Series"): with any of these ("An Audible
+// Original Series"), or alone ("Series 1-3"), the tail stays. Measured on
+// audiosilo-meta's 259k distinct work titles (#41): with "series" and "dark", 42
+// more genre tails drop and none of the 400-odd complete-series titles collapses.
 var formatFluff = map[string]bool{
-	"audible": true, "original": true, "dramatized": true, "adaptation": true, "omnibus": true,
-	"complete": true, "collection": true, "edition": true, "anthology": true,
+	"audible": true, "original": true, "dramatized": true, "adaptation": true, "edition": true,
+}
+
+// packWords name a release holding several books. A tail with one ("The Complete
+// Collection", "Omnibus", "An Anthology") is what tells a box set from the
+// series' first book, so it always stays: dropped, "Dragon Heart: The Complete
+// Collection" was the bare series name, which volume 1 claims (server#608).
+var packWords = map[string]bool{
+	"omnibus": true, "complete": true, "collection": true, "anthology": true,
 }
 
 // dropGenreSubtitle removes a trailing ": …" or " - …" segment whose significant
 // words are all genre/format fluff. It only fires when the whole tail is fluff, so a
-// real subtitle ("An Unexpected Journey", "Seventh Bridge to the Heavens") is kept.
+// real subtitle ("An Unexpected Journey", "Seventh Bridge to the Heavens") is kept,
+// and never on a tail naming a pack (packWords).
 func dropGenreSubtitle(s string) string {
 	sep := strings.LastIndex(s, ": ")
 	if d := strings.LastIndex(s, " - "); d > sep {
@@ -1030,6 +1091,8 @@ func dropGenreSubtitle(s string) string {
 		case len(w) < 2 || titleStopwords[w]:
 		case w == "series":
 			series = true
+		case packWords[w]:
+			return s
 		case formatFluff[w]:
 			any, format = true, true
 		case genreFluff[w]:
