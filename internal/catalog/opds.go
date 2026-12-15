@@ -64,8 +64,7 @@ func hasEbookSQL(ctx context.Context, t string) string {
 // no book), in a books library, with an ebook the caller sees.
 func ebookScope(ctx context.Context, t string, scopes []Scope) (string, []any) {
 	filter, args := scopesFilterSQL(t+"library_id", t+"rel_path", scopes)
-	return t + `library_id IN (SELECT id FROM libraries WHERE kind='` + KindBooks + `') AND ` +
-		hasEbookSQL(ctx, t) + ` AND ` + filter, args
+	return t + bookLibraryIDs + ` AND ` + hasEbookSQL(ctx, t) + ` AND ` + filter, args
 }
 
 // EbookBooks returns a page of q's books, each with its description, and
@@ -101,44 +100,33 @@ func (c *Catalog) EbookBooks(ctx context.Context, q EbookQuery) ([]Book, bool, e
 		cond, a := seriesFilter("b.", q.Series, true)
 		where, args = append(where, cond), append(args, a...)
 	}
-	cols := prefixCols("b.") + `, b.description`
-	byPosition := q.Order == EbooksInSeries && q.Series != ""
 	var order string
 	switch {
 	case q.Order == EbooksNewest:
 		order = `b.added_at DESC, b.id DESC`
 	case q.Order == EbooksBySeries:
-		order = `b.series = '', b.series COLLATE NOCASE, b.series_index, b.title COLLATE NOCASE, b.id`
-	case byPosition:
-		// The book's position in q.Series: its main series' index, else its
-		// place in book_more_series (seriesFilter's two ways in); a book with
-		// none goes last. The column's arguments come before the WHERE's.
-		key := seriesKey(q.Series)
-		cols += `, CASE WHEN b.series_key = ? THEN b.series_index
-		           ELSE COALESCE((SELECT m.position FROM book_more_series m WHERE m.book_id = b.id AND m.series_key = ?), 0) END AS pos`
-		args = append([]any{key, key}, args...)
-		order = `pos <= 0, pos, b.title COLLATE NOCASE, b.id`
+		order = orderSQL(adminSorts["series"]) + `, b.id`
+	case q.Order == EbooksInSeries && q.Series != "":
+		// The book's position in q.Series (the console's rule), unnumbered last.
+		order = orderSQL(seriesOrderKeys(q.Series)) + `, b.id`
 	case q.Order == EbooksByRank && q.Search != "":
 		order = `rank, b.id`
 	default: // EbooksByTitle, and an order its filter is missing for
-		order = `b.title COLLATE NOCASE, b.id`
+		order = orderSQL(adminSorts["title"]) + `, b.id`
 	}
-	query := `SELECT ` + cols + ` FROM ` + from + ` WHERE ` + strings.Join(where, " AND ") +
-		` ORDER BY ` + order + ` LIMIT ? OFFSET ?`
+	// The page's ids first, so the whole row (its description, the work id's
+	// subqueries) is read for the page alone, not for every book sorted.
+	page := `SELECT b.id AS id, row_number() OVER (ORDER BY ` + order + `) AS n FROM ` + from +
+		` WHERE ` + strings.Join(where, " AND ") + ` ORDER BY n LIMIT ? OFFSET ?`
 	args = append(args, q.Limit+1, q.Offset)
-	var pos float64
 	books, err := queryRows(ctx, c.db, func(rows *sql.Rows, b *Book) error {
 		dest, finish := bookDest(ctx, b)
-		dest = append(dest, &b.Description)
-		if byPosition {
-			dest = append(dest, &pos) // ordered by, never read
-		}
-		if err := rows.Scan(dest...); err != nil {
+		if err := rows.Scan(append(dest, &b.Description)...); err != nil {
 			return err
 		}
 		finish()
 		return nil
-	}, query, args...)
+	}, `SELECT `+prefixCols("b.")+`, b.description FROM (`+page+`) p JOIN books b ON b.id = p.id ORDER BY p.n`, args...)
 	if err != nil {
 		return nil, false, err
 	}
@@ -157,7 +145,7 @@ func (c *Catalog) EbookAuthors(ctx context.Context, scopes []Scope) ([]PersonCou
 		return []PersonCount{}, nil
 	}
 	frag, args := ebookScope(ctx, "", scopes)
-	agg, err := c.people(ctx, PeopleAuthors, frag, args)
+	agg, _, err := c.people(ctx, PeopleAuthors, frag, args)
 	if err != nil {
 		return nil, err
 	}

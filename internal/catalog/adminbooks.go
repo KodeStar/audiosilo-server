@@ -515,6 +515,16 @@ func directed(keys []sortKey, desc bool) []sortKey {
 	return out
 }
 
+// orderSQL is keys as an ascending ORDER BY list (a read that orders as an
+// admin list does, with no cursor).
+func orderSQL(keys []sortKey) string {
+	exprs := make([]string, len(keys))
+	for i, k := range keys {
+		exprs[i] = k.expr
+	}
+	return strings.Join(exprs, ", ")
+}
+
 var (
 	keyTitle = textKey("b.title", func(b AdminBook) string { return b.Title })
 	keyIndex = sortKey{expr: "b.series_index", num: true, val: func(b AdminBook) any { return b.SeriesIndex }}
@@ -929,20 +939,27 @@ func aggregateScope(libraryID int64, scope *Scope) (string, []any) {
 // the whole field of every book carrying a spelling.
 func (c *Catalog) People(ctx context.Context, field string, libraryID int64, scope *Scope) (*PeopleAggregate, error) {
 	frag, fargs := aggregateScope(libraryID, scope)
-	return c.people(ctx, field, frag, fargs)
+	out, credits, err := c.people(ctx, field, frag, fargs)
+	if err != nil {
+		return nil, err
+	}
+	slices.SortFunc(credits, byNameFold)
+	out.Suggestions = mergeSuggestions(credits)
+	return out, nil
 }
 
 // people is People over the books frag (a WHERE fragment over the bare books
 // table, with its fargs) selects: aggregateScope's, or the OPDS feeds'
-// ebookScope.
-func (c *Catalog) people(ctx context.Context, field, frag string, fargs []any) (*PeopleAggregate, error) {
+// ebookScope. It returns the whole credits naming someone too, for People's
+// merge suggestions, and leaves out.Suggestions empty.
+func (c *Catalog) people(ctx context.Context, field, frag string, fargs []any) (*PeopleAggregate, []PersonCount, error) {
 	q, ok := peopleQueries[field]
 	if !ok {
-		return nil, fmt.Errorf("unknown people field %q", field)
+		return nil, nil, fmt.Errorf("unknown people field %q", field)
 	}
 	rows, err := c.db.QueryContext(ctx, fmt.Sprintf(q, frag), fargs...)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer rows.Close()
 	out := &PeopleAggregate{People: []PersonCount{}, Suggestions: []MergeSuggestion{}}
@@ -950,7 +967,7 @@ func (c *Catalog) people(ctx context.Context, field, frag string, fargs []any) (
 	for rows.Next() {
 		var p PersonCount
 		if err := rows.Scan(&p.Name, &p.Books, &p.Duration); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		out.Books += p.Books
 		// A credit naming nobody (blank, or only joiners such as ",") is unknown,
@@ -962,7 +979,7 @@ func (c *Catalog) people(ctx context.Context, field, frag string, fargs []any) (
 		credits = append(credits, p)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	people := map[string]int{} // name -> index in out.People
 	for _, cr := range credits {
@@ -977,12 +994,12 @@ func (c *Catalog) people(ctx context.Context, field, frag string, fargs []any) (
 			out.People[i].Duration += cr.Duration
 		}
 	}
-	byName := func(a, b PersonCount) int { return compareFold(a.Name, b.Name) }
-	slices.SortFunc(out.People, byName)
-	slices.SortFunc(credits, byName)
-	out.Suggestions = mergeSuggestions(credits)
-	return out, nil
+	slices.SortFunc(out.People, byNameFold)
+	return out, credits, nil
 }
+
+// byNameFold orders people by name, as compareFold.
+func byNameFold(a, b PersonCount) int { return compareFold(a.Name, b.Name) }
 
 // compareFold orders names case-insensitively, then exactly (so only equal
 // names compare equal).
