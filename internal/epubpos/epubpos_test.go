@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // openFixture opens testdata/name as a Book.
@@ -428,6 +429,42 @@ func TestBookCaps(t *testing.T) {
 	}
 	if _, err := openBytes(t, makeEpub(t, false, "<html><body><p> </p></body></html>")).XPointerAt(0.5); !errors.Is(err, ErrUnresolved) {
 		t.Errorf("a book with no text: %v", err)
+	}
+}
+
+// TestManyTextPieces: a text node the decoder hands over in many pieces (CDATA
+// sections back to back) is read in linear time, as one node.
+func TestManyTextPieces(t *testing.T) {
+	t.Parallel()
+	const n = 200000
+	item := "<html><head/><body><p>" + strings.Repeat("<![CDATA[x]]>", n) + "</p></body></html>"
+	b := openBytes(t, makeEpub(t, false, item))
+	start := time.Now()
+	got, err := b.ToCFI(fmt.Sprintf("/body/DocFragment[1]/body/p/text().%d", n-1))
+	if want := fmt.Sprintf("epubcfi(/6/2!/4/2/1:%d)", n-1); err != nil || got != want {
+		t.Fatalf("ToCFI = %q, %v; want %q", got, err, want)
+	}
+	if d := time.Since(start); d > 10*time.Second {
+		t.Errorf("%d pieces took %v", n, d)
+	}
+}
+
+// TestCFIAssertionEscaped: an itemref id holding a CFI's special characters is
+// escaped in the CFI written (and read back past), and one too long is left out.
+func TestCFIAssertionEscaped(t *testing.T) {
+	t.Parallel()
+	b := openBytes(t, makeEpub(t, true, `<html><head/><body><p>one</p></body></html>`))
+	b.spineIDs[0] = "a,b]c^d"
+	got, err := b.ToCFI("/body/DocFragment[1]/body/p/text().1")
+	if want := "epubcfi(/6/2[a^,b^]c^^d]!/4/2/1:1)"; err != nil || got != want {
+		t.Fatalf("ToCFI = %q, %v; want %q", got, err, want)
+	}
+	if back, err := b.ToXPointer(got); err != nil || back != "/body/DocFragment[1]/body/p/text().1" {
+		t.Errorf("ToXPointer(%s) = %q, %v", got, back, err)
+	}
+	b.spineIDs[0] = strings.Repeat("i", maxAssertion+1)
+	if got, err := b.ToCFI("/body/DocFragment[1]/body/p/text().1"); err != nil || got != "epubcfi(/6/2!/4/2/1:1)" {
+		t.Errorf("a long id: ToCFI = %q, %v", got, err)
 	}
 }
 

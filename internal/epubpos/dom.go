@@ -48,7 +48,21 @@ func parseXML(b []byte) (*node, error) {
 	doc := &node{elem: true, name: "#document"}
 	cur := doc
 	depth := 0
-	lastWasText := false
+	// pending is the text node being read, its pieces gathered in text and set
+	// once a token that isn't character data ends it: a run of pieces (CDATA
+	// sections back to back) is joined once, never by repeated concatenation,
+	// which a hostile item of many small sections would make quadratic.
+	var (
+		pending *node
+		text    strings.Builder
+	)
+	endText := func() {
+		if pending != nil {
+			pending.text = text.String()
+			pending = nil
+			text.Reset()
+		}
+	}
 	for {
 		tok, err := d.Token()
 		if errors.Is(err, io.EOF) {
@@ -59,6 +73,7 @@ func parseXML(b []byte) (*node, error) {
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
+			endText()
 			if depth++; depth > maxDepth {
 				return nil, fmt.Errorf("%w: nesting deeper than %d", ErrTooLarge, maxDepth)
 			}
@@ -69,27 +84,26 @@ func parseXML(b []byte) (*node, error) {
 			}
 			cur.children = append(cur.children, n)
 			cur = n
-			lastWasText = false
 		case xml.EndElement:
+			endText()
 			if cur.parent != nil {
 				cur = cur.parent
 				depth--
 			}
-			lastWasText = false
 		case xml.CharData:
 			if cur == doc {
 				continue
 			}
-			if lastWasText {
-				cur.children[len(cur.children)-1].text += string(t)
-			} else {
-				cur.children = append(cur.children, &node{text: string(t), parent: cur})
+			if pending == nil {
+				pending = &node{parent: cur}
+				cur.children = append(cur.children, pending)
 			}
-			lastWasText = true
+			text.Write(t)
 		case xml.Comment, xml.ProcInst, xml.Directive:
-			lastWasText = false
+			endText()
 		}
 	}
+	endText()
 	for _, c := range doc.children {
 		if c.elem {
 			return c, nil

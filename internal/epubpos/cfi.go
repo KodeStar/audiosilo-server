@@ -181,13 +181,35 @@ func (b *Book) parseCFI(s string) (*cfi, error) {
 	return c, nil
 }
 
+// maxAssertion bounds the itemref id cfiOf writes as an assertion: a longer
+// one is left out (an assertion only confirms the step), so a CFI written
+// stays within maxPosition, which a reading place's save requires.
+const maxAssertion = 256
+
+// cfiEscape is s with each character an EPUB CFI escapes (^ [ ] ( ) , ; =)
+// after a circumflex, so an id holding one reads back as one assertion.
+func cfiEscape(s string) string {
+	if !strings.ContainsAny(s, "^[](),;=") {
+		return s
+	}
+	var sb strings.Builder
+	for _, r := range s {
+		if strings.ContainsRune("^[](),;=", r) {
+			sb.WriteByte('^')
+		}
+		sb.WriteRune(r)
+	}
+	return sb.String()
+}
+
 // cfiOf writes the CFI of pt in spine item spineIdx, as foliate-js does: the
-// itemref's id asserted when it has one, no other assertion.
+// itemref's id asserted when it has one (escaped; left out past
+// maxAssertion), no other assertion.
 func (b *Book) cfiOf(spineIdx int, pt point) string {
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "epubcfi(/%d/%d", b.spineStep, 2*(spineIdx+1))
-	if id := b.spineIDs[spineIdx]; id != "" {
-		sb.WriteString("[" + id + "]")
+	if id := b.spineIDs[spineIdx]; id != "" && len(id) <= maxAssertion {
+		sb.WriteString("[" + cfiEscape(id) + "]")
 	}
 	sb.WriteString("!")
 	target, rawOff := pt.n, 0
