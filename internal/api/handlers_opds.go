@@ -301,14 +301,19 @@ func (a *API) handleOPDSAll(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// opdsName is ?name= (an author's or a series'), 400 when absent.
+// opdsName is ?name= (an author's or a series'), 400 when absent or over
+// catalog.MaxPathBytes.
 func opdsName(w http.ResponseWriter, r *http.Request) (string, bool) {
 	name := r.URL.Query().Get("name")
-	if name == "" || len(name) > catalog.MaxPathBytes {
+	switch {
+	case name == "":
 		writePlain(w, http.StatusBadRequest, "name is required")
-		return "", false
+	case len(name) > catalog.MaxPathBytes:
+		writePlain(w, http.StatusBadRequest, "the name is too long")
+	default:
+		return name, true
 	}
-	return name, true
+	return "", false
 }
 
 // handleOPDSAuthorBooks lists one author's ebooks (the whole credit, or one

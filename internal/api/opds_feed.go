@@ -129,9 +129,14 @@ func (f *opdsFeed) link(rel, href, typ string) {
 }
 
 // paged adds the paging links of page (1-based) of path: first, previous
-// (past page 1) and next (when more follow).
+// (past page 1) and next (when more follow); self names the page itself.
 func (f *opdsFeed) paged(path string, page int, more bool) {
 	typ := opdsFeedType(f.kind)
+	for i := range f.feed.Links {
+		if f.feed.Links[i].Rel == "self" {
+			f.feed.Links[i].Href = opdsHref(path, f.query, page)
+		}
+	}
 	f.link("first", opdsHref(path, f.query, 1), typ)
 	if page > 1 {
 		f.link("previous", opdsHref(path, f.query, page-1), typ)

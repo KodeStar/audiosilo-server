@@ -628,7 +628,7 @@ func TestOPDSPaging(t *testing.T) {
 			case page > 2:
 				wantPrev = fmt.Sprintf("%s?page=%d", list, page-1)
 			}
-			if linkOf(f.Links, "first") != list || linkOf(f.Links, "previous") != wantPrev {
+			if linkOf(f.Links, "first") != list || linkOf(f.Links, "previous") != wantPrev || linkOf(f.Links, "self") != next {
 				t.Errorf("%s page %d links = %+v", list, page, f.Links)
 			}
 			if size := []int{50, 50, 20}[min(page, 3)-1]; len(f.Entries) != size {
