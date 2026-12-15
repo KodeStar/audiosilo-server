@@ -212,9 +212,9 @@ func revokeDeviceTx(ctx context.Context, tx *sql.Tx, id, owner int64, alsoMember
 	}
 	rows, err := tx.QueryContext(ctx,
 		`UPDATE tokens SET revoked = 1
-		  WHERE created_on_token_id = ?1 AND kind IN (?2, ?3, ?5) AND revoked = 0
-		    AND user_id IN (SELECT id FROM users WHERE managed_by = ?4)
-		  RETURNING (SELECT username FROM users WHERE id = tokens.user_id)`, id, KindSession, KindAPI, owner, KindReader)
+		  WHERE created_on_token_id = ? AND kind IN `+madeOnKindsSQL+` AND revoked = 0
+		    AND user_id IN (SELECT id FROM users WHERE managed_by = ?)
+		  RETURNING (SELECT username FROM users WHERE id = tokens.user_id)`, id, owner)
 	if err != nil {
 		return nil, err
 	}

@@ -62,6 +62,16 @@ func singleUse(kind string) bool { return kind == KindPairing || kind == KindOID
 // PruneSingleUseTokens).
 const singleUseKindsSQL = `('` + KindPairing + `', '` + KindOIDC + `')`
 
+// madeOnKindsSQL is the kinds that record the device they were made on (madeOn)
+// and end with the sign-in made there, as a SQL list (endSessions, leaveOwners,
+// the device revoke's alsoMembers). A feed token records one too but is
+// deleted, never revoked (feed.go).
+const madeOnKindsSQL = `('` + KindSession + `', '` + KindAPI + `', '` + KindReader + `')`
+
+// ownerKeyKindsSQL is the durable keys a person holds and ends on their own
+// (API keys, e-reader tokens), as a SQL list (EndKeys).
+const ownerKeyKindsSQL = `('` + KindAPI + `', '` + KindReader + `')`
+
 // neverTouched reports whether a token of kind is never touched by resolve: it
 // is no device of its owner's, and its calls are not the owner's activity, which
 // is the newest last_seen of their tokens (userColumns, the inactive accounts).
@@ -921,10 +931,16 @@ func (s *Service) IssueAPIToken(ctx context.Context, userID, session int64, labe
 // ListAPITokens returns a user's live (non-revoked) API keys, newest first, as
 // metadata only (never a secret or hash).
 func (s *Service) ListAPITokens(ctx context.Context, userID int64) ([]APIToken, error) {
+	return s.listKeys(ctx, userID, KindAPI)
+}
+
+// listKeys returns a user's live tokens of kind (an owner-held key: KindAPI,
+// KindReader), newest first, as metadata only; nil for none.
+func (s *Service) listKeys(ctx context.Context, userID int64, kind string) ([]APIToken, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT `+keyMetaColumns+` FROM tokens
 		  WHERE user_id = ? AND kind = ? AND revoked = 0
-		  ORDER BY created_at DESC, id DESC`, userID, KindAPI)
+		  ORDER BY created_at DESC, id DESC`, userID, kind)
 	if err != nil {
 		return nil, err
 	}
@@ -945,9 +961,15 @@ func (s *Service) ListAPITokens(ctx context.Context, userID int64) ([]APIToken, 
 // pairing token: an id matching no live api key of this user returns ErrNotFound
 // (the transport maps it to 404). Backs DELETE /auth/tokens/{id}.
 func (s *Service) RevokeTokenByID(ctx context.Context, userID, id int64) error {
-	res, err := s.db.ExecDurable(ctx, "RevokeTokenByID",
+	return s.revokeKey(ctx, "RevokeTokenByID", userID, id, KindAPI)
+}
+
+// revokeKey revokes userID's live token id of kind (an owner-held key); any
+// other id is ErrNotFound and untouched. op names the write.
+func (s *Service) revokeKey(ctx context.Context, op string, userID, id int64, kind string) error {
+	res, err := s.db.ExecDurable(ctx, op,
 		`UPDATE tokens SET revoked = 1
-		  WHERE id = ? AND user_id = ? AND kind = ? AND revoked = 0`, id, userID, KindAPI)
+		  WHERE id = ? AND user_id = ? AND kind = ? AND revoked = 0`, id, userID, kind)
 	if err != nil {
 		return err
 	}
@@ -2238,8 +2260,8 @@ func endSessions(ctx context.Context, tx *sql.Tx, userID, keep int64) (int64, er
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE tokens SET revoked = 1
 		  WHERE revoked = 0 AND `+members+`
-		    AND ((kind IN (?3, ?4, ?6) AND `+onDevices+`) OR (kind = ?5 AND auth_code_id IS NULL))`,
-		userID, keep, KindSession, KindAPI, KindPairing, KindReader); err != nil {
+		    AND ((kind IN `+madeOnKindsSQL+` AND `+onDevices+`) OR (kind = '`+KindPairing+`' AND auth_code_id IS NULL))`,
+		userID, keep); err != nil {
 		return 0, err
 	}
 	// A feed row is deleted, never revoked (feed.go).
@@ -2293,22 +2315,29 @@ func (s *Service) EndKeys(ctx context.Context, id int64) (EndedKeys, error) {
 		if _, err := getUser(ctx, tx, id); err != nil {
 			return err
 		}
-		res, err := tx.ExecContext(ctx,
-			`UPDATE tokens SET revoked = 1 WHERE user_id = ? AND kind = ? AND revoked = 0`, id, KindAPI)
+		rows, err := tx.QueryContext(ctx,
+			`UPDATE tokens SET revoked = 1 WHERE user_id = ? AND kind IN `+ownerKeyKindsSQL+` AND revoked = 0
+			  RETURNING kind`, id)
 		if err != nil {
 			return err
 		}
-		if out.APIKeys, err = res.RowsAffected(); err != nil {
+		defer rows.Close()
+		for rows.Next() {
+			var kind string
+			if err := rows.Scan(&kind); err != nil {
+				return err
+			}
+			if kind == KindReader {
+				out.ReaderTokens++
+			} else {
+				out.APIKeys++
+			}
+		}
+		if err := rows.Err(); err != nil {
 			return err
 		}
-		if res, err = tx.ExecContext(ctx,
-			`UPDATE tokens SET revoked = 1 WHERE user_id = ? AND kind = ? AND revoked = 0`, id, KindReader); err != nil {
-			return err
-		}
-		if out.ReaderTokens, err = res.RowsAffected(); err != nil {
-			return err
-		}
-		if res, err = tx.ExecContext(ctx, deleteFeedTokensSQL, id); err != nil {
+		res, err := tx.ExecContext(ctx, deleteFeedTokensSQL, id)
+		if err != nil {
 			return err
 		}
 		feeds, err := res.RowsAffected()

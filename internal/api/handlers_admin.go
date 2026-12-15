@@ -212,7 +212,7 @@ func (a *API) handleGetUserDetail(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not load the calendar link")
 		return
 	}
-	readers, err := a.auth.ListReaderTokens(r.Context(), id)
+	readers, err := a.auth.CountReaderTokens(r.Context(), id)
 	if err != nil {
 		a.log.Warn("list e-reader tokens failed", "user", id, "err", err)
 		writeError(w, http.StatusInternalServerError, "could not load the e-reader tokens")
@@ -235,7 +235,7 @@ func (a *API) handleGetUserDetail(w http.ResponseWriter, r *http.Request) {
 		"member_collections":   shared,
 		"identities":           ids,
 		"calendar_link":        feed,
-		"reader_tokens":        len(readers),
+		"reader_tokens":        readers,
 	}
 	if u.IsMember() {
 		ownerLibs, ownerAdmin := []catalog.Library{}, false

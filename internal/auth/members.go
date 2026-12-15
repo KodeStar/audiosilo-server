@@ -828,7 +828,7 @@ func leaveOwners(ctx context.Context, tx *sql.Tx, id, newOwner int64) error {
 	if _, err := tx.ExecContext(ctx, `UPDATE tokens SET revoked = 1
 	  WHERE user_id = ?1 AND revoked = 0
 	    AND ((kind IN `+singleUseKindsSQL+` AND auth_code_id IS NULL)
-	         OR (?2 > 0 AND kind IN ('`+KindSession+`', '`+KindAPI+`', '`+KindReader+`') AND `+madeElsewhere+`))`, id, newOwner); err != nil {
+	         OR (?2 > 0 AND kind IN `+madeOnKindsSQL+` AND `+madeElsewhere+`))`, id, newOwner); err != nil {
 		return err
 	}
 	if newOwner == 0 {

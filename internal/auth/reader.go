@@ -100,9 +100,15 @@ type ReaderToken struct {
 	LastSeen  *string `json:"last_seen"`
 }
 
+// readerTokenOf is an owner-held key's row (keyMetaColumns: the name is
+// device_name, an API key's label) as a ReaderToken.
+func readerTokenOf(t APIToken) ReaderToken {
+	return ReaderToken{ID: t.ID, Name: t.Label, CreatedAt: t.CreatedAt, LastSeen: t.LastSeen}
+}
+
 func scanReaderToken(row interface{ Scan(...any) error }) (ReaderToken, error) {
-	t, err := scanAPIToken(row) // the same columns (keyMetaColumns): the name is device_name
-	return ReaderToken{ID: t.ID, Name: t.Label, CreatedAt: t.CreatedAt, LastSeen: t.LastSeen}, err
+	t, err := scanAPIToken(row)
+	return readerTokenOf(t), err
 }
 
 // IssueReaderToken mints a reader token named name for userID from session
@@ -124,10 +130,8 @@ func (s *Service) IssueReaderToken(ctx context.Context, userID, session int64, n
 		if err != nil {
 			return err
 		}
-		var live int
-		if err := tx.QueryRowContext(ctx,
-			`SELECT COUNT(*) FROM tokens WHERE user_id = ? AND kind = '`+KindReader+`' AND revoked = 0`, userID).
-			Scan(&live); err != nil {
+		live, err := countReaderTokens(ctx, tx, userID)
+		if err != nil {
 			return err
 		}
 		if live >= MaxReaderTokens {
@@ -150,39 +154,34 @@ func (s *Service) IssueReaderToken(ctx context.Context, userID, session int64, n
 // ListReaderTokens returns userID's live reader tokens, newest first, as
 // metadata only.
 func (s *Service) ListReaderTokens(ctx context.Context, userID int64) ([]ReaderToken, error) {
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT `+keyMetaColumns+` FROM tokens
-		  WHERE user_id = ? AND kind = '`+KindReader+`' AND revoked = 0
-		  ORDER BY created_at DESC, id DESC`, userID)
+	keys, err := s.listKeys(ctx, userID, KindReader)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	out := []ReaderToken{}
-	for rows.Next() {
-		t, err := scanReaderToken(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, t)
+	out := make([]ReaderToken, len(keys))
+	for i, k := range keys {
+		out[i] = readerTokenOf(k)
 	}
-	return out, rows.Err()
+	return out, nil
+}
+
+// CountReaderTokens is how many live reader tokens userID holds.
+func (s *Service) CountReaderTokens(ctx context.Context, userID int64) (int, error) {
+	return countReaderTokens(ctx, s.db, userID)
+}
+
+func countReaderTokens(ctx context.Context, q rowQuerier, userID int64) (int, error) {
+	var n int
+	err := q.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM tokens WHERE user_id = ? AND kind = '`+KindReader+`' AND revoked = 0`, userID).Scan(&n)
+	return n, err
 }
 
 // RevokeReaderToken revokes userID's live reader token id (its kosync_places
 // rows go with it: migration 0103's trigger). Any other id (another person's,
 // another kind, one already revoked) is ErrNotFound and untouched.
 func (s *Service) RevokeReaderToken(ctx context.Context, userID, id int64) error {
-	res, err := s.db.ExecDurable(ctx, "RevokeReaderToken",
-		`UPDATE tokens SET revoked = 1
-		  WHERE id = ? AND user_id = ? AND kind = '`+KindReader+`' AND revoked = 0`, id, userID)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return s.revokeKey(ctx, "RevokeReaderToken", userID, id, KindReader)
 }
 
 // ResolveReaderKey authenticates a kosync request: username is KOReader's
