@@ -23,7 +23,7 @@ import (
 // prefixes the address it reaches the server at, as it does the calendar link.
 
 // maxReaderNameLen caps an e-reader token's name (as an API key's label).
-const maxReaderNameLen = 100
+const maxReaderNameLen = maxAPIKeyLabelLen
 
 // codeReaderLimit is the 409 of a mint past auth.MaxReaderTokens live tokens.
 const codeReaderLimit = "reader_limit"

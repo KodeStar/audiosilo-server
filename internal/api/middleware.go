@@ -283,8 +283,7 @@ func (a *API) rateLimit(mux *http.ServeMux, next http.Handler) http.Handler {
 		}
 		ip := clientIP(r)
 		_, bridge := h.(bridgeHandler)
-		_, reader := h.(readerHandler)
-		if bridge || reader || isMedia(h) || tokenKeyed(h, pattern) {
+		if bridge || isMedia(h) || tokenKeyed(h, pattern) {
 			if !a.ipLimiter.Ready(ip) && (!bridge || !a.auth.MayBeBridgeToken(bearerToken(r, false))) {
 				rateLimited(w, a.ipLimiter.Wait(ip))
 				return
@@ -314,8 +313,9 @@ func addressCharged(r *http.Request) bool {
 // credential never moves them out of their address's budget.
 const authRoutes = "/api/v1/auth/"
 
-// authHandler marks a route wrapped in requireAuth (and so requireAdmin), so
-// rateLimit can leave an authenticated route's limit to it (tokenKeyed).
+// authHandler marks a route that limits itself per credential, wrapped in
+// requireAuth (and so requireAdmin) or requireReaderAuth, so rateLimit can
+// leave an authenticated route's limit to it (tokenKeyed).
 type authHandler struct{ http.Handler }
 
 // tokenKeyed reports whether the route the mux picked (h, its pattern) is limited

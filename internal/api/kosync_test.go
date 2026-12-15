@@ -2,8 +2,6 @@ package api
 
 import (
 	"context"
-	"crypto/md5" //nolint:gosec // KOReader's key is the MD5 of the secret: the tests send what it sends
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -59,12 +57,6 @@ func kosyncCall(t *testing.T, e *testEnv, method, path, user, key, body string) 
 	t.Helper()
 	resp, out := kosyncDo(t, e, method, path, user, key, body)
 	return resp.StatusCode, out
-}
-
-// md5Hex is KOReader's key for a secret.
-func md5Hex(s string) string {
-	sum := md5.Sum([]byte(s)) //nolint:gosec // see the import
-	return hex.EncodeToString(sum[:])
 }
 
 // mintReader makes an e-reader token as tok through the API, wanting 201, and
@@ -160,12 +152,12 @@ func TestKosyncAuth(t *testing.T) {
 		{"a username over 200 bytes", strings.Repeat("a", 201), key},
 		{"the key in upper case", "ann", strings.ToUpper(key)},
 		{"the raw secret", "ann", secret},
-		{"a wrong key", "ann", md5Hex("not the secret")},
-		{"a session's MD5", "ann", md5Hex(annTok)},
-		{"an API key's MD5", "ann", md5Hex(apiKey)},
-		{"a cast token's MD5", "ann", md5Hex(cast)},
-		{"a feed token's MD5", "ann", md5Hex(feed)},
-		{"a Bridge token's MD5", "ann", md5Hex(b.bridgeTok)},
+		{"a wrong key", "ann", auth.ReaderKey("not the secret")},
+		{"a session's MD5", "ann", auth.ReaderKey(annTok)},
+		{"an API key's MD5", "ann", auth.ReaderKey(apiKey)},
+		{"a cast token's MD5", "ann", auth.ReaderKey(cast)},
+		{"a feed token's MD5", "ann", auth.ReaderKey(feed)},
+		{"a Bridge token's MD5", "ann", auth.ReaderKey(b.bridgeTok)},
 		{"a session", "ann", annTok},
 		{"a Bridge token", "ann", b.bridgeTok},
 	} {

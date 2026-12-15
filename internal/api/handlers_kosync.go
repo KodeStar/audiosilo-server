@@ -11,6 +11,7 @@ import (
 
 	"github.com/kodestar/audiosilo-server/internal/auth"
 	"github.com/kodestar/audiosilo-server/internal/kosync"
+	"github.com/kodestar/audiosilo-server/internal/podcast/feed"
 )
 
 // KOReader sync (v2.8.0 B1, capability kosync, server#234): the routes of
@@ -49,10 +50,6 @@ const (
 // verbatim (KOReader shows any non-201's message).
 const kosyncRegistration = "Registration is disabled. Make an e-reader token in AudioSilo (You > Reading)."
 
-// readerHandler marks a kosync route wrapped in requireReaderAuth, so rateLimit
-// leaves its limit to it (as authHandler's and mediaHandler's).
-type readerHandler struct{ http.Handler }
-
 // requireReaderAuth authenticates KOReader's x-auth-user and x-auth-key as an
 // e-reader token (auth.ResolveReaderKey: the key is 32 lower-case hex or a 401
 // before any lookup; the username required, not checked), and nothing else: a
@@ -62,7 +59,7 @@ type readerHandler struct{ http.Handler }
 // credential's own bucket), and its 401 is KOReader's shape. Never logs the
 // key. Used ONLY on the kosync routes.
 func (a *API) requireReaderAuth(next http.HandlerFunc) http.Handler {
-	return readerHandler{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return authHandler{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		noStore(w)
 		if ctx, ok := a.limitedBy(w, r, a.tokenLimiter, func() (context.Context, string, error) { return a.authenticateReader(r) },
 			a.refuseReader, nil); ok {
@@ -90,23 +87,17 @@ func (a *API) authenticateReader(r *http.Request) (context.Context, string, erro
 // a 503 KOReader queues and sends again.
 func (a *API) refuseReader(w http.ResponseWriter, r *http.Request, _ string, err error) {
 	if err == nil || errors.Is(err, auth.ErrInvalidToken) {
-		writeKosync(w, http.StatusUnauthorized, kosyncMessage("Unauthorized"))
+		writeNoStore(w, http.StatusUnauthorized, kosyncMessage("Unauthorized"))
 		return
 	}
 	if r.Context().Err() == nil {
 		a.log.Warn("e-reader token check failed", "path", r.URL.Path, "err", err)
 	}
-	writeKosync(w, http.StatusServiceUnavailable, kosyncMessage("Could not check the token, try again."))
+	writeNoStore(w, http.StatusServiceUnavailable, kosyncMessage("Could not check the token, try again."))
 }
 
 // kosyncMessage is KOReader's error body.
 func kosyncMessage(msg string) map[string]any { return map[string]any{"message": msg} }
-
-// writeKosync writes a kosync answer: JSON, no-store (writeJSON marks a 401).
-func writeKosync(w http.ResponseWriter, status int, v any) {
-	noStore(w)
-	writeJSON(w, status, v)
-}
 
 // readerOf is who a kosync request acts for (its token's owner, scoped as their
 // session would be: a kid's own grants, a household member's rule).
@@ -117,14 +108,14 @@ func readerOf(ctx context.Context) kosync.Reader {
 
 // handleKosyncAuth answers KOReader's Login: the token is good.
 func (a *API) handleKosyncAuth(w http.ResponseWriter, _ *http.Request) {
-	writeKosync(w, http.StatusOK, map[string]string{"authorized": "OK"})
+	writeNoStore(w, http.StatusOK, map[string]string{"authorized": "OK"})
 }
 
 // handleKosyncRegister answers KOReader's Register (unauthenticated): no
 // account is made here, a token is made in AudioSilo. 403 with a code and the
 // message the device shows.
 func (a *API) handleKosyncRegister(w http.ResponseWriter, _ *http.Request) {
-	writeKosync(w, http.StatusForbidden, map[string]any{"code": 2002, "message": kosyncRegistration})
+	writeNoStore(w, http.StatusForbidden, map[string]any{"code": 2002, "message": kosyncRegistration})
 }
 
 // kosyncPushBody is PUT /syncs/progress's body. Unknown fields (metadata, any
@@ -158,19 +149,8 @@ func checkKosyncPush(b kosyncPushBody) string {
 }
 
 // kosyncDocument reports whether doc is a KOReader document id: 32 hex
-// characters (KOReader's partial MD5).
-func kosyncDocument(doc string) bool {
-	if len(doc) != 32 {
-		return false
-	}
-	for i := range len(doc) {
-		c := doc[i] | 0x20 // ASCII lower case
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
-	}
-	return true
-}
+// characters (KOReader's partial MD5), either case.
+func kosyncDocument(doc string) bool { return feed.ValidHex(strings.ToLower(doc), 32) }
 
 // handleKosyncPush stores KOReader's push (kosync.Service.Push): 200
 // {"document","timestamp"} for every authenticated, valid push, whether or not
@@ -179,11 +159,11 @@ func (a *API) handleKosyncPush(w http.ResponseWriter, r *http.Request) {
 	var body kosyncPushBody
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, kosyncBodyMax))
 	if err := dec.Decode(&body); err != nil {
-		writeKosync(w, http.StatusBadRequest, kosyncMessage("invalid request"))
+		writeNoStore(w, http.StatusBadRequest, kosyncMessage("invalid request"))
 		return
 	}
 	if msg := checkKosyncPush(body); msg != "" {
-		writeKosync(w, http.StatusBadRequest, kosyncMessage(msg))
+		writeNoStore(w, http.StatusBadRequest, kosyncMessage(msg))
 		return
 	}
 	if _, err := a.kosync.Push(r.Context(), readerOf(r.Context()), kosync.Push{Document: strings.ToLower(body.Document),
@@ -191,7 +171,7 @@ func (a *API) handleKosyncPush(w http.ResponseWriter, r *http.Request) {
 		a.writeKosyncError(w, r, "kosync push failed", err)
 		return
 	}
-	writeKosync(w, http.StatusOK, map[string]any{"document": body.Document, "timestamp": time.Now().Unix()})
+	writeNoStore(w, http.StatusOK, map[string]any{"document": body.Document, "timestamp": time.Now().Unix()})
 }
 
 // handleKosyncPull answers KOReader's pull (kosync.Service.Pull): the place, or
@@ -199,7 +179,7 @@ func (a *API) handleKosyncPush(w http.ResponseWriter, r *http.Request) {
 func (a *API) handleKosyncPull(w http.ResponseWriter, r *http.Request) {
 	doc := r.PathValue("document")
 	if !kosyncDocument(doc) {
-		writeKosync(w, http.StatusBadRequest, kosyncMessage("document must be 32 hex characters"))
+		writeNoStore(w, http.StatusBadRequest, kosyncMessage("document must be 32 hex characters"))
 		return
 	}
 	place, err := a.kosync.Pull(r.Context(), readerOf(r.Context()), strings.ToLower(doc))
@@ -208,11 +188,11 @@ func (a *API) handleKosyncPull(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if place == nil {
-		writeKosync(w, http.StatusOK, struct{}{})
+		writeNoStore(w, http.StatusOK, struct{}{})
 		return
 	}
 	place.Document = doc
-	writeKosync(w, http.StatusOK, place)
+	writeNoStore(w, http.StatusOK, place)
 }
 
 // writeKosyncError answers a push or pull that failed (the database, the
@@ -222,5 +202,5 @@ func (a *API) writeKosyncError(w http.ResponseWriter, r *http.Request, what stri
 	if !requestGaveUp(r) {
 		a.log.Warn(what, "user", userFrom(r.Context()).ID, "err", err)
 	}
-	writeKosync(w, http.StatusInternalServerError, kosyncMessage("Something went wrong, try again."))
+	writeNoStore(w, http.StatusInternalServerError, kosyncMessage("Something went wrong, try again."))
 }
