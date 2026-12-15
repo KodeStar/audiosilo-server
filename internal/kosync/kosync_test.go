@@ -3,6 +3,8 @@ package kosync
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -12,13 +14,12 @@ import (
 	"github.com/kodestar/audiosilo-server/internal/store/storetest"
 )
 
-// The spike's KOReader places in Frankenstein (pg84) and their CFIs
-// (.release/v2.8.0/koreader-spike/RESULTS.md), the fake converter's table:
-// these tests need no EPUB (internal/epubpos's own tests hold the real
-// conversions).
+// The spike's KOReader places in Frankenstein (pg84, internal/epubpos's
+// testdata) and the CFIs they convert to (.release/v2.8.0/koreader-spike/
+// RESULTS.md): the tests open the real EPUB and convert with epubpos.
 const (
 	doc       = "ae2666c78baed5346c8084413e9ce345" // pg84's partial MD5
-	otherDoc  = "15dd3107f199ca36c96cde18893e6073" // pg11's
+	otherDoc  = "15dd3107f199ca36c96cde18893e6073" // pg11's, recorded as the book's old id
 	xParis    = "/body/DocFragment[21]/body/div/p[12]/text().650"
 	cfiParis  = "epubcfi(/6/42!/4/2/26/1:650)"
 	xEvils    = "/body/DocFragment[16]/body/div/p[6]/text().200"
@@ -29,56 +30,19 @@ const (
 	cfiNowher = "epubcfi(/6/999!/4/2/1:0)"                      // outside the spine
 	xForeign  = "/body/DocFragment[99]/body/p[1]/text().5"      // from another file
 	xSpineOf  = "/body/DocFragment[18]/body/section/p[999]/text().0"
-	cfiSpineX = "epubcfi(/6/36!/4)" // the spine start SpineStartCFI gives xSpineOf
+	cfiSpineX = "epubcfi(/6/36!/4/2)" // the spine start SpineStartCFI gives xSpineOf
 )
 
-// fakePositions is the spike's table as a converter.
-type fakePositions struct{ fraction bool }
+// noFraction is a converter whose last fallback (the text at a fraction) finds
+// nothing, so a pull has nothing to answer.
+type noFraction struct{ Positions }
 
-func (fakePositions) ToCFI(x string) (string, error) {
-	switch x {
-	case xParis:
-		return cfiParis, nil
-	case xEvils:
-		return cfiEvils, nil
-	}
-	return "", epubpos.ErrUnresolved
-}
+func (noFraction) XPointerAt(float64) (string, error) { return "", epubpos.ErrUnresolved }
 
-func (fakePositions) SpineStartCFI(x string) (string, error) {
-	if x == xSpineOf {
-		return cfiSpineX, nil
-	}
-	return "", epubpos.ErrUnresolved
-}
-
-func (fakePositions) ToXPointer(cfi string) (string, error) {
-	switch cfi {
-	case cfiParis:
-		return xParis, nil
-	case cfiEvils:
-		return xEvils, nil
-	}
-	return "", epubpos.ErrUnresolved
-}
-
-func (fakePositions) SpineStartXPointer(cfi string) (string, error) {
-	if cfi == cfiSpine {
-		return xSpine, nil
-	}
-	return "", epubpos.ErrUnresolved
-}
-
-func (f fakePositions) XPointerAt(fraction float64) (string, error) {
-	if f.fraction && fraction == 0.5 {
-		return xHalf, nil
-	}
-	return "", epubpos.ErrUnresolved
-}
-
-// env is a catalog with one library holding "A/Book" (an ebook) and "A/Plain"
-// (none), ann granted the library, bob granted nothing, and a service whose
-// document ids are hashes (doc and otherDoc both mean A/Book; "unknown" none).
+// env is a catalog with one library holding "A/Book" (pg84 as its ebook) and
+// "A/Plain" (none), ann granted the library, bob granted nothing, and the
+// server's service over it. A/Book's ids are doc (its ebook now) and otherDoc
+// (an older copy); "plain" is recorded for A/Plain, which has no ebook to match.
 type env struct {
 	cat       *catalog.Catalog
 	db        *store.DB
@@ -97,17 +61,35 @@ func newEnv(t *testing.T) *env {
 	ctx := context.Background()
 	db := storetest.Open(t)
 	e := &env{db: db, cat: catalog.New(db, time.Now), fraction: true}
-	lib, err := e.cat.CreateLibrary(ctx, catalog.Library{Name: "L", Root: t.TempDir()})
+	root := t.TempDir()
+	epub, err := os.ReadFile(filepath.Join("..", "epubpos", "testdata", "pg84.epub"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "A", "Book"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "A", "Book", "pg84.epub"), epub, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	lib, err := e.cat.CreateLibrary(ctx, catalog.Library{Name: "L", Root: root})
 	if err != nil {
 		t.Fatal(err)
 	}
 	e.lib = lib.ID
 	for _, b := range []catalog.Book{
 		{LibraryID: lib.ID, RelPath: "A/Book", Title: "Frankenstein", IsFolder: true, AddedAt: "2026-01-01",
-			EbookFile: catalog.EbookReading{Path: "A/Book/pg84.epub", Sig: "s", Size: 10}},
+			EbookFile: catalog.EbookReading{Path: "A/Book/pg84.epub", Sig: "s", Size: int64(len(epub))}},
 		{LibraryID: lib.ID, RelPath: "A/Plain", Title: "Plain", IsFolder: true, AddedAt: "2026-01-01"},
 	} {
 		if _, err := e.cat.UpsertBook(ctx, &b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, h := range []struct{ book, md5, sig string }{
+		{"A/Book", otherDoc, "old"}, {"A/Book", doc, "s"}, {"A/Plain", "plain", "p"},
+	} {
+		if err := e.cat.RecordEbookHash(ctx, lib.ID, h.book, catalog.Ebook{Path: h.book + "/x.epub"}, h.md5, h.sig); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -129,27 +111,21 @@ func newEnv(t *testing.T) *env {
 	}
 	e.kobo = exec(`INSERT INTO tokens(user_id, token_hash, kind, device_name, created_at) VALUES(?, 'h1', 'reader', 'Kobo', 't')`, e.ann)
 	e.bobReader = exec(`INSERT INTO tokens(user_id, token_hash, kind, device_name, created_at) VALUES(?, 'h2', 'reader', 'Boox', 't')`, e.bob)
+	open := OpenEbook(5 * time.Second)
 	e.svc = New(Config{Catalog: e.cat,
-		Books: func(_ context.Context, md5 string) ([]catalog.EbookHashMatch, error) {
-			switch md5 {
-			case doc:
-				return []catalog.EbookHashMatch{{LibraryID: lib.ID, BookPath: "A/Book", Current: true, LastSeen: "2026-12-01"}}, nil
-			case otherDoc:
-				return []catalog.EbookHashMatch{{LibraryID: lib.ID, BookPath: "A/Book", LastSeen: "2026-11-01"}}, nil
-			case "plain":
-				return []catalog.EbookHashMatch{{LibraryID: lib.ID, BookPath: "A/Plain", Current: true}}, nil
-			}
-			return nil, nil
-		},
-		Open: func(_ context.Context, _ catalog.Library, b *catalog.Book) (Positions, func(), error) {
+		Open: func(ctx context.Context, l catalog.Library, b *catalog.Book) (Positions, func(), error) {
 			if e.openErr != nil {
 				return nil, nil, e.openErr
 			}
-			if b.RelPath != "A/Book" {
-				return nil, nil, errors.New("not that book")
+			pos, done, err := open(ctx, l, b)
+			if err != nil {
+				return nil, nil, err
 			}
 			e.opened++
-			return fakePositions{fraction: e.fraction}, func() {}, nil
+			if !e.fraction {
+				return noFraction{pos}, done, nil
+			}
+			return pos, done, nil
 		},
 	})
 	return e

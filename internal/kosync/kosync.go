@@ -52,26 +52,19 @@ func OpenEbook(timeout time.Duration) Opener {
 // Config is what a Service reads.
 type Config struct {
 	Catalog *catalog.Catalog
-	// Books finds the books a document id names (nil: Catalog.BooksByEbookHash).
-	Books func(ctx context.Context, md5 string) ([]catalog.EbookHashMatch, error)
 	// Open opens a book's ebook for conversions.
 	Open Opener
 }
 
 // Service answers the kosync routes' pushes and pulls.
 type Service struct {
-	cat   *catalog.Catalog
-	books func(ctx context.Context, md5 string) ([]catalog.EbookHashMatch, error)
-	open  Opener
+	cat  *catalog.Catalog
+	open Opener
 }
 
 // New returns a Service over cfg.
 func New(cfg Config) *Service {
-	s := &Service{cat: cfg.Catalog, books: cfg.Books, open: cfg.Open}
-	if s.books == nil {
-		s.books = cfg.Catalog.BooksByEbookHash
-	}
-	return s
+	return &Service{cat: cfg.Catalog, open: cfg.Open}
 }
 
 // Reader is who a request acts for: the token's owner as the catalog scopes
@@ -108,7 +101,7 @@ const DefaultDevice = "AudioSilo"
 // book is the book a document id names for who, opened from the index: nil
 // when no book in who's scope has it (the document is unknown to them).
 func (s *Service) book(ctx context.Context, who Reader, document string) (*catalog.Library, *catalog.Book, error) {
-	matches, err := s.books(ctx, document)
+	matches, err := s.cat.BooksByEbookHash(ctx, document)
 	if err != nil || len(matches) == 0 {
 		return nil, nil, err
 	}

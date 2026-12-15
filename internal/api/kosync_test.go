@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -15,7 +17,6 @@ import (
 
 	"github.com/kodestar/audiosilo-server/internal/auth"
 	"github.com/kodestar/audiosilo-server/internal/catalog"
-	"github.com/kodestar/audiosilo-server/internal/epubpos"
 	"github.com/kodestar/audiosilo-server/internal/kosync"
 )
 
@@ -25,11 +26,12 @@ import (
 // demo account or an API key never); an admin's End keys ends them. A push or
 // pull reaches only the token owner's books, by the owner's scope.
 
-// kosyncDoc is a KOReader document id (pg84's partial MD5): the fake service
-// maps it to the env's book with an ebook.
+// kosyncDoc is a KOReader document id: Frankenstein's (internal/epubpos's
+// testdata/pg84.epub), which addEbook puts in a book and the scan records.
 const kosyncDoc = "ae2666c78baed5346c8084413e9ce345"
 
-// The fake converter's table: one place KOReader sends and the CFI it means.
+// A place KOReader pushed in Frankenstein in the spike and the CFI foliate-js
+// lands on for it (epubpos's spike vectors).
 const (
 	kosyncX   = "/body/DocFragment[21]/body/div/p[12]/text().650"
 	kosyncCFI = "epubcfi(/6/42!/4/2/26/1:650)"
@@ -86,45 +88,6 @@ func kosyncAuthed(t *testing.T, e *testEnv, secret string) int {
 	code, _ := kosyncCall(t, e, "GET", "/kosync/users/auth", "reader", auth.ReaderKey(secret), "")
 	return code
 }
-
-// fakeKosync is a kosync service over the catalog whose one document id
-// (kosyncDoc) names lib's book at path, converting with kosyncPositions.
-func fakeKosync(e *testEnv, lib int64, path string) *kosync.Service {
-	return kosync.New(kosync.Config{Catalog: e.cat,
-		Books: func(_ context.Context, md5 string) ([]catalog.EbookHashMatch, error) {
-			if md5 != kosyncDoc {
-				return nil, nil
-			}
-			return []catalog.EbookHashMatch{{LibraryID: lib, BookPath: path, Current: true}}, nil
-		},
-		Open: func(context.Context, catalog.Library, *catalog.Book) (kosync.Positions, func(), error) {
-			return kosyncPositions{}, func() {}, nil
-		},
-	})
-}
-
-// kosyncPositions converts kosyncX and kosyncCFI into each other, nothing else.
-type kosyncPositions struct{}
-
-func (kosyncPositions) ToCFI(x string) (string, error) {
-	if x == kosyncX {
-		return kosyncCFI, nil
-	}
-	return "", epubpos.ErrUnresolved
-}
-
-func (kosyncPositions) SpineStartCFI(string) (string, error) { return "", epubpos.ErrUnresolved }
-
-func (kosyncPositions) ToXPointer(cfi string) (string, error) {
-	if cfi == kosyncCFI {
-		return kosyncX, nil
-	}
-	return "", epubpos.ErrUnresolved
-}
-
-func (kosyncPositions) SpineStartXPointer(string) (string, error) { return "", epubpos.ErrUnresolved }
-
-func (kosyncPositions) XPointerAt(float64) (string, error) { return "", epubpos.ErrUnresolved }
 
 // kosyncPush is a valid push body at progress and pct from device id devID.
 func kosyncPush(document, progress string, pct float64, devID string) string {
@@ -423,7 +386,6 @@ func TestKosyncEndKeys(t *testing.T) {
 	ctx := context.Background()
 	_, adamSecret := mintReader(t, m.testEnv, m.adamTok, "Kobo")
 	_, bobSecret := mintReader(t, m.testEnv, m.bobTok, "Boox")
-	m.api.kosync = fakeKosync(m.testEnv, m.lib, cradleBook)
 	addEbook(t, m.testEnv, m.lib, cradleBook)
 	if code, body := kosyncCall(t, m.testEnv, "PUT", "/kosync/syncs/progress", "adam", auth.ReaderKey(adamSecret),
 		kosyncPush(kosyncDoc, kosyncX, 0.4, "KOBO1")); code != http.StatusOK {
@@ -480,15 +442,26 @@ func TestKosyncEndKeys(t *testing.T) {
 	}
 }
 
-// addEbook puts an EPUB in the book at path of lib and scans the library again,
-// so the book has an ebook kosync can sync.
+// epubposFixture is one of internal/epubpos's test EPUBs (the spike's books).
+func epubposFixture(t *testing.T, name string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("..", "epubpos", "testdata", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+// addEbook puts Frankenstein (pg84.epub) in the book at path of lib and scans
+// the library again, so the book has an ebook and the scan records its
+// document id (kosyncDoc).
 func addEbook(t *testing.T, e *testEnv, libID int64, path string) {
 	t.Helper()
 	lib, err := e.cat.GetLibrary(context.Background(), libID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeMap(t, lib.Root, path+"/book.epub", testEpub(t, false))
+	writeMap(t, lib.Root, path+"/pg84.epub", epubposFixture(t, "pg84.epub"))
 	scanFixture(t, e, lib)
 }
 
@@ -596,7 +569,6 @@ func TestKosyncSync(t *testing.T) {
 	t.Parallel()
 	m := newMemberEnv(t)
 	addEbook(t, m.testEnv, m.lib, cradleBook)
-	m.api.kosync = fakeKosync(m.testEnv, m.lib, cradleBook)
 	_, bobSecret := mintReader(t, m.testEnv, m.bobTok, "Kobo")
 	listening := func() string {
 		t.Helper()
@@ -685,25 +657,146 @@ func TestKosyncSync(t *testing.T) {
 	}
 }
 
-// TestKosyncNarrationEbook: KOReader syncs a book whose only ebook is the one a
-// Bridge made from its narration (an e-reader token is a new client), and a
-// 2.7.1 player still sees no ebook, nor its place, for the book.
+// The spike's narration-shaped EPUB (internal/epubpos's testdata/a.epub): its
+// KOReader document id and one place in it with its CFI.
+const (
+	narrationDoc = "a78b3e8fa80ece1c3de382c3d8ee4932"
+	narrationX   = "/body/DocFragment[2]/body/section/p[3]/text().10"
+	narrationCFI = "epubcfi(/6/4!/4/2/8/1:10)"
+)
+
+// TestKosyncNarrationEbook: KOReader finds, by the id the scan recorded, a book
+// whose only ebook is the one a Bridge made from its narration, and syncs it
+// both ways (an e-reader token is a new client, whatever client header the
+// request carries), while a 2.7.1 player's gate matches no book by that id and
+// still sees no ebook, nor its place, for the book.
 func TestKosyncNarrationEbook(t *testing.T) {
 	t.Parallel()
 	n := newNarrationEnv(t)
-	n.api.kosync = fakeKosync(n.testEnv, n.lib.ID, cradleBook)
-	_, secret := mintReader(t, n.testEnv, n.samTok, "Kobo")
-	if code, body := kosyncCall(t, n.testEnv, "PUT", "/kosync/syncs/progress", "sam", auth.ReaderKey(secret),
-		kosyncPush(kosyncDoc, kosyncX, 0.3, "KOBO1")); code != http.StatusOK {
-		t.Fatalf("push = %d %s", code, body)
+	ctx := context.Background()
+	writeMap(t, n.root, narrationEPUB, epubposFixture(t, "a.epub"))
+	scanFixture(t, n.testEnv, n.lib)
+	matches := func(client string) int {
+		t.Helper()
+		info, _ := auth.ParseClient(client)
+		got, err := n.cat.BooksByEbookHash(catalog.WithNarrationEbooks(ctx, auth.SeesNarrationEbooks(info)), narrationDoc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(got)
 	}
-	if p := readingPlace(t, n.testEnv, n.samTok, clientNew, n.lib.ID, cradleBook); p == nil || p.Source != "koreader" || p.CFI != kosyncCFI {
+	if matches(clientNew) != 1 {
+		t.Fatal("setup: the scan recorded no id for the narration EPUB")
+	}
+	if got := matches(clientOld); got != 0 {
+		t.Fatalf("a 2.7.1 player's gate matches %d books by the narration EPUB's id, want none", got)
+	}
+
+	_, secret := mintReader(t, n.testEnv, n.samTok, "Kobo")
+	resp, body := n.doHeaders(t, "PUT", "/kosync/syncs/progress", "", kosyncPush(narrationDoc, narrationX, 0.3, "KOBO1"),
+		map[string]string{"X-Auth-User": "sam", "X-Auth-Key": auth.ReaderKey(secret), "Content-Type": "application/json",
+			auth.ClientHeader: clientOld})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("push = %d %s", resp.StatusCode, body)
+	}
+	p := readingPlace(t, n.testEnv, n.samTok, clientNew, n.lib.ID, cradleBook)
+	if p == nil || p.Source != "koreader" || p.CFI != narrationCFI || p.Progression != 0.3 {
 		t.Fatalf("a 2.8.0 player's place = %+v", p)
 	}
 	if p := readingPlace(t, n.testEnv, n.samTok, clientOld, n.lib.ID, cradleBook); p != nil {
 		t.Fatalf("a 2.7.1 player sees the place: %+v", p)
 	}
-	if got := kosyncPull(t, n.testEnv, secret, kosyncDoc); got == nil || got.Progress != kosyncX {
+	if got := kosyncPull(t, n.testEnv, secret, narrationDoc); got == nil || got.Progress != narrationX {
 		t.Fatalf("pull = %+v", got)
+	}
+	// The reader moves on in the narration EPUB; KOReader pulls the place in its words.
+	if code, body := n.as(t, clientNew, "PUT", bookURL(n.lib.ID, "reading-progress", cradleBook), n.samTok,
+		fmt.Sprintf(`{"cfi":"epubcfi(/6/2!/4/2/8/1:10)","progression":0.2,"device_id":"web-1","updated_at":%q,"base_version":%d}`,
+			time.Now().Add(time.Second).UTC().Format(time.RFC3339Nano), p.Version)); code != http.StatusOK {
+		t.Fatalf("web save = %d %s", code, body)
+	}
+	if got := kosyncPull(t, n.testEnv, secret, narrationDoc); got == nil ||
+		got.Progress != "/body/DocFragment[1]/body/section/p[3]/text().10" || got.DeviceID != "web-1" {
+		t.Fatalf("pull after a web save = %+v", got)
+	}
+}
+
+// pg84Places are the spike's places in Frankenstein: what KOReader pushed and
+// the CFI foliate-js lands on (epubpos's spikeRoundTrips for pg84, and the
+// landing vector the web reader saved in the spike).
+var pg84Places = []struct{ xpointer, cfi string }{
+	{"/body/DocFragment[5]/body/div.0", "epubcfi(/6/10!/4/2)"},
+	{"/body/DocFragment[5]/body/div/p[4]/text()[1].974", "epubcfi(/6/10!/4/2/10/1:974)"},
+	{"/body/DocFragment[5]/body/div/p[8]/text().712", "epubcfi(/6/10!/4/2/18/1:712)"},
+	{"/body/DocFragment[21]/body/div/p[12]/text().650", "epubcfi(/6/42!/4/2/26/1:650)"},
+	{"/body/DocFragment[32]/body/footer/div[43]/text().242", "epubcfi(/6/64!/4/2/92/1:242)"},
+	{"/body/DocFragment[16]/body/div/p[6]/text().200", "epubcfi(/6/32!/4/2/14/1:200)"},
+}
+
+// TestKosyncConversions: the real converter end to end over HTTP. Each place
+// KOReader pushes is the reader's CFI for it, and each CFI the reader saves
+// comes back to KOReader as the XPointer it sent; a CFI that resolves only to
+// its spine item lands KOReader at that item's start, one outside the spine at
+// the text at its fraction; an XPointer from another file moves nothing.
+func TestKosyncConversions(t *testing.T) {
+	t.Parallel()
+	m := newMemberEnv(t)
+	addEbook(t, m.testEnv, m.lib, cradleBook)
+	_, secret := mintReader(t, m.testEnv, m.bobTok, "Kobo")
+	key := auth.ReaderKey(secret)
+	push := func(x string, pct float64) {
+		t.Helper()
+		if code, body := kosyncCall(t, m.testEnv, "PUT", "/kosync/syncs/progress", "bob", key,
+			kosyncPush(kosyncDoc, x, pct, "KOBO1")); code != http.StatusOK {
+			t.Fatalf("push %s = %d %s", x, code, body)
+		}
+	}
+	webSave := func(cfi string, pct float64, base int64) {
+		t.Helper()
+		if code := m.status(t, "PUT", bookURL(m.lib, "reading-progress", cradleBook), m.bobTok,
+			fmt.Sprintf(`{"cfi":%q,"progression":%v,"device_id":"web-1","updated_at":%q,"base_version":%d}`,
+				cfi, pct, time.Now().UTC().Format(time.RFC3339Nano), base)); code != http.StatusOK {
+			t.Fatalf("web save %s = %d", cfi, code)
+		}
+	}
+	place := func() *catalog.ReadingProgress {
+		t.Helper()
+		p := readingPlace(t, m.testEnv, m.bobTok, "", m.lib, cradleBook)
+		if p == nil {
+			t.Fatal("no reading place")
+		}
+		return p
+	}
+
+	for i, v := range pg84Places {
+		pct := float64(i+1) / 10
+		push(v.xpointer, pct)
+		p := place()
+		if p.CFI != v.cfi || p.DeviceID != "koreader:KOBO1" {
+			t.Fatalf("push %s: reading place %+v, want %s", v.xpointer, p, v.cfi)
+		}
+		// The reader saves the same place again: KOReader gets it back converted
+		// (no echo: the place is the reader's now), which also bases its next push.
+		webSave(v.cfi, pct, p.Version)
+		if got := kosyncPull(t, m.testEnv, secret, kosyncDoc); got == nil || got.Progress != v.xpointer || got.DeviceID != "web-1" {
+			t.Fatalf("pull of %s = %+v, want %s", v.cfi, got, v.xpointer)
+		}
+	}
+
+	// A push from another file (KOReader's wrong-id bug) leaves the place alone.
+	before := place()
+	push("/body/DocFragment[99]/body/p[1]/text().5", 0.9)
+	if p := place(); p.CFI != before.CFI || p.Version != before.Version {
+		t.Fatalf("a foreign XPointer moved the place: %+v", p)
+	}
+
+	for _, f := range []struct{ name, cfi, want string }{
+		{"its spine item's start", "epubcfi(/6/60!/4/2/999/1:0)", "/body/DocFragment[30]/body/div.0"},
+		{"the text at its fraction", "epubcfi(/6/999!/4/2/1:0)", "/body/DocFragment[21]/body/div/p[8]/text().39"},
+	} {
+		webSave(f.cfi, 0.5, place().Version)
+		if got := kosyncPull(t, m.testEnv, secret, kosyncDoc); got == nil || got.Progress != f.want || got.Percentage != 0.5 {
+			t.Fatalf("%s: pull = %+v, want %s", f.name, got, f.want)
+		}
 	}
 }
