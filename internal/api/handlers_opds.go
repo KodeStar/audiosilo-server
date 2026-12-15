@@ -368,13 +368,9 @@ func (a *API) handleOPDSSearch(w http.ResponseWriter, r *http.Request) {
 }
 
 // opdsNames answers the navigation list of names at opdsPath/kind (authors,
-// series): page of them, each with its count, linking to its books at
-// opdsPath/kind/books.
-func (a *API) opdsNames(w http.ResponseWriter, r *http.Request, s opdsScope, kind, title string, names []string, counts []int) {
-	page, ok := opdsPageOf(w, r)
-	if !ok {
-		return
-	}
+// series): page of them (opdsPageOf's, read before the names), each with its
+// count, linking to its books at opdsPath/kind/books.
+func (a *API) opdsNames(w http.ResponseWriter, s opdsScope, kind, title string, page int, names []string, counts []int) {
 	path := opdsPath + "/" + kind
 	start := min((page-1)*opdsPageSize, len(names))
 	end := min(start+opdsPageSize, len(names))
@@ -394,6 +390,10 @@ func (a *API) handleOPDSAuthors(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	page, ok := opdsPageOf(w, r)
+	if !ok {
+		return
+	}
 	people, err := a.cat.EbookAuthors(r.Context(), s.scopes)
 	if err != nil {
 		a.opdsFailed(w, r, "authors", err)
@@ -403,13 +403,17 @@ func (a *API) handleOPDSAuthors(w http.ResponseWriter, r *http.Request) {
 	for i, p := range people {
 		names[i], counts[i] = p.Name, p.Books
 	}
-	a.opdsNames(w, r, s, "authors", "Authors", names, counts)
+	a.opdsNames(w, s, "authors", "Authors", page, names, counts)
 }
 
 // handleOPDSSeries lists the series of the ebooks in scope, by name, each
 // with how many of them it holds.
 func (a *API) handleOPDSSeries(w http.ResponseWriter, r *http.Request) {
 	s, ok := a.opdsScopeOf(w, r)
+	if !ok {
+		return
+	}
+	page, ok := opdsPageOf(w, r)
 	if !ok {
 		return
 	}
@@ -422,7 +426,7 @@ func (a *API) handleOPDSSeries(w http.ResponseWriter, r *http.Request) {
 	for i, c := range series {
 		names[i], counts[i] = c.Name, c.Books
 	}
-	a.opdsNames(w, r, s, "series", "Series", names, counts)
+	a.opdsNames(w, s, "series", "Series", page, names, counts)
 }
 
 // handleOPDSSearchDescription is the OpenSearch description of the search
