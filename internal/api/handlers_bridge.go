@@ -143,7 +143,7 @@ func (a *API) chainNarrationReadalong(ctx context.Context, job bridge.Job) {
 		return // gone or moved since the job (the console offers Make read-along)
 	}
 	if !narrationReadalong(ctx, lib, book, h) {
-		return // it has a real ebook
+		return // not made from the narration: it has a real ebook
 	}
 	nj := bridge.NewJob{Kind: bridge.KindReadalong, LibraryID: &lib.ID, Path: &book.RelPath, Params: json.RawMessage(`{}`)}
 	if job.RequestedBy != nil {
@@ -1112,9 +1112,8 @@ func (a *API) handleAdminBridgeUnpair(w http.ResponseWriter, r *http.Request) {
 // list it finds would never be used) or whose edited chapters apply (409 code
 // chapters_edited: an edit stands over every other source), and a readalong.align job for a book the
 // index holds no real ebook for (none, or only the one made from the narration)
-// unless its read-along is made from the narration (narrationReadalong, never
-// for a caller that doesn't see narration EPUBs; 409 code no_ebook: the Bridge
-// refuses a narration EPUB's re-make with the switch off). A job that files to the community
+// unless its read-along is made from the narration (narrationReadalong; 409 code
+// no_ebook: the Bridge refuses a narration EPUB's re-make with the switch off). A job that files to the community
 // (sidecars.contribute, meta.correct, sidecars.generate with contribute
 // "issue") is 404 code module_off while the contributions module is off, and
 // 409 code cannot_contribute unless the Bridge says it can; a meta.correct
@@ -1184,10 +1183,9 @@ func (a *API) handleAdminBridgeQueue(w http.ResponseWriter, r *http.Request) {
 		}
 		if nj.Kind == bridge.KindReadalong && (book.Ebook == nil || book.Ebook.Narration()) {
 			// None of its own (none, or only the one made from the narration):
-			// made from the narration while the library's switch is on and the
-			// Bridge can (Phase 3d) and the caller sees narration EPUBs, else
-			// refused, as the Bridge would refuse a narration EPUB's re-make with
-			// the switch off (errNarrationOff).
+			// made from the narration when narrationReadalong says so (Phase 3d),
+			// else refused, as the Bridge would refuse a narration EPUB's re-make
+			// with the switch off (errNarrationOff).
 			h, err := a.bridge.LastHeartbeat(r.Context())
 			if err != nil {
 				a.writeCatalogError(w, err, "bridge queue failed", "could not read the bridge")

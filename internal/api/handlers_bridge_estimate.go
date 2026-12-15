@@ -52,8 +52,7 @@ type bridgeEstimate struct {
 	// neither.
 	OpenJob *bridge.Job `json:"open_job,omitempty"`
 	// ReadalongFollows: a generate job ending done would queue a read-along
-	// from the narration for the book (Phase 3d, narrationReadalong; false
-	// for a caller that doesn't see narration EPUBs).
+	// from the narration for the book (Phase 3d, narrationReadalong).
 	ReadalongFollows bool `json:"readalong_follows"`
 }
 
@@ -303,11 +302,11 @@ func (a *API) earlierWithoutRecaps(ctx context.Context, book *catalog.Book, st b
 // generate or detect job: bridge.Service.Blocker). Phase 3d: from_narration
 // says the job makes the read-along from the narration (narrationReadalong: the
 // book has no real ebook, its library's switch is on and the Bridge can; ebook
-// is then null or the one made from the narration, source "transcript"; false
-// for a caller that doesn't see narration EPUBs, whose ebook is then null), and
+// is then null or the one made from the narration, source "transcript"), and
 // transcripts whether the Bridge still holds the book's transcript (null from
 // a Bridge that makes no read-along from the narration, which never reports,
-// and when the report can't be read: not known).
+// for a caller that doesn't see narration EPUBs, as from_narration is false
+// for it, and when the report can't be read: not known).
 type readalongEstimate struct {
 	Kind          string               `json:"kind"`
 	ASRHours      float64              `json:"asr_hours"`
@@ -337,7 +336,7 @@ func (a *API) writeReadalongEstimate(w http.ResponseWriter, r *http.Request, lib
 	out := readalongEstimate{Kind: bridge.KindReadalong, ASRHours: cost.ASRHours, Figures: cost.Figures,
 		Writable: h.Writable(lib.ID), Ebook: book.Ebook, FromNarration: narrationReadalong(ctx, lib, book, h)}
 	out.Readalong = a.readalongOfBook(ctx, lib, book)
-	if h.NarrationReadalong() {
+	if h.NarrationReadalong() && catalog.NarrationEbooksVisible(ctx) {
 		// A hint, like readalong: a failure to read it is logged and answers
 		// null (not known), never fails the estimate.
 		until, ok, err := a.cat.BridgeTranscriptUntil(ctx, lib.ID, book.RelPath)

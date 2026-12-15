@@ -88,6 +88,20 @@ func (b *bridgeEnv) as(t *testing.T, client, method, path, tok, body string) (in
 	return resp.StatusCode, out
 }
 
+// estimateAs is the admin's estimate of a kind job for the book at path, asked
+// as client, its fields undecoded.
+func (b *bridgeEnv) estimateAs(t *testing.T, client, kind, path string) map[string]json.RawMessage {
+	t.Helper()
+	q := fmt.Sprintf("/api/v1/admin/bridge/estimate?kind=%s&library_id=%d&path=%s", kind, b.lib.ID, url.QueryEscape(path))
+	code, body := b.as(t, client, "GET", q, b.adminTok, "")
+	if code != http.StatusOK {
+		t.Fatalf("%s: %s estimate of %s = %d %s", client, kind, path, code, body)
+	}
+	var out map[string]json.RawMessage
+	decodeInto(t, body, &out)
+	return out
+}
+
 // setNarration turns the library's read-along from the narration on or off.
 func (b *bridgeEnv) setNarration(t *testing.T, on bool) {
 	t.Helper()
@@ -436,14 +450,7 @@ func TestBridgeTranscripts(t *testing.T) {
 	}
 	estimate := func(path string) map[string]json.RawMessage {
 		t.Helper()
-		q := fmt.Sprintf("/api/v1/admin/bridge/estimate?kind=readalong.align&library_id=%d&path=%s", n.lib.ID, url.QueryEscape(path))
-		code, body := n.as(t, clientConsole, "GET", q, n.adminTok, "")
-		if code != http.StatusOK {
-			t.Fatalf("estimate %s: %d %s", path, code, body)
-		}
-		var out map[string]json.RawMessage
-		decodeInto(t, body, &out)
-		return out
+		return n.estimateAs(t, clientConsole, bridge.KindReadalong, path)
 	}
 	n.setNarration(t, true)
 	got := estimate(mistbornBook)
@@ -490,32 +497,19 @@ func TestNarrationGenerateEstimate(t *testing.T) {
 // TestNarrationEstimateGate: a caller that doesn't see narration EPUBs (a
 // 2.7.1 player) sees Cradle as a book with no ebook, so it is never told, or
 // let queue, a read-along from the narration the book already has: both
-// estimates answer false and the queue is 409 no_ebook; a 2.8.0 player is.
+// estimates answer false (and no transcripts) and the queue is 409 no_ebook;
+// a 2.8.0 player is.
 func TestNarrationEstimateGate(t *testing.T) {
 	t.Parallel()
 	n := newNarrationEnv(t)
 	n.setNarration(t, true)
 	readalongEst := func(client string) map[string]json.RawMessage {
 		t.Helper()
-		q := fmt.Sprintf("/api/v1/admin/bridge/estimate?kind=readalong.align&library_id=%d&path=%s", n.lib.ID, url.QueryEscape(cradleBook))
-		code, body := n.as(t, client, "GET", q, n.adminTok, "")
-		if code != http.StatusOK {
-			t.Fatalf("%s: read-along estimate = %d %s", client, code, body)
-		}
-		var out map[string]json.RawMessage
-		decodeInto(t, body, &out)
-		return out
+		return n.estimateAs(t, client, bridge.KindReadalong, cradleBook)
 	}
-	generateFollows := func(client string) bool {
+	generateFollows := func(client string) string {
 		t.Helper()
-		q := fmt.Sprintf("/api/v1/admin/bridge/estimate?kind=sidecars.generate&library_id=%d&path=%s", n.lib.ID, url.QueryEscape(cradleBook))
-		code, body := n.as(t, client, "GET", q, n.adminTok, "")
-		var est bridgeEstimate
-		if code != http.StatusOK {
-			t.Fatalf("%s: generate estimate = %d %s", client, code, body)
-		}
-		decodeInto(t, body, &est)
-		return est.ReadalongFollows
+		return string(n.estimateAs(t, client, bridge.KindSidecars, cradleBook)["readalong_follows"])
 	}
 	queue := func(client string) (int, string) {
 		t.Helper()
@@ -523,21 +517,25 @@ func TestNarrationEstimateGate(t *testing.T) {
 			fmt.Sprintf(`{"kind":"readalong.align","library_id":%d,"path":%q}`, n.lib.ID, cradleBook))
 	}
 	// Denied: the 2.7.1 player.
-	if got := readalongEst(clientOld); string(got["from_narration"]) != "false" || string(got["ebook"]) != "null" || string(got["readalong"]) != "null" {
-		t.Errorf("2.7.1: from_narration %s ebook %s readalong %s, want false, null, null", got["from_narration"], got["ebook"], got["readalong"])
+	if got := readalongEst(clientOld); string(got["from_narration"]) != "false" || string(got["ebook"]) != "null" ||
+		string(got["readalong"]) != "null" || string(got["transcripts"]) != "null" {
+		t.Errorf("2.7.1: from_narration %s ebook %s readalong %s transcripts %s, want false and nulls",
+			got["from_narration"], got["ebook"], got["readalong"], got["transcripts"])
 	}
-	if generateFollows(clientOld) {
-		t.Error("2.7.1: readalong_follows true, want false")
+	if got := generateFollows(clientOld); got != "false" {
+		t.Errorf("2.7.1: readalong_follows %s, want false", got)
 	}
 	if code, body := queue(clientOld); code != http.StatusConflict || !strings.Contains(body, `"code":"no_ebook"`) {
 		t.Errorf("2.7.1: queue = %d %s, want 409 no_ebook", code, body)
 	}
 	// Allowed: the 2.8.0 player.
-	if got := readalongEst(clientNew); string(got["from_narration"]) != "true" || !strings.Contains(string(got["ebook"]), `"source":"transcript"`) {
-		t.Errorf("2.8.0: from_narration %s ebook %s, want true and the narration EPUB", got["from_narration"], got["ebook"])
+	if got := readalongEst(clientNew); string(got["from_narration"]) != "true" || !strings.Contains(string(got["ebook"]), `"source":"transcript"`) ||
+		string(got["transcripts"]) == "null" {
+		t.Errorf("2.8.0: from_narration %s ebook %s transcripts %s, want true, the narration EPUB and a report",
+			got["from_narration"], got["ebook"], got["transcripts"])
 	}
-	if !generateFollows(clientNew) {
-		t.Error("2.8.0: readalong_follows false, want true")
+	if got := generateFollows(clientNew); got != "true" {
+		t.Errorf("2.8.0: readalong_follows %s, want true", got)
 	}
 	if code, body := queue(clientNew); code != http.StatusCreated {
 		t.Errorf("2.8.0: queue = %d %s, want 201", code, body)
