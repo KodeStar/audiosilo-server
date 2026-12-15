@@ -317,8 +317,8 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   token (`ResolveReaderKey`: a key not 32 lower-case hex, an empty username or one over 200 bytes is a 401
   before any lookup; the username is required, never checked). `requireReaderAuth` takes that kind only,
   from `x-auth-user` and `x-auth-key` only (never Authorization or `?token=`), and no other route lists
-  the kind: a session, API key, cast, feed or Bridge token is a 401 on kosync, an e-reader token a 401
-  everywhere else. It is `requireAuth`'s sequence (`limitedBy`: the address refused while its bucket is
+  the kind but the OPDS catalog's (`requireOPDSAuth`, HTTP Basic, see OPDS catalog): a session, API key,
+  cast, feed or Bridge token is a 401 on kosync, an e-reader token a 401 everywhere else. It is `requireAuth`'s sequence (`limitedBy`: the address refused while its bucket is
   empty and charged for a failure, then the credential's `tokenLimiter` bucket; the `authHandler`
   marker keeps `rateLimit` off it). Every answer is JSON and no-store, every 401 `{"message":"Unauthorized"}`
   (marked); an authenticated, valid PUT is always 200 `{"document","timestamp"}`, stored or not (KOReader
@@ -326,8 +326,8 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   200 `{}` (a 404 shows a generic error). **The owner's routes**: `GET`/`POST /me/reader-tokens`, `DELETE
   /me/reader-tokens/{id}` (session only, `denyAPIKey`; create and revoke through `gateSelfService`, the
   list `nonDemoAccount`; a kid may, owner answers 2026-12-15; 10 live at most, 409 `reader_limit`; a name of
-  1 to 100 characters; the mint reads its session in its write, `madeOn`; the answers carry `username` and
-  the relative `kosync_path`, which the player prefixes with the address it reaches the server at). A
+  1 to 100 characters; the mint reads its session in its write, `madeOn`; the answers carry `username`,
+  the relative `kosync_path` and `opds_path` (B2), which the player prefixes with the address it reaches the server at). A
   reader token is not a device (the device lists, a device revoke by id and Sign out everywhere leave it).
   It ends with its owner's revoke, the admin's End API keys, a member's made on a device that ends and a
   member leaving their household (the `KindAPI` sites: `endSessions`, `revokeDeviceTx`, `leaveOwners`); a
@@ -356,6 +356,49 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   `kosync_places` is a sync cache in `userStateTables`, not durable state: deleted with its token (the
   FK's cascade, and `0103`'s trigger on a revoke), never carried by a move; a lost row only makes the
   next push diverge. Reading places KOReader wrote carry `source: "koreader"` (omitempty).
+- **OPDS catalog (v2.8.0 B2, capability `opds`, `api/handlers_opds.go`, `api/opds_feed.go`, `catalog/opds.go`)**:
+  an OPDS 1.2 (Atom) catalog of the books with an ebook at `/opds`, outside `/api/v1`, for an e-reader app
+  (KOReader first). Routes (all `GET`, `HEAD` too): `/opds` (and `/opds/`) navigation (Recently added, All ebooks,
+  Authors, Series, then one entry per library when the caller reaches books with an ebook in more than one, each
+  `/opds?library={id}` with the same four), `/opds/new` (newest `added_at` first), `/opds/all` (by title, any
+  case), `/opds/authors` and `/opds/series` (navigation, each name with "N ebooks"), `/opds/authors/books?name=`
+  (the whole credit or one person it names, by series then title), `/opds/series/books?name=` (any spelling, its
+  `more_series` members too, by the position in it), `/opds/search.xml` (OpenSearch, template
+  `/opds/search?q={searchTerms}`), `/opds/search?q=` (the catalog search's words, by rank), `/opds/ebook` and
+  `/opds/cover` (`?library=&path=`, the cover `&size=` one of `thumbSizes`). Every list takes `?library=` (one
+  the caller can't reach, a podcasts library or not a number is 404) and `?page=` (1-based, 50 a page,
+  `opdsPageSize`; 400 for anything but 1 to 10000), with `first`, `previous` (past page 1) and `next` (while
+  more follow) links; the books are paged by OFFSET (an app pages by number, and the ebook filter has no index
+  of its own, so a page reads the books in scope whatever its offset; the authors and series are paged in
+  Go). Every feed has `self`, `start` (`/opds`, or the library's root), `up` where there is one, and two
+  `search` links (the OpenSearch description, and the templated Atom URL for an app that reads none).
+  **The credential** is an e-reader token (KOReader sync's) as HTTP Basic: the password is the secret as
+  minted, hashed as `auth.ReaderKey` and resolved by `ResolveReaderKey` (the username required, never checked),
+  so one token serves sync and the catalog. `requireOPDSAuth` reads Basic only (never Bearer, `?token=` or a
+  cookie), is `requireReaderAuth`'s sequence (`limitedBy`) on the API's per-credential bucket, or the media
+  bucket for `/opds/cover` (a list loads one a book; marked `mediaHandler`), and answers a refused or missing
+  credential with 401 `WWW-Authenticate: Basic realm="AudioSilo", charset="UTF-8"` and a short text
+  (`writePlain`, marked), one it could not check with an unmarked 503. No other route takes the kind, and these
+  take no other. **What a feed shows** is `catalog.ebookScope`, the one filter: the token owner's
+  `CallerScopes` (podcasts off), as their session's (a kid's grants, a household member's rule, shares), books
+  libraries only, and a book with an effective ebook the caller sees (`hasEbookSQL`; an e-reader token sees the
+  narration EPUB, `seesNarrationEbooks`); the authors and series lists are `People` and `Series` over it
+  (`people`, `series`), so a name with no reachable ebook book is not listed and every count is of reachable
+  ones. A book outside it, with no ebook, a part path, a folder above or a path that isn't exactly the book's is
+  404 on `/opds/ebook` and `/opds/cover` (`opdsBookAt`: no 403, an unreachable book is no different from none;
+  a path over the cap 400); both then serve through the player's own code (`serveEbook`, `serveBookCover`: Range,
+  validators, the bounded open), the ebook as `Content-Disposition: attachment` named "<Title> - <Author>.epub"
+  (`media.SetAttachment`, `filename*` past ASCII), and both outlive the request timeout (`isStreamingPath`).
+  **Entries**: the title as stored (KOReader names the file from it), one `<author>` per person
+  (`names.Split`), `updated` (the files' mtime, else `added_at`), `dc:issued` (the published year),
+  `dc:language`, a series `<category scheme="https://audiosilo.app/opds/series" term="Name" label="Name #n">` per
+  series, `<summary>` (the description, plain text, bounded), the image and thumbnail links when the book may have
+  art, and the acquisition (`application/epub+zip`, `length`); a narration EPUB adds `<category
+  term="from-the-narration" label="From the narration"/>` and its summary starts "Written from the narration."
+  The id is `urn:audiosilo:book:{library}:{escaped path}`, never a book id. Documents are built with
+  `encoding/xml` after `textclean` (control characters become spaces), the XML declaration first (an app tells
+  Atom from JSON by the first byte), `Cache-Control: private, no-cache`, `Vary: Authorization`; hrefs are
+  absolute paths. `GET`/`POST /me/reader-tokens` carry `opds_path` (`/opds`) beside `kosync_path`.
 - **Web player at `/web`** (`web.go`, served from `cfg.WebDir`): a separate Expo
   Router project (`~/dev/audiosilo/audiosilo-frontend`) exported as a static site. It is
   **not vendored** in this repo or the binary - the server serves it at runtime

@@ -96,6 +96,19 @@ func jsonHeader(w http.ResponseWriter, status int) {
 	w.WriteHeader(status)
 }
 
+// writePlain writes msg as a plain-text answer (the OPDS routes', whose
+// clients read no JSON), a 401 marked as jsonHeader marks one.
+func writePlain(w http.ResponseWriter, status int, msg string) {
+	h := w.Header()
+	h.Set("Content-Type", "text/plain; charset=utf-8")
+	h.Set("X-Content-Type-Options", "nosniff")
+	if status == http.StatusUnauthorized && h.Get(headerUnauthorized) == "" {
+		h.Set(headerUnauthorized, unauthorizedPlain)
+	}
+	w.WriteHeader(status)
+	_, _ = io.WriteString(w, msg+"\n") //nolint:gosec // G705: text/plain with nosniff, never rendered as markup
+}
+
 // headerUnauthorized marks every 401 the server itself writes (jsonHeader), so
 // a client behind a reverse proxy can tell the server refusing its token from
 // the proxy answering 401 itself or rewriting the server's body (server

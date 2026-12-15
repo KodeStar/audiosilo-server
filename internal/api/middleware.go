@@ -36,10 +36,11 @@ const flightWaitMargin = 5 * time.Second
 
 // isStreamingPath reports whether a request path serves a long-lived or large
 // body that must NOT be bounded by requestTimeout: a book's media (cover/stream,
-// incl. transcoding) or ebook, a backup's download and the web player's static
-// asset mount.
+// incl. transcoding) or ebook, the OPDS catalog's (handlers_opds.go), a
+// backup's download and the web player's static asset mount.
 func isStreamingPath(p string) bool {
 	return isLibraryMedia(p) ||
+		p == opdsPath+"/ebook" || p == opdsPath+"/cover" ||
 		isBackupDownload(p) ||
 		p == "/web" || strings.HasPrefix(p, "/web/")
 }
@@ -264,9 +265,10 @@ func clientIP(r *http.Request) string {
 // are served from memory or, for a player in web_dir, through spa.Files'
 // per-version cache, and one cold console page is forty-odd chunk requests.
 // Nor is /healthz (healthPatterns), whose probe a flood shares (healthReuse).
-// Media routes limit themselves (requireMediaAuth), and so do the authenticated
-// API routes outside /api/v1/auth/ (requireAuth, tokenKeyed) and KOReader's
-// (requireReaderAuth), but an address
+// Media routes limit themselves (requireMediaAuth, and the OPDS covers), and so
+// do the authenticated API routes outside /api/v1/auth/ (requireAuth,
+// tokenKeyed), KOReader's (requireReaderAuth) and the OPDS catalog's
+// (requireOPDSAuth), but an address
 // whose general bucket is empty is refused here already, as they would refuse it,
 // before the timeout layer's goroutine and buffer. Everything else spends from
 // the general bucket, keyed by address because it runs before authentication: it
@@ -314,7 +316,7 @@ func addressCharged(r *http.Request) bool {
 const authRoutes = "/api/v1/auth/"
 
 // authHandler marks a route that limits itself per credential, wrapped in
-// requireAuth (and so requireAdmin) or requireReaderAuth, so rateLimit can
+// requireAuth (and so requireAdmin), requireReaderAuth or requireOPDSAuth, so rateLimit can
 // leave an authenticated route's limit to it (tokenKeyed).
 type authHandler struct{ http.Handler }
 
@@ -406,7 +408,8 @@ func (a *API) authLimited(w http.ResponseWriter, r *http.Request, l *quota.Limit
 // request's context, or the failure and its error, as authenticate answers)
 // and the refusal (refuse: refuseToken's 401 or 503) given, for a route whose
 // credential rides elsewhere than the bearer (requireReaderAuth: KOReader's
-// x-auth-key) and whose refusal its client reads in its own shape.
+// x-auth-key; requireOPDSAuth: HTTP Basic) and whose refusal its client reads
+// in its own shape.
 func (a *API) limitedBy(w http.ResponseWriter, r *http.Request, l *quota.Limiter,
 	authn func() (context.Context, string, error), refuse func(http.ResponseWriter, *http.Request, string, error),
 	authed func(context.Context)) (ctx context.Context, ok bool) {
@@ -627,7 +630,8 @@ func (a *API) mediaCrossOrigin(ctx context.Context, w http.ResponseWriter) {
 }
 
 // mediaHandler marks a route wrapped in mediaAuth (requireMediaAuth,
-// requireBookMediaAuth or requireFeedAuth), so rateLimit can tell media from the
+// requireBookMediaAuth or requireFeedAuth) or the OPDS covers'
+// requireOPDSAuth, so rateLimit can tell media from the
 // general API by the handler the mux picks for a request.
 type mediaHandler struct{ http.Handler }
 

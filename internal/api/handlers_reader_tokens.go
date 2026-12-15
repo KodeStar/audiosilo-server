@@ -10,11 +10,11 @@ import (
 )
 
 // E-reader tokens (v2.8.0 B1, server#234): a person's own credentials for
-// KOReader sync (kosyncPath), made, listed and ended by them from a session
+// KOReader sync (kosyncPath) and the OPDS catalog (opdsPath, B2), made, listed and ended by them from a session
 // (the player's You > Reading, B3). Transport only: auth's reader.go.
 //
-//	GET    /me/reader-tokens        {"username","kosync_path","readers":[ReaderToken]}
-//	POST   /me/reader-tokens        201 {"secret","username","kosync_path","reader"}; body {"name"}
+//	GET    /me/reader-tokens        {"username","kosync_path","opds_path","readers":[ReaderToken]}
+//	POST   /me/reader-tokens        201 {"secret","username","kosync_path","opds_path","reader"}; body {"name"}
 //	DELETE /me/reader-tokens/{id}   204; 404 for anything but the caller's live token
 //
 // A session only (denyAPIKey: a key never mints, lists or ends a credential
@@ -32,6 +32,7 @@ const codeReaderLimit = "reader_limit"
 type readerTokens struct {
 	Username   string             `json:"username"`
 	KosyncPath string             `json:"kosync_path"`
+	OPDSPath   string             `json:"opds_path"`
 	Readers    []auth.ReaderToken `json:"readers"`
 }
 
@@ -40,11 +41,13 @@ type readerTokenMinted struct {
 	Secret     string           `json:"secret"`
 	Username   string           `json:"username"`
 	KosyncPath string           `json:"kosync_path"`
+	OPDSPath   string           `json:"opds_path"`
 	Reader     auth.ReaderToken `json:"reader"`
 }
 
 // handleListReaderTokens lists the caller's live e-reader tokens (never a
-// secret), newest first, with the username and path KOReader is set up with.
+// secret), newest first, with the username and the paths KOReader is set up
+// with (sync and the catalog).
 func (a *API) handleListReaderTokens(w http.ResponseWriter, r *http.Request) {
 	if denyAPIKey(w, r) {
 		return
@@ -59,7 +62,7 @@ func (a *API) handleListReaderTokens(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not list e-reader tokens")
 		return
 	}
-	writeJSON(w, http.StatusOK, readerTokens{Username: full.Username, KosyncPath: kosyncPath, Readers: readers})
+	writeJSON(w, http.StatusOK, readerTokens{Username: full.Username, KosyncPath: kosyncPath, OPDSPath: opdsPath, Readers: readers})
 }
 
 // handleCreateReaderToken makes an e-reader token named by the body's name
@@ -106,7 +109,7 @@ func (a *API) handleCreateReaderToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeNoStore(w, http.StatusCreated, readerTokenMinted{Secret: secret, Username: full.Username,
-		KosyncPath: kosyncPath, Reader: reader})
+		KosyncPath: kosyncPath, OPDSPath: opdsPath, Reader: reader})
 }
 
 // handleRevokeReaderToken ends one of the caller's e-reader tokens by id (its
