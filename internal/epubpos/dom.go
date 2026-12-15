@@ -1,0 +1,190 @@
+package epubpos
+
+import (
+	"bytes"
+	"encoding/xml"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"unicode/utf16"
+
+	"golang.org/x/text/encoding/htmlindex"
+)
+
+// A small DOM over encoding/xml, as both readers see a spine item: foliate-js
+// (the browser's DOM, which the CFI counts) and crengine (KOReader, which the
+// XPointer counts). Each reader's view is derived from the one tree: foliate's
+// by element and text-chunk steps over every child (cfiSteps), crengine's by
+// creChildren and collapse.
+
+// maxDepth bounds element nesting in a spine item (ErrTooLarge past it).
+const maxDepth = 256
+
+// node is an element or a text node.
+type node struct {
+	elem     bool
+	name     string // the local name, lower case (elements)
+	attrs    map[string]string
+	text     string // the raw DOM text (text nodes)
+	children []*node
+	parent   *node
+}
+
+// attr is n's attribute named k (its local name), "" when absent.
+func (n *node) attr(k string) string { return n.attrs[k] }
+
+// parseXML reads an XHTML (or OPF) document into a tree and returns its
+// document element. It is lenient as the readers are (Strict off, HTML's
+// named entities known). A comment, processing instruction or directive is
+// dropped, but splits the text around it into two text nodes, as it does in a
+// browser's DOM and in crengine; adjacent character data the decoder returns
+// in pieces (a CDATA section) is one text node. ErrTooLarge past maxDepth.
+func parseXML(b []byte) (*node, error) {
+	d := xml.NewDecoder(bytes.NewReader(b))
+	d.Strict = false
+	d.Entity = xml.HTMLEntity
+	d.CharsetReader = charsetReader
+	doc := &node{elem: true, name: "#document"}
+	cur := doc
+	depth := 0
+	lastWasText := false
+	for {
+		tok, err := d.Token()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrUnresolved, err)
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			if depth++; depth > maxDepth {
+				return nil, fmt.Errorf("%w: nesting deeper than %d", ErrTooLarge, maxDepth)
+			}
+			n := &node{elem: true, name: strings.ToLower(t.Name.Local), parent: cur,
+				attrs: make(map[string]string, len(t.Attr))}
+			for _, a := range t.Attr {
+				n.attrs[a.Name.Local] = a.Value
+			}
+			cur.children = append(cur.children, n)
+			cur = n
+			lastWasText = false
+		case xml.EndElement:
+			if cur.parent != nil {
+				cur = cur.parent
+				depth--
+			}
+			lastWasText = false
+		case xml.CharData:
+			if cur == doc {
+				continue
+			}
+			if lastWasText {
+				cur.children[len(cur.children)-1].text += string(t)
+			} else {
+				cur.children = append(cur.children, &node{text: string(t), parent: cur})
+			}
+			lastWasText = true
+		case xml.Comment, xml.ProcInst, xml.Directive:
+			lastWasText = false
+		}
+	}
+	for _, c := range doc.children {
+		if c.elem {
+			return c, nil
+		}
+	}
+	return nil, fmt.Errorf("%w: no root element", ErrUnresolved)
+}
+
+// charsetReader decodes a document that declares an encoding other than
+// UTF-8 (an older EPUB's ISO-8859-1, say), by its WHATWG label.
+func charsetReader(label string, input io.Reader) (io.Reader, error) {
+	enc, err := htmlindex.Get(label)
+	if err != nil {
+		return nil, err
+	}
+	return enc.NewDecoder().Reader(input), nil
+}
+
+// elems is n's element children.
+func elems(n *node) []*node {
+	var out []*node
+	for _, c := range n.children {
+		if c.elem {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// child is n's first element child named name, nil for none.
+func child(n *node, name string) *node {
+	for _, c := range n.children {
+		if c.elem && c.name == name {
+			return c
+		}
+	}
+	return nil
+}
+
+// blockNames are the elements crengine lays out as blocks by default, whose
+// leading whitespace-only text node it drops (creChildren).
+var blockNames = map[string]bool{
+	"html": true, "body": true, "div": true, "p": true, "section": true, "article": true,
+	"aside": true, "nav": true, "header": true, "footer": true, "main": true, "blockquote": true,
+	"h1": true, "h2": true, "h3": true, "h4": true, "h5": true, "h6": true, "ul": true, "ol": true,
+	"li": true, "dl": true, "dt": true, "dd": true, "figure": true, "figcaption": true,
+	"table": true, "tr": true, "td": true, "th": true, "thead": true, "tbody": true, "tfoot": true,
+	"caption": true, "hr": true, "address": true, "center": true,
+}
+
+// isWS reports whether r is XML whitespace.
+func isWS(r rune) bool { return r == ' ' || r == '\t' || r == '\n' || r == '\r' }
+
+// emptySpace reports whether s is XML whitespace only.
+func emptySpace(s string) bool {
+	for _, r := range s {
+		if !isWS(r) {
+			return false
+		}
+	}
+	return true
+}
+
+// creChildren is n's children as crengine stores them: a whitespace-only text
+// node that is the first child of a block element is dropped
+// (ldomElementWriter::onText); the rest, comment-split text included, stay.
+func creChildren(n *node) []*node {
+	out := make([]*node, 0, len(n.children))
+	for _, c := range n.children {
+		if !c.elem && len(out) == 0 && blockNames[n.name] && emptySpace(c.text) {
+			continue
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+// collapse is raw text as crengine counts it: each run of XML whitespace is
+// one space. rawAt[i] is the raw rune index of crengine's rune i, and
+// rawAt[len(cre)] is the number of raw runes.
+func collapse(raw string) (cre []rune, rawAt []int) {
+	rs := []rune(raw)
+	for i := 0; i < len(rs); i++ {
+		cre = append(cre, rs[i])
+		rawAt = append(rawAt, i)
+		if isWS(rs[i]) {
+			cre[len(cre)-1] = ' '
+			for i+1 < len(rs) && isWS(rs[i+1]) {
+				i++
+			}
+		}
+	}
+	rawAt = append(rawAt, len(rs))
+	return cre, rawAt
+}
+
+// utf16Len is the length of rs in UTF-16 code units (a CFI's offsets).
+func utf16Len(rs []rune) int { return len(utf16.Encode(rs)) }

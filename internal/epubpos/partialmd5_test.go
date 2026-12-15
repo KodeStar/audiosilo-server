@@ -8,19 +8,28 @@ import (
 	"testing"
 )
 
+// TestPartialMD5Fixture: the document ids KOReader 2026.07.1 pushed for the
+// spike's books (RESULTS.md section 2): a 2859-byte generated EPUB (two
+// samples, the second short), Alice and Frankenstein (pg84 reaches the 256 KiB
+// sample) and Call of the Wild.
 func TestPartialMD5Fixture(t *testing.T) {
-	// A 2859-byte EPUB the spike generated; KOReader pushed this document id
-	// for it (spike RESULTS.md). Two samples, the second short.
-	data, err := os.ReadFile("testdata/a.epub")
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, err := PartialMD5(bytes.NewReader(data), int64(len(data)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := "a78b3e8fa80ece1c3de382c3d8ee4932"; got != want {
-		t.Errorf("PartialMD5 = %s, want %s", got, want)
+	for name, want := range map[string]string{
+		"a.epub":     "a78b3e8fa80ece1c3de382c3d8ee4932",
+		"pg11.epub":  "15dd3107f199ca36c96cde18893e6073",
+		"pg84.epub":  "ae2666c78baed5346c8084413e9ce345",
+		"pg215.epub": "954aa8f32e58a004a3caad6d12216386",
+	} {
+		data, err := os.ReadFile("testdata/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := PartialMD5(bytes.NewReader(data), int64(len(data)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != want {
+			t.Errorf("PartialMD5(%s) = %s, want %s", name, got, want)
+		}
 	}
 }
 
