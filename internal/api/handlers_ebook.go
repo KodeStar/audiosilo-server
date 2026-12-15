@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"path"
@@ -58,9 +57,8 @@ func (a *API) serveEbook(w http.ResponseWriter, r *http.Request,
 	// The bytes outlive the request timeout (isStreamingPath), but the lookup
 	// before them is bounded like any request: a book indexed on demand waits for
 	// the one writer, which a stalled write could hold indefinitely.
-	lookup, cancel := context.WithTimeout(r.Context(), a.timeoutDur)
+	lr, cancel := a.boundLookup(r)
 	defer cancel()
-	lr := r.WithContext(lookup)
 	lib, rel, scope, ok := resolve(w, lr)
 	if !ok {
 		return

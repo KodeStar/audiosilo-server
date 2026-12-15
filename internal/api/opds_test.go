@@ -8,11 +8,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kodestar/audiosilo-server/internal/auth"
 	"github.com/kodestar/audiosilo-server/internal/catalog"
@@ -466,6 +468,38 @@ func TestOPDSEbook(t *testing.T) {
 			if resp, _ := opdsDo(t, o.testEnv, "GET", route+q, "bob", o.bobSecret, nil); resp.StatusCode != http.StatusNotFound {
 				t.Errorf("%s%s = %d, want 404", route, q, resp.StatusCode)
 			}
+		}
+	}
+}
+
+// The ebook's and the cover's bytes outlive the request timeout, but their
+// lookup doesn't (boundLookup): one that runs past the bound is the 503 of any
+// timed-out lookup, as the catalog's plain text, on the cover (KOReader loads
+// one a book) as on the ebook, never a wait with no end.
+//
+// The bound has run out before the lookup starts, as a lookup blocked past it
+// would find it. The requests are served in process from this goroutine, so
+// none reads the bound while it is set.
+func TestOPDSLookupBounded(t *testing.T) {
+	t.Parallel()
+	o := newOPDSEnv(t)
+	serve := func(path string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("GET", path, nil)
+		r.SetBasicAuth("bob", o.bobSecret)
+		w := httptest.NewRecorder()
+		o.srv.Config.Handler.ServeHTTP(w, r)
+		return w
+	}
+	q := bookQuery(o.lib, cradleBook)
+	if w := serve("/opds/ebook?" + q); w.Code != http.StatusOK {
+		t.Fatalf("ebook within the bound = %d %s", w.Code, w.Body)
+	}
+	o.api.timeoutDur = time.Nanosecond
+	for _, p := range []string{"/opds/cover?" + q, "/opds/cover?size=320&" + q, "/opds/ebook?" + q} {
+		w := serve(p)
+		if w.Code != http.StatusServiceUnavailable || w.Body.String() != "request timed out\n" ||
+			!strings.HasPrefix(w.Header().Get("Content-Type"), "text/plain") {
+			t.Errorf("%s past the bound = %d %q (%s), want the plain 503", p, w.Code, w.Body, w.Header().Get("Content-Type"))
 		}
 	}
 }

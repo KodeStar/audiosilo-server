@@ -389,7 +389,9 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   404 on `/opds/ebook` and `/opds/cover` (`opdsBookAt`: no 403, an unreachable book is no different from none;
   a path over the cap 400); both then serve through the player's own code (`serveEbook`, `serveBookCover`: Range,
   validators, the bounded open), the ebook as `Content-Disposition: attachment` named "<Title> - <Author>.epub"
-  (`media.SetAttachment`, `filename*` past ASCII), and both outlive the request timeout (`isStreamingPath`).
+  (`media.SetAttachment`, `filename*` past ASCII), and both outlive the request timeout (`isStreamingPath`)
+  while their lookup is bounded by it (`boundLookup`, `opdsBookAt` on the cover as on the ebook): past it, the
+  plain 503 "request timed out" (`opdsTimedOut`; `TestOPDSLookupBounded`).
   **Entries**: the title as stored (KOReader names the file from it), one `<author>` per person
   (`names.Split`), `updated` (the files' mtime, else `added_at`), `dc:issued` (the published year),
   `dc:language`, a series `<category scheme="https://audiosilo.app/opds/series" term="Name" label="Name #n">` per
@@ -1404,7 +1406,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   a link leading out) are 404; a book outside scope 403. Its bytes outlive the request timeout
   (`isLibraryMedia`, in `isStreamingPath`, matches `/ebook` as it does `/cover` and `/stream`), but
   its lookup (`bookAt`, which may index the book on demand and so wait for the one writer) is
-  bounded by it: past it, a 503 like any timed-out lookup (`writeCatalogError`'s
+  bounded by it (`boundLookup`): past it, a 503 like any timed-out lookup (`writeCatalogError`'s
   `context.DeadlineExceeded`; `TestEbookLookupBounded`). It is limited with the authenticated
   API, per credential (`requireAuth`, no media route). The player's
   `Book` carries `ebook: {path, size, source?}` (omitempty; `catalog.Ebook`, the size from `books.ebook_size`,

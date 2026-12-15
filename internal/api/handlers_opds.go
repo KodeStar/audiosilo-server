@@ -178,13 +178,26 @@ func opdsPageOf(w http.ResponseWriter, r *http.Request) (int, bool) {
 	return page, true
 }
 
-// opdsFailed answers a catalog read that failed: 500, logged unless the
-// client left.
+// opdsFailed answers a catalog read that failed: 500 (opdsTimedOut's 503 when
+// r's bound ran out), logged unless the client left.
 func (a *API) opdsFailed(w http.ResponseWriter, r *http.Request, what string, err error) {
 	if !requestGaveUp(r) {
 		a.log.Warn("opds "+what+" failed", "user", userFrom(r.Context()).ID, "err", err)
 	}
-	writePlain(w, http.StatusInternalServerError, "could not load the catalog")
+	if !opdsTimedOut(w, r) {
+		writePlain(w, http.StatusInternalServerError, "could not load the catalog")
+	}
+}
+
+// opdsTimedOut answers a request whose bound ran out (the timeout middleware's,
+// or boundLookup's on the ebook and cover) with the 503 of any timed-out
+// lookup, as plain text, and reports whether it did.
+func opdsTimedOut(w http.ResponseWriter, r *http.Request) bool {
+	if !errors.Is(r.Context().Err(), context.DeadlineExceeded) {
+		return false
+	}
+	writePlain(w, http.StatusServiceUnavailable, "request timed out")
+	return true
 }
 
 // opdsCount is n ebooks in words.
@@ -462,7 +475,9 @@ func (a *API) opdsBookAt(w http.ResponseWriter, r *http.Request) (*catalog.Libra
 		writePlain(w, http.StatusNotFound, "not found")
 		return nil, "", scope, false
 	case status != 0:
-		writePlain(w, status, msg)
+		if !opdsTimedOut(w, r) {
+			writePlain(w, status, msg)
+		}
 		return nil, "", scope, false
 	case lib.Kind != catalog.KindBooks:
 		writePlain(w, http.StatusNotFound, "not found")
@@ -492,9 +507,14 @@ func (a *API) handleOPDSEbook(w http.ResponseWriter, r *http.Request) {
 func setOPDSAttachment(h http.Header, b *catalog.Book) { media.SetAttachment(h, opdsFileName(b)) }
 
 // handleOPDSCover is an entry's image or thumbnail (?size=, one of
-// thumbSizes): the book's cover as the player's cover route serves it.
+// thumbSizes): the book's cover as the player's cover route serves it. Its
+// lookup is bounded as serveEbook's is (boundLookup: a reader app loads one
+// cover a book, and none of them may wait with no end), its bytes are not.
 func (a *API) handleOPDSCover(w http.ResponseWriter, r *http.Request) {
-	if lib, rel, scope, ok := a.opdsBookAt(w, r); ok {
+	lr, cancel := a.boundLookup(r)
+	lib, rel, scope, ok := a.opdsBookAt(w, lr)
+	cancel()
+	if ok {
 		a.serveBookCover(w, r, lib, rel, scope)
 	}
 }

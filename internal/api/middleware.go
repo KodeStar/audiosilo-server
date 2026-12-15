@@ -45,6 +45,16 @@ func isStreamingPath(p string) bool {
 		p == "/web" || strings.HasPrefix(p, "/web/")
 }
 
+// boundLookup is r with the request timeout on its context, for the lookup a
+// streaming route makes before its bytes (isStreamingPath): the bytes outlive
+// the timeout, the lookup is bounded like any request, so a book indexed on
+// demand waiting on a stalled writer, or a read the database holds up, ends.
+// The caller cancels once the lookup is done and serves the bytes on r.
+func (a *API) boundLookup(r *http.Request) (*http.Request, context.CancelFunc) {
+	ctx, cancel := context.WithTimeout(r.Context(), a.timeoutDur)
+	return r.WithContext(ctx), cancel
+}
+
 // isLibraryMedia reports whether p is GET /libraries/{id}/cover, /stream or
 // /ebook, and nothing deeper: a community cover (/libraries/{id}/meta/cover) is a
 // bounded thumbnail fetched upstream, so it stays under the timeout. The ebook is
