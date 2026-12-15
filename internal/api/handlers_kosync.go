@@ -20,7 +20,7 @@ import (
 // only: the credential is auth's (reader.go), the place's movement kosync's.
 //
 //	GET  /kosync/users/auth                    200 {"authorized":"OK"}
-//	POST /kosync/users/create                  403 registration is off (no token)
+//	POST /kosync/users/create                  402 registration is off (no token)
 //	PUT  /kosync/syncs/progress                200 {"document","timestamp"}
 //	GET  /kosync/syncs/progress/{document}     200 the place, or {} for none
 //
@@ -47,7 +47,8 @@ const (
 )
 
 // kosyncRegistration is POST /users/create's refusal, shown on the device
-// verbatim (KOReader shows any non-201's message).
+// verbatim (KOReader reads the body's message on this route only for 201 and
+// 402; any other status shows "Unknown server error").
 const kosyncRegistration = "Registration is disabled. Make an e-reader token in AudioSilo (You > Reading)."
 
 // requireReaderAuth authenticates KOReader's x-auth-user and x-auth-key as an
@@ -112,10 +113,10 @@ func (a *API) handleKosyncAuth(w http.ResponseWriter, _ *http.Request) {
 }
 
 // handleKosyncRegister answers KOReader's Register (unauthenticated): no
-// account is made here, a token is made in AudioSilo. 403 with a code and the
-// message the device shows.
+// account is made here, a token is made in AudioSilo. 402 (the only refusal
+// whose message KOReader shows) with a code and the message.
 func (a *API) handleKosyncRegister(w http.ResponseWriter, _ *http.Request) {
-	writeNoStore(w, http.StatusForbidden, map[string]any{"code": 2002, "message": kosyncRegistration})
+	writeNoStore(w, http.StatusPaymentRequired, map[string]any{"code": 2002, "message": kosyncRegistration})
 }
 
 // kosyncPushBody is PUT /syncs/progress's body. Unknown fields (metadata, any

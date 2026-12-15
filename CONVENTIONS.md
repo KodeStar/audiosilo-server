@@ -309,8 +309,8 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   an API key may not mint, list or revoke one (`denyAPIKey` on `/me/reader-tokens`).
 - **KOReader sync (v2.8.0 B1, capability `kosync`, `auth/reader.go`, `internal/kosync`, `catalog/kosync.go`,
   `api/handlers_kosync.go`, `api/handlers_reader_tokens.go`, `0103`)**: KOReader's "custom sync server" at
-  `/kosync`, outside `/api/v1`: `GET /users/auth` (200 `{"authorized":"OK"}`), `POST /users/create` (403
-  `{"code":2002,"message"}`: no account is made there), `PUT /syncs/progress`, `GET
+  `/kosync`, outside `/api/v1`: `GET /users/auth` (200 `{"authorized":"OK"}`), `POST /users/create` (402
+  `{"code":2002,"message"}`: no account is made there; KOReader shows the message only for 201 or 402), `PUT /syncs/progress`, `GET
   /syncs/progress/{document}`. **The credential** is an e-reader token (`tokens.kind='reader'`): 20
   characters of lower-case Crockford base32, shown once, stored as the SHA-256 of its MD5 (KOReader's
   `x-auth-key` is the MD5 of the password it was given) and resolved through the token cache like any

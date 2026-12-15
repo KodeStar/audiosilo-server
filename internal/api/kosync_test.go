@@ -107,7 +107,7 @@ func wantKosync401(t *testing.T, name string, resp *http.Response, body string) 
 // non-empty username) is the only credential the kosync routes take. Missing,
 // wrong, upper-case and raw keys, every other kind of token (as a key, a
 // Bearer header or ?token=), a revoked token and a disabled account's are
-// KOReader's 401; registration is a 403 with the code KOReader reads.
+// KOReader's 401; registration is a 402 with the code KOReader reads.
 func TestKosyncAuth(t *testing.T) {
 	t.Parallel()
 	b := newBridgeEnv(t)
@@ -175,12 +175,13 @@ func TestKosyncAuth(t *testing.T) {
 		wantKosync401(t, name+" as ?token=", resp, body)
 	}
 
-	// Registration: no account is made here.
+	// Registration: no account is made here. 402, the only refusal whose message
+	// KOReader shows (any other status is "Unknown server error").
 	resp, body := kosyncDo(t, b.testEnv, "POST", "/kosync/users/create", "", "", `{"username":"ann","password":"x"}`)
 	var reg map[string]any
-	if resp.StatusCode != http.StatusForbidden || json.Unmarshal([]byte(body), &reg) != nil || len(reg) != 2 ||
+	if resp.StatusCode != http.StatusPaymentRequired || json.Unmarshal([]byte(body), &reg) != nil || len(reg) != 2 ||
 		reg["code"] != float64(2002) || reg["message"] != kosyncRegistration {
-		t.Fatalf("register = %d %s, want 403 {code 2002, message}", resp.StatusCode, body)
+		t.Fatalf("register = %d %s, want 402 {code 2002, message}", resp.StatusCode, body)
 	}
 
 	// A disabled account's token is refused; enabled again, it works.

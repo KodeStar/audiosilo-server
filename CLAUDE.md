@@ -605,7 +605,7 @@ players before 2.8.0), `GET /libraries/{id}/ebook?path=<book>` serves it (header
 conflict rule, `other_place` on a diverged save), and `GET /web/reader.html` is the player's reader
 document under its own CSP (see Web player at `/web` and Path-addressed API in CONVENTIONS.md).
 KOReader sync (v2.8.0 B1, capability `kosync`): KOReader's custom sync server at `/kosync`
-(`GET /users/auth`, `POST /users/create` 403, `PUT /syncs/progress`, `GET /syncs/progress/{document}`),
+(`GET /users/auth`, `POST /users/create` 402, `PUT /syncs/progress`, `GET /syncs/progress/{document}`),
 authenticated by an e-reader token's `x-auth-user`/`x-auth-key` only; the owner mints, lists and ends
 them on `GET`/`POST /me/reader-tokens`, `DELETE /me/reader-tokens/{id}` (session only); see KOReader sync
 in CONVENTIONS.md.
