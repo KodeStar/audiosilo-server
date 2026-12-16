@@ -70,7 +70,7 @@ func TestMembers_ReaderTokens(t *testing.T) {
 	if readers, raw = m.memberReaders(t, m.adamTok, ellis.ID); len(readers) != 1 || readers[0].ID != ellisReader {
 		t.Fatalf("ellis's = %s, want only her live e-reader token", raw)
 	}
-	if _, raw = m.memberReaders(t, m.adamTok, finn.ID); raw != `{"readers":[]}`+"\n" && raw != `{"readers":[]}` {
+	if _, raw = m.memberReaders(t, m.adamTok, finn.ID); strings.TrimSpace(raw) != `{"readers":[]}` {
 		t.Fatalf("finn's = %q, want {\"readers\":[]}", raw)
 	}
 

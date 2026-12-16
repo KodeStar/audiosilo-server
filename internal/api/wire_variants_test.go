@@ -182,7 +182,7 @@ func wireVariantCases(t *testing.T, m *wireMainEnv) []wireCase {
 					t.Fatal(err)
 				}
 				_, secret := mintReader(t, m.testEnv, m.session(t, kid.ID), "Kobo Clara")
-				if code, _ := kosyncCall(t, m.testEnv, "GET", "/kosync/users/auth", "kit", auth.ReaderKey(secret), ""); code != http.StatusOK {
+				if code := kosyncAuthed(t, m.testEnv, secret); code != http.StatusOK {
 					t.Fatalf("kosync auth = %d", code)
 				}
 				return wireOK(t, m.testEnv, "GET", "/api/v1/me/household/members/"+strconv.FormatInt(kid.ID, 10)+"/reader-tokens", m.adminTok, "")
