@@ -1155,12 +1155,12 @@ func (a *API) handleAdminSetCover(w http.ResponseWriter, r *http.Request) {
 // says why not, then audits it (bytes and source) and answers.
 func (a *API) saveCustomCover(w http.ResponseWriter, r *http.Request, lib *catalog.Library, p string,
 	data []byte, err error, source string, version *string) {
-	switch {
-	case err != nil:
-	case version != nil:
-		err = a.cat.SetCoverIfVersion(r.Context(), lib.ID, p, data, userFrom(r.Context()).ID, source, *version)
-	default:
-		err = a.cat.SetCover(r.Context(), lib.ID, p, data, userFrom(r.Context()).ID, source)
+	if err == nil {
+		if version != nil {
+			err = a.cat.SetCoverIfVersion(r.Context(), lib.ID, p, data, userFrom(r.Context()).ID, source, *version)
+		} else {
+			err = a.cat.SetCover(r.Context(), lib.ID, p, data, userFrom(r.Context()).ID, source)
+		}
 	}
 	if err != nil {
 		a.writeBookError(w, err, "set cover failed", "could not save the cover", "library", lib.ID, "path", p)

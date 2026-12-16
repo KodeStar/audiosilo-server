@@ -1000,7 +1000,7 @@ export const api = {
   setCommunityCover: (libraryId: number, path: string, url: string, coverVersion?: string) =>
     request<void>('PUT', `/admin/libraries/${libraryId}/cover/community${pathQuery(path)}`, {
       url,
-      ...(coverVersion === undefined ? {} : { cover_version: coverVersion }),
+      cover_version: coverVersion,
     }),
   deleteCover: (libraryId: number, path: string) =>
     request<void>('DELETE', `/admin/libraries/${libraryId}/cover${pathQuery(path)}`),
