@@ -3355,10 +3355,11 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   `If-None-Match` is a 304 without reading the image; sidecar and embedded art keep
   `max-age=86400`. Only GET/HEAD of streaming-shaped
   paths skip the request timeout, so the cover upload stays bounded. The GET's lookups (the caller's scope
-  in `handleCover`; the custom cover, `bookAt`, which may index the book on demand and so wait for the one
-  writer, and the thumbnail's `CoverSources` in `serveBookCover`) are bounded by it (`boundLookup`, cancelled
-  before the art is read): past it, the JSON 503 "request timed out" (`TestCoverLookupBounded`,
-  `TestCoverScopeLookupBounded`; `libraryScope` answers the deadline as `spelledPath` does).
+  in `handleCover`; the custom cover, `bookAt` and the thumbnail's `CoverSources` in `serveBookCover`) are
+  bounded by it (`boundLookup`, cancelled before the art is read): past it, the JSON 503 "request timed out"
+  (`TestCoverLookupBounded`, `TestCoverScopeLookupBounded`; `libraryScope` answers the deadline as
+  `spelledPath` does). A book `bookAt` indexes on demand while the writer is held ends sooner, at its read's
+  wait cap (`lookCtx`, `flightWaitMargin` ahead of the bound): 503 `share_not_answering`.
   Error codes `book_not_found`, `invalid_override` (+ `field`), `too_large`,
   `unsupported_image`. The internal book id appears only inside the opaque cursor.
   **Community covers** (`api/handlers_community_covers.go`): a match candidate's `cover_url` is

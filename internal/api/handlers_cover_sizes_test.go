@@ -458,12 +458,13 @@ func TestServerInfoCoverSizes(t *testing.T) {
 
 // The cover's bytes outlive the request timeout, but its lookups don't
 // (boundLookup). With the one writer held, a book indexed on demand is
-// answered within the bound, on the full cover and on a thumbnail, instead of
-// waiting for as long as the writer is held. Within the bound, the book is
-// indexed and its cover served and revalidated. A bound that has run out
-// before the lookups start (as one blocked past it would find it) is the 503
-// of any timed-out lookup, on the route and in serveBookCover alone (the OPDS
-// cover shares it).
+// answered at once, on the full cover and on a thumbnail, instead of waiting
+// for as long as the writer is held: the on-demand read's wait cap ends it
+// (lookCtx, flightWaitMargin ahead of the bound, 503 share_not_answering).
+// Within the bound, the book is indexed and its cover served and revalidated.
+// A bound that has run out before the lookups start (as one blocked past it
+// would find it) is serveBookCover's 503 of any timed-out lookup (the OPDS
+// cover shares it; the route's own bound is TestCoverScopeLookupBounded's).
 //
 // The requests are served in process from this goroutine, so the short
 // time-out is set only after the warm-up (annServe), with no request reading
@@ -482,8 +483,8 @@ func TestCoverLookupBounded(t *testing.T) {
 	e.api.timeoutDur = 300 * time.Millisecond
 	release := holdWriter(t, e.db)
 	for _, p := range []string{full, thumb} {
-		if w := answerWithin(t, serve, p); w.Code != http.StatusServiceUnavailable {
-			t.Fatalf("GET %s with the writer held = %d %s, want a 503", p, w.Code, w.Body)
+		if w := answerWithin(t, serve, p); w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), codeShareNotAnswering) {
+			t.Fatalf("GET %s with the writer held = %d %s, want a 503 %s", p, w.Code, w.Body, codeShareNotAnswering)
 		}
 	}
 	release()
@@ -506,17 +507,12 @@ func TestCoverLookupBounded(t *testing.T) {
 
 	// The book is indexed now: every lookup left is one the bound reaches.
 	e.api.timeoutDur = time.Nanosecond
-	timedOut := func(how, p string, w *httptest.ResponseRecorder) {
-		t.Helper()
-		if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), `"request timed out"`) {
-			t.Errorf("%s %s past the bound = %d %.80q, want the timed-out 503", how, p, w.Code, w.Body)
-		}
-	}
 	for _, p := range []string{full, thumb} {
-		timedOut("GET", p, serve(p))
 		w := httptest.NewRecorder()
 		e.api.serveBookCover(w, httptest.NewRequest("GET", p, nil), e.lib, ebookBook, catalog.Scope{LibraryID: e.lib.ID, AllowAll: true})
-		timedOut("serveBookCover", p, w)
+		if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), `"request timed out"`) {
+			t.Errorf("serveBookCover %s past the bound = %d %.80q, want the timed-out 503", p, w.Code, w.Body)
+		}
 	}
 }
 

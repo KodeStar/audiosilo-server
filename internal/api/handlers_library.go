@@ -1506,7 +1506,8 @@ func writeTranscodeBusy(w http.ResponseWriter) {
 // book's primary audio file. With ?size= it is a JPEG thumbnail of that art
 // instead (handleCoverThumbnail). The route outlives the request timeout (its
 // bytes, isLibraryMedia) but its lookups don't (boundLookup), here and in
-// serveBookCover: a book indexed on demand waiting on a stalled writer ends.
+// serveBookCover: a read the database holds up ends with the request timeout's
+// 503 (a book indexed on demand ends sooner, at its wait cap: lookCtx).
 func (a *API) handleCover(w http.ResponseWriter, r *http.Request) {
 	lr, cancel := a.boundLookup(r)
 	lib, path, scope, status, msg := a.authorizedScope(lr)

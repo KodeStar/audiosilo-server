@@ -213,8 +213,8 @@ func (a *API) handleAdminCovers(w http.ResponseWriter, r *http.Request) {
 // The ETag is the art's version and the size, so revalidating an unchanged cover
 // is a 304 with nothing read; a custom cover is revalidated each time (it can be
 // replaced at any moment), file art is fresh for a day like full art. The
-// book's lookup runs under boundLookup's bound (a book indexed on demand
-// waiting on a stalled writer ends), cancelled before the art is read on r.
+// book's lookup runs under boundLookup's bound (a read the database holds up
+// ends), cancelled before the art is read on r.
 func (a *API) handleCoverThumbnail(w http.ResponseWriter, r *http.Request, lib *catalog.Library, path string, scope catalog.Scope) {
 	size, ok := thumbSizeParam(w, r.URL.Query().Get("size"))
 	if !ok {
