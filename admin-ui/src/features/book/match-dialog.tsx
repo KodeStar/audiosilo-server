@@ -328,6 +328,16 @@ function MatchCompare({
       setCoverChoice(undefined);
     }
   }
+  // The cover is outside the basis: a plan that sees another cover (one uploaded
+  // in another tab) starts a ticked cover from that plan too (server#706). An
+  // untick stands: taking no cover is never over the new one, and a version
+  // that moved with no new cover (a rescan of a book with none) must not tick
+  // the cover again behind the admin's back.
+  const [coverSeen, setCoverSeen] = useState(proposal?.cover_version);
+  if (proposal?.cover_version !== undefined && proposal.cover_version !== coverSeen) {
+    setCoverSeen(proposal.cover_version);
+    if (coverSeen !== undefined && coverChoice !== false) setCoverChoice(undefined);
+  }
   // A series rename that would take the book away from the rest of its series
   // starts unticked (server#669): the count says whether others are there.
   // The series row is the same whichever way it's ticked (the tick only picks
@@ -412,10 +422,16 @@ function MatchCompare({
       return;
     }
     const failed = (err: unknown) => err ?? new Error('failed');
+    // The cover goes in only over the cover this proposal saw (409 book_changed
+    // when another tab put one in since).
     const coverErr: unknown = coverTick
-      ? await api.setCommunityCover(b.library_id, b.path, coverUrl).then(() => undefined, failed)
+      ? await api
+          .setCommunityCover(b.library_id, b.path, coverUrl, proposal.cover_version)
+          .then(() => undefined, failed)
       : undefined;
     if (coverErr) {
+      // With nothing taken, a cover changed since is the stale proposal's refusal.
+      if (!ticks.size && changedSince(coverErr)) return;
       toastError(
         t(ticks.size ? 'book.match.coverFailedFieldsTaken' : 'book.match.coverFailed'),
         coverErr,

@@ -10,6 +10,7 @@ import (
 	"image/jpeg"
 	"image/png"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -452,5 +453,98 @@ func TestServerInfoCoverSizes(t *testing.T) {
 	_, body := e.do(t, "GET", "/api/v1/server", "", "")
 	if !strings.Contains(body, `"cover_sizes":true`) {
 		t.Fatalf("server info lacks cover_sizes: %s", body)
+	}
+}
+
+// The cover's bytes outlive the request timeout, but its lookups don't
+// (boundLookup). With the one writer held, a book indexed on demand is
+// answered at once, on the full cover and on a thumbnail, instead of waiting
+// for as long as the writer is held: the on-demand read's wait cap ends it
+// (lookCtx, flightWaitMargin ahead of the bound, 503 share_not_answering).
+// Within the bound, the book is indexed and its cover served and revalidated.
+// A bound that has run out before serveBookCover's lookups start (as the
+// route's scope lookup leaves it when that one used it up) is the 503 of any
+// timed-out lookup (the OPDS cover shares it; the route's scope lookup is
+// TestCoverScopeLookupBounded's).
+//
+// The requests are served in process from this goroutine, so the short
+// time-out is set only after the warm-up (annServe), with no request reading
+// it meanwhile, as in TestEbookLookupBounded.
+func TestCoverLookupBounded(t *testing.T) {
+	t.Parallel()
+	e := newEbookEnv(t)
+	serve := e.annServe(t)
+	if err := os.WriteFile(filepath.Join(e.root, filepath.FromSlash(ebookBook), "cover.jpg"), testImage(t, 64, 64, false), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.cat.DeleteBookAt(context.Background(), e.lib.ID, ebookBook); err != nil {
+		t.Fatal(err)
+	}
+	full, thumb := coverURL(e.lib.ID, ebookBook, ""), coverURL(e.lib.ID, ebookBook, "160")
+	e.api.timeoutDur = 300 * time.Millisecond
+	release := holdWriter(t, e.db)
+	for _, p := range []string{full, thumb} {
+		if w := answerWithin(t, serve, p); w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), codeShareNotAnswering) {
+			t.Fatalf("GET %s with the writer held = %d %s, want a 503 %s", p, w.Code, w.Body, codeShareNotAnswering)
+		}
+	}
+	release()
+
+	e.api.timeoutDur = requestTimeout
+	// The full sidecar is served from its file (Last-Modified), a thumbnail
+	// by its ETag.
+	for _, c := range []struct{ path, validator, condition string }{
+		{full, "Last-Modified", "If-Modified-Since"}, {thumb, "ETag", "If-None-Match"},
+	} {
+		w := serve(c.path)
+		v := w.Header().Get(c.validator)
+		if w.Code != http.StatusOK || v == "" {
+			t.Fatalf("GET %s within the bound = %d (%s %q), want 200 with it", c.path, w.Code, c.validator, v)
+		}
+		if w = serve(c.path, c.condition, v); w.Code != http.StatusNotModified {
+			t.Fatalf("GET %s revalidated = %d, want 304", c.path, w.Code)
+		}
+	}
+
+	// The book is indexed now: every lookup left is one the bound reaches.
+	e.api.timeoutDur = time.Nanosecond
+	for _, p := range []string{full, thumb} {
+		w, r := httptest.NewRecorder(), httptest.NewRequest("GET", p, nil)
+		lr, cancel := e.api.boundLookup(r)
+		e.api.serveBookCover(w, r, lr, e.lib, ebookBook, catalog.Scope{LibraryID: e.lib.ID, AllowAll: true})
+		cancel()
+		if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), `"request timed out"`) {
+			t.Errorf("serveBookCover %s past the bound = %d %.80q, want the timed-out 503", p, w.Code, w.Body)
+		}
+	}
+}
+
+// The cover route's lookups share one bound (handleCover): past it the scope
+// lookup is the timed-out 503, and so is a podcast library's show read
+// (servePodcastCover) when the scope lookup left none of it.
+// Served in process, as TestCoverLookupBounded's requests are.
+func TestCoverScopeLookupBounded(t *testing.T) {
+	t.Parallel()
+	b, _, f := podcastEnv(t, false)
+	b.api.timeoutDur = time.Nanosecond
+	r := httptest.NewRequest("GET", bookURL(b.lib.ID, "cover", f.Episodes[0].Path), nil)
+	r.Header.Set("Authorization", "Bearer "+b.adminTok)
+	for k, v := range podcastHeaders() {
+		r.Header.Set(k, v)
+	}
+	w := httptest.NewRecorder()
+	b.srv.Config.Handler.ServeHTTP(w, r)
+	if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), `"request timed out"`) {
+		t.Fatalf("an episode's cover past the bound = %d %s, want the timed-out 503", w.Code, w.Body)
+	}
+
+	r = httptest.NewRequest("GET", bookURL(b.lib.ID, "cover", f.Episodes[0].Path), nil)
+	r = r.WithContext(withCredential(r.Context(), &auth.User{ID: b.adminID, Role: auth.RoleAdmin}, auth.Credential{}))
+	lr, cancel := b.api.boundLookup(r)
+	defer cancel()
+	w = httptest.NewRecorder()
+	b.api.servePodcastCover(w, r, lr, b.lib, f.Episodes[0].Path)
+	if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), `"request timed out"`) {
+		t.Fatalf("an episode's show read past the bound = %d %s, want the timed-out 503", w.Code, w.Body)
 	}
 }

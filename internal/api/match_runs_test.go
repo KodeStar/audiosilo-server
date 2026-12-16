@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -993,5 +994,79 @@ func TestMatchRunsListShowsAutoBackoff(t *testing.T) {
 	}
 	if st := read(); st.RetryAt == nil || !st.RetryAt.Equal(at) || st.RetryReason != "metadata_unavailable" {
 		t.Fatalf("hold: %+v", st)
+	}
+}
+
+// TestMatchCoverRefusedWhenTheCoverChanged: the proposal carries the book's
+// cover version, and the dialog's community cover sending it back is refused
+// (409 book_changed, nothing fetched or written) once another tab uploaded a
+// cover since; one sending the current version is kept over that cover, and
+// one sending none (a console open across an upgrade) is kept as before
+// (server#706).
+func TestMatchCoverRefusedWhenTheCoverChanged(t *testing.T) {
+	t.Parallel()
+	e, admin, _, lib := newMatchRunEnv(t, "uk")
+	host, community := coverHost(t)
+	e.api.fetchCover = loopbackFetch
+	ctx := context.Background()
+	const path = "Andy Weir/The Martian"
+	coverURL := "/api/v1/admin/libraries/" + strconv.FormatInt(lib, 10) + "/cover/community?path=" + url.QueryEscape(path)
+	proposal := func() string {
+		t.Helper()
+		resp, body := e.do(t, "GET", "/api/v1/admin/books/match-proposal?library_id="+strconv.FormatInt(lib, 10)+
+			"&work_id=the-martian&path="+url.QueryEscape(path), admin, "")
+		var p matchrun.BookProposal
+		if err := json.Unmarshal([]byte(body), &p); err != nil || resp.StatusCode != http.StatusOK || !strings.Contains(body, `"cover_version":`) {
+			t.Fatalf("proposal = %d %s, want one with a cover_version", resp.StatusCode, body)
+		}
+		return p.CoverVersion
+	}
+	take := func(version *string) (*http.Response, string) {
+		t.Helper()
+		req := map[string]any{"url": host.URL + "/small.jpg"}
+		if version != nil {
+			req["cover_version"] = *version
+		}
+		return e.do(t, "PUT", coverURL, admin, mustJSON(t, req))
+	}
+	stored := func() []byte {
+		t.Helper()
+		cv, err := e.cat.Cover(ctx, lib, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cv.Data
+	}
+
+	stale := proposal()
+	uploaded := testImage(t, 64, 64, false)
+	if err := e.cat.SetCover(ctx, lib, path, uploaded, e.adminID, catalog.SourceEdited); err != nil {
+		t.Fatal(err)
+	}
+	resp, body := take(&stale)
+	if resp.StatusCode != http.StatusConflict || !strings.Contains(body, `"code":"book_changed"`) {
+		t.Fatalf("cover with a stale version = %d %s, want 409 book_changed", resp.StatusCode, body)
+	}
+	if !bytes.Equal(stored(), uploaded) {
+		t.Fatal("a refused community cover replaced the upload")
+	}
+
+	current := proposal()
+	if current == stale {
+		t.Fatalf("the upload left the proposal's cover_version at %q", stale)
+	}
+	if resp, body := take(&current); resp.StatusCode != http.StatusOK {
+		t.Fatalf("cover with the current version = %d %s", resp.StatusCode, body)
+	}
+	if !bytes.Equal(stored(), community) {
+		t.Fatal("the community cover was not kept over the upload")
+	}
+
+	// No version: kept as before, whatever changed since.
+	if err := e.cat.SetCover(ctx, lib, path, uploaded, e.adminID, catalog.SourceEdited); err != nil {
+		t.Fatal(err)
+	}
+	if resp, body := take(nil); resp.StatusCode != http.StatusOK || !bytes.Equal(stored(), community) {
+		t.Fatalf("cover with no version = %d %s, want it kept", resp.StatusCode, body)
 	}
 }

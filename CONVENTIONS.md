@@ -392,8 +392,9 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   (`media.SetAttachment`, `filename*` past ASCII), and both outlive the request timeout (`isStreamingPath`)
   while their lookup is bounded by it (`boundLookup`, `opdsBookAt` on the cover as on the ebook): past it, the
   plain 503 "request timed out" (`opdsTimedOut`; `TestOPDSLookupBounded`). The bound covers `opdsBookAt` and,
-  on the ebook, `serveEbook`'s own `bookAt` (its timeout the player's JSON 503); `serveBookCover`'s reads of
-  the book `opdsBookAt` found run unbounded, as on the player's cover route.
+  on the ebook, `serveEbook`'s own `bookAt` (its timeout the player's JSON 503); on the cover, `serveBookCover`'s
+  lookups after it, under the same bound (their timeout the player's JSON 503, as on the player's cover route:
+  `TestCoverLookupBounded`).
   **Entries**: the title as stored (KOReader names the file from it), one `<author>` per person
   (`names.Split`), `updated` (the files' mtime, else `added_at`), `dc:issued` (the published year),
   `dc:language`, a series `<category scheme="https://audiosilo.app/opds/series" term="Name" label="Name #n">` per
@@ -632,7 +633,11 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   (`BookEdit.IfBasis`, checked in the edit's transaction): a book changed since (another
   tab, another admin, a run, a rescan) is 409 `book_changed`, nothing written, and the
   dialog asks for the book and the plan again, ticks reset, saying so (server#607). An
-  Accept without one (a tab open across an upgrade) is written as before. Series carry
+  Accept without one (a tab open across an upgrade) is written as before. The cover, outside
+  the basis, has its own guard: the proposal's `cover_version` (`MatchState.CoverVersion`) goes
+  back with the cover tick (`PUT .../cover/community`'s `cover_version`), so a cover uploaded
+  or found since is 409 `book_changed`, nothing fetched or written (`SetCoverIfVersion`,
+  server#706); a new `cover_version` in a plan read again resets a ticked cover (an untick stands). Series carry
   an additive `id`. The facts come from `series/{id}`, each series once per request,
   concurrently through `workSem`, at most `maxSeriesFacts` per match within
   `seriesFactsTimeout` (none for a work they can't rule on: no language, one
@@ -3350,7 +3355,13 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   sidecar fallback would answer with a stale 304 after a delete) so a matching
   `If-None-Match` is a 304 without reading the image; sidecar and embedded art keep
   `max-age=86400`. Only GET/HEAD of streaming-shaped
-  paths skip the request timeout, so the cover upload stays bounded.
+  paths skip the request timeout, so the cover upload stays bounded. The GET's lookups (the caller's scope
+  in `handleCover`; the custom cover, `bookAt` and the thumbnail's `CoverSources` in `serveBookCover`; a
+  podcast's show in `servePodcastCover`) share one bound by it (`boundLookup`, handleCover's, the art read
+  and served on `r`): past it, the JSON 503 "request timed out"
+  (`TestCoverLookupBounded`, `TestCoverScopeLookupBounded`; `libraryScope` answers the deadline as
+  `spelledPath` does). A book `bookAt` indexes on demand while the writer is held ends sooner, at its read's
+  wait cap (`lookCtx`, `flightWaitMargin` ahead of the bound): 503 `share_not_answering`.
   Error codes `book_not_found`, `invalid_override` (+ `field`), `too_large`,
   `unsupported_image`. The internal book id appears only inside the opaque cursor.
   **Community covers** (`api/handlers_community_covers.go`): a match candidate's `cover_url` is
@@ -3364,8 +3375,9 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   `POST /admin/meta/covers` (`{urls, size}`, <= 12) returns thumbnails as `data:` URLs in
   order (`""` = couldn't be fetched or decoded; cached in the thumbnail cache by URL, a failed
   fetch not; each holds `communityReads` from its fetch to the end of its decode; asks for the
-  same thumbnail at once share one fetch, `communityFlights`); `PUT /admin/libraries/{id}/cover/community?path=` (`{url}`) keeps one as the book's
-  custom cover through `saveCustomCover`, the upload's own path, once `keepableCover` has read its
+  same thumbnail at once share one fetch, `communityFlights`); `PUT /admin/libraries/{id}/cover/community?path=` (`{url, cover_version?}`) keeps one as the book's
+  custom cover through `saveCustomCover`, the upload's own path (with `cover_version`, only while the
+  book's cover is still that one, `catalog.SetCoverIfVersion`, else 409 `book_changed`; without it, as before), once `keepableCover` has read its
   header (413 past `media.MaxThumbnailSourcePixels`), re-encoded within 1600 px first when it is
   over 5 MiB. The saved JPEG applies EXIF orientation to the pixels and retains the ICC profile
   when it names the JPEG's channels (RGB, gray, CMYK) and the result still fits 5 MiB (else it is saved without one)

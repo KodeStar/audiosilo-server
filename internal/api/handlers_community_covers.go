@@ -249,12 +249,17 @@ func (f *communityFlights) rememberFailure(rawURL string) {
 }
 
 // handleAdminSetCommunityCover serves PUT /admin/libraries/{id}/cover/community?path=
-// {"url"}: a community cover (a match candidate's cover_url), fetched by the server
-// and kept as the book's custom cover exactly as an upload is (saveCustomCover),
-// once keepableCover has checked it. Metadata off -> 404 metadata_off; no book ->
-// 404 book_not_found; a URL that isn't absolute http(s) -> 400; the image can't be
-// fetched -> 502 cover_unavailable; too large -> 413 too_large; not an image -> 415
-// unsupported_image.
+// {"url", "cover_version"?}: a community cover (a match candidate's cover_url),
+// fetched by the server and kept as the book's custom cover exactly as an upload
+// is (saveCustomCover), once keepableCover has checked it. cover_version
+// (optional) is the book's cover as the match proposal saw it
+// (matchrun.BookProposal.CoverVersion, opaque): the cover is kept only while
+// the book's is still that one, else 409 book_changed, nothing fetched or
+// written (server#706); without it (a console tab open across an upgrade) it is
+// kept as before. Metadata off -> 404 metadata_off; no book -> 404
+// book_not_found; a URL that isn't absolute http(s) -> 400; the image can't be
+// fetched -> 502 cover_unavailable; too large -> 413 too_large; not an image ->
+// 415 unsupported_image.
 func (a *API) handleAdminSetCommunityCover(w http.ResponseWriter, r *http.Request) {
 	if a.metadataOff(w) {
 		return
@@ -265,15 +270,21 @@ func (a *API) handleAdminSetCommunityCover(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	var req struct {
-		URL string `json:"url"`
+		URL          string  `json:"url"`
+		CoverVersion *string `json:"cover_version"`
 	}
 	if err := decodeJSON(r, &req, 0); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request")
 		return
 	}
 	ctx := r.Context()
-	// The book first: no fetch for a path that holds none.
-	if _, err := a.cat.GetBookByPath(ctx, lib.ID, p); err != nil {
+	// The book first: no fetch for a path that holds none, or whose cover
+	// changed since the proposal (checked again with the write).
+	book, err := a.cat.GetBookByPath(ctx, lib.ID, p)
+	if err == nil && req.CoverVersion != nil && book.CoverVersion != *req.CoverVersion {
+		err = catalog.ErrCoverSuperseded
+	}
+	if err != nil {
 		a.writeBookError(w, err, "load book for cover failed", "could not save the cover", "library", lib.ID, "path", p)
 		return
 	}
@@ -289,7 +300,7 @@ func (a *API) handleAdminSetCommunityCover(w http.ResponseWriter, r *http.Reques
 		writeErrorCode(w, http.StatusBadGateway, codeCoverUnavailable, "could not fetch the cover")
 		return
 	}
-	a.saveCustomCover(w, r, lib, p, data, err, catalog.SourceCommunity)
+	a.saveCustomCover(w, r, lib, p, data, err, catalog.SourceCommunity, req.CoverVersion)
 }
 
 // communityCover fetches a community cover as it may be kept (keepableCover):

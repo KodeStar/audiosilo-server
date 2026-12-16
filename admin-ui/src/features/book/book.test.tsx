@@ -1409,6 +1409,69 @@ describe('match with community metadata', () => {
     }
   });
 
+  // The same basis each time, the cover's version moving: a plan that sees
+  // another cover (server#706).
+  const coverPlan = (cover: boolean, version: string): BookMatchProposal => ({
+    ...basisPlan('2010', 'b1'),
+    cover_url: candidate.cover_url!,
+    cover,
+    cover_version: version,
+  });
+  const coverBox = (compare: HTMLElement) =>
+    within(compare).getByRole('checkbox', { name: 'Accept Cover' });
+  /** Back from another tab: the plan is asked again, the nth time. */
+  async function refocus(asked: () => number, n: number) {
+    act(() => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
+    await waitFor(() => expect(asked()).toBe(n));
+  }
+
+  it('resets a cover ticked over the cover a plan read again no longer sees (server#706)', async () => {
+    let asked = 0;
+    mockFetch(
+      matchRoutes(bookDetail(), {
+        'GET /admin/books/match-proposal': () => ({ body: coverPlan(false, `v${++asked}`) }),
+      }),
+    );
+    const { user, compare } = await openCompare();
+    // The admin ticks the community cover over the book's art, then another tab
+    // uploads one: the tick was made over the old cover, so it goes.
+    await user.click(coverBox(compare));
+    expect(coverBox(compare)).toBeChecked();
+    try {
+      await refocus(() => asked, 2);
+      await waitFor(() => expect(coverBox(compare)).not.toBeChecked());
+    } finally {
+      focusManager.setFocused(undefined);
+    }
+  });
+
+  it('keeps an unticked cover unticked when a plan read again sees another version (server#706)', async () => {
+    let asked = 0;
+    const detail = bookDetail();
+    detail.book.has_cover = false;
+    mockFetch(
+      matchRoutes(detail, {
+        'GET /admin/books/match-proposal': () => ({ body: coverPlan(true, `v${++asked}`) }),
+      }),
+    );
+    const { user, compare } = await openCompare();
+    // A book with no art, its cover ticked by the plan: the admin unticks it, and
+    // a version that moves with no new cover (a rescan) does not tick it again.
+    expect(coverBox(compare)).toBeChecked();
+    await user.click(coverBox(compare));
+    try {
+      await refocus(() => asked, 2);
+      // The new plan has rendered (its version seen) with the untick standing.
+      await waitFor(() => expect(within(compare).getByText('2010')).toBeInTheDocument());
+      expect(coverBox(compare)).not.toBeChecked();
+    } finally {
+      focusManager.setFocused(undefined);
+    }
+  });
+
   it('takes the community cover for a book without art', async () => {
     const detail = bookDetail();
     detail.book.has_cover = false;

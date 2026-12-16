@@ -992,10 +992,15 @@ export const api = {
   /** Thumbnails of community cover images (match candidates' cover_url), as data: URLs or "", in order (at most COMMUNITY_COVERS_LIMIT). */
   communityCovers: (urls: string[], size: ThumbSize = 160) =>
     request<{ covers: string[] }>('POST', '/admin/meta/covers', { urls, size }),
-  /** Fetches a community cover on the server and keeps it as the book's custom cover. */
-  setCommunityCover: (libraryId: number, path: string, url: string) =>
+  /**
+   * Fetches a community cover on the server and keeps it as the book's custom cover.
+   * With coverVersion (the match proposal's cover_version), only while the book's
+   * cover is still that one: 409 book_changed when it changed since.
+   */
+  setCommunityCover: (libraryId: number, path: string, url: string, coverVersion?: string) =>
     request<void>('PUT', `/admin/libraries/${libraryId}/cover/community${pathQuery(path)}`, {
       url,
+      cover_version: coverVersion,
     }),
   deleteCover: (libraryId: number, path: string) =>
     request<void>('DELETE', `/admin/libraries/${libraryId}/cover${pathQuery(path)}`),

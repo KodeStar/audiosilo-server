@@ -428,6 +428,47 @@ func TestSetCoverIf(t *testing.T) {
 	}
 }
 
+// SetCoverIfVersion writes only while the book's cover version is still the
+// one given, checked in the write's transaction: a cover set
+// since supersedes it, nothing written; the current version is written over
+// whatever cover the book has.
+func TestSetCoverIfVersion(t *testing.T) {
+	t.Parallel()
+	c, ctx := newTestCatalog(t)
+	lib, _ := c.CreateLibrary(ctx, Library{Name: "L", Root: t.TempDir()})
+	const p = "A/Book"
+	if _, err := c.UpsertBook(ctx, scannedBook(lib.ID, p)); err != nil {
+		t.Fatal(err)
+	}
+	version := func() string {
+		t.Helper()
+		st, err := c.BookMatchState(ctx, lib.ID, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st.CoverVersion
+	}
+	seen := version()
+	if err := c.SetCover(ctx, lib.ID, p, pngBytes, 0, SourceEdited); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SetCoverIfVersion(ctx, lib.ID, p, jpegBytes, 0, SourceCommunity, seen); !errors.Is(err, ErrCoverSuperseded) {
+		t.Fatalf("over a cover set since = %v, want superseded", err)
+	}
+	if cv, err := c.Cover(ctx, lib.ID, p); err != nil || cv.MIME != "image/png" {
+		t.Fatalf("a superseded write changed the cover: %v", err)
+	}
+	if err := c.SetCoverIfVersion(ctx, lib.ID, "A/None", jpegBytes, 0, SourceCommunity, ""); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("no book = %v, want ErrNotFound", err)
+	}
+	if err := c.SetCoverIfVersion(ctx, lib.ID, p, jpegBytes, 0, SourceCommunity, version()); err != nil {
+		t.Fatalf("at the current version = %v", err)
+	}
+	if cv, err := c.Cover(ctx, lib.ID, p); err != nil || cv.MIME != "image/jpeg" {
+		t.Fatalf("after the write: %v", err)
+	}
+}
+
 // TestAnchorSurvivesRescanRebuildMoveAndJoin: the recorded match is path-keyed
 // state: a rescan and a rebuild keep it, a move carries it (replacing a stale one
 // at the destination), and a join copies the first part's onto the joined book.
