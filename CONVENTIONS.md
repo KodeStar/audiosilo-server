@@ -637,7 +637,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   the basis, has its own guard: the proposal's `cover_version` (`MatchState.CoverVersion`) goes
   back with the cover tick (`PUT .../cover/community`'s `cover_version`), so a cover uploaded
   or found since is 409 `book_changed`, nothing fetched or written (`SetCoverIfVersion`,
-  server#706); a new `cover_version` in a plan read again resets the cover tick. Series carry
+  server#706); a new `cover_version` in a plan read again resets a ticked cover (an untick stands). Series carry
   an additive `id`. The facts come from `series/{id}`, each series once per request,
   concurrently through `workSem`, at most `maxSeriesFacts` per match within
   `seriesFactsTimeout` (none for a work they can't rule on: no language, one

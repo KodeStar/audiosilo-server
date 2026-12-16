@@ -329,11 +329,14 @@ function MatchCompare({
     }
   }
   // The cover is outside the basis: a plan that sees another cover (one uploaded
-  // in another tab) starts the cover tick from that plan too (server#706).
+  // in another tab) starts a ticked cover from that plan too (server#706). An
+  // untick stands: taking no cover is never over the new one, and a version
+  // that moved with no new cover (a rescan of a book with none) must not tick
+  // the cover again behind the admin's back.
   const [coverSeen, setCoverSeen] = useState(proposal?.cover_version);
   if (proposal?.cover_version !== undefined && proposal.cover_version !== coverSeen) {
     setCoverSeen(proposal.cover_version);
-    if (coverSeen !== undefined) setCoverChoice(undefined);
+    if (coverSeen !== undefined && coverChoice !== false) setCoverChoice(undefined);
   }
   // A series rename that would take the book away from the rest of its series
   // starts unticked (server#669): the count says whether others are there.
