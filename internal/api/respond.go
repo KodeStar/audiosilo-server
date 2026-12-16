@@ -392,8 +392,8 @@ func (a *API) writeCatalogError(w http.ResponseWriter, err error, op, genericMsg
 		writeShareNotAnswering(w)
 	case errors.Is(err, context.DeadlineExceeded):
 		// A bounded lookup that ran out of time (a stalled writer) is the
-		// timeout middleware's 503, also on the one route it doesn't wrap that
-		// bounds its lookup (the ebook's: handleEbook).
+		// timeout middleware's 503, also on the routes it doesn't wrap that
+		// bound their lookups (boundLookup: the ebook's and the cover's).
 		a.log.Warn(op, append([]any{"err", err}, logKV...)...)
 		writeError(w, http.StatusServiceUnavailable, "request timed out")
 	default:

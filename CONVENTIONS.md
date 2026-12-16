@@ -392,8 +392,9 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   (`media.SetAttachment`, `filename*` past ASCII), and both outlive the request timeout (`isStreamingPath`)
   while their lookup is bounded by it (`boundLookup`, `opdsBookAt` on the cover as on the ebook): past it, the
   plain 503 "request timed out" (`opdsTimedOut`; `TestOPDSLookupBounded`). The bound covers `opdsBookAt` and,
-  on the ebook, `serveEbook`'s own `bookAt` (its timeout the player's JSON 503); `serveBookCover` bounds its
-  own lookups as on the player's cover route (`TestCoverLookupBounded`).
+  on the ebook, `serveEbook`'s own `bookAt` (its timeout the player's JSON 503); on the cover, `serveBookCover`'s
+  lookups after it, under the same bound (their timeout the player's JSON 503, as on the player's cover route:
+  `TestCoverLookupBounded`).
   **Entries**: the title as stored (KOReader names the file from it), one `<author>` per person
   (`names.Split`), `updated` (the files' mtime, else `added_at`), `dc:issued` (the published year),
   `dc:language`, a series `<category scheme="https://audiosilo.app/opds/series" term="Name" label="Name #n">` per
@@ -3355,8 +3356,9 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   `If-None-Match` is a 304 without reading the image; sidecar and embedded art keep
   `max-age=86400`. Only GET/HEAD of streaming-shaped
   paths skip the request timeout, so the cover upload stays bounded. The GET's lookups (the caller's scope
-  in `handleCover`; the custom cover, `bookAt` and the thumbnail's `CoverSources` in `serveBookCover`) are
-  bounded by it (`boundLookup`, cancelled before the art is read): past it, the JSON 503 "request timed out"
+  in `handleCover`; the custom cover, `bookAt` and the thumbnail's `CoverSources` in `serveBookCover`; a
+  podcast's show in `servePodcastCover`) share one bound by it (`boundLookup`, handleCover's, the art read
+  and served on `r`): past it, the JSON 503 "request timed out"
   (`TestCoverLookupBounded`, `TestCoverScopeLookupBounded`; `libraryScope` answers the deadline as
   `spelledPath` does). A book `bookAt` indexes on demand while the writer is held ends sooner, at its read's
   wait cap (`lookCtx`, `flightWaitMargin` ahead of the bound): 503 `share_not_answering`.

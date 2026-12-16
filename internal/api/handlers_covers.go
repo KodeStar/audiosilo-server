@@ -213,15 +213,13 @@ func (a *API) handleAdminCovers(w http.ResponseWriter, r *http.Request) {
 // The ETag is the art's version and the size, so revalidating an unchanged cover
 // is a 304 with nothing read; a custom cover is revalidated each time (it can be
 // replaced at any moment), file art is fresh for a day like full art. The
-// book's lookup runs under boundLookup's bound (a read the database holds up
-// ends), cancelled before the art is read on r.
-func (a *API) handleCoverThumbnail(w http.ResponseWriter, r *http.Request, lib *catalog.Library, path string, scope catalog.Scope) {
+// book's lookup runs on lr, r under the route's bound (boundLookup: a read the
+// database holds up ends), and the art is read on r.
+func (a *API) handleCoverThumbnail(w http.ResponseWriter, r, lr *http.Request, lib *catalog.Library, path string, scope catalog.Scope) {
 	size, ok := thumbSizeParam(w, r.URL.Query().Get("size"))
 	if !ok {
 		return
 	}
-	lr, cancel := a.boundLookup(r)
-	defer cancel()
 	sources, err := a.cat.CoverSources(lr.Context(), lib.ID, []string{path})
 	if err != nil {
 		a.writeCatalogError(w, err, "cover sources failed", "could not load cover", "library", lib.ID, "path", path)
@@ -242,7 +240,6 @@ func (a *API) handleCoverThumbnail(w http.ResponseWriter, r *http.Request, lib *
 		}
 		src, ok = sources[path]
 	}
-	cancel()
 	ctx := r.Context()
 	var art *artSource
 	if ok {

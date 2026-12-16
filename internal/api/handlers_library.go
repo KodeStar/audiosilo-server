@@ -1505,36 +1505,36 @@ func writeTranscodeBusy(w http.ResponseWriter) {
 // admin console, else a sibling cover file if indexed, else embedded art from the
 // book's primary audio file. With ?size= it is a JPEG thumbnail of that art
 // instead (handleCoverThumbnail). The route outlives the request timeout (its
-// bytes, isLibraryMedia) but its lookups don't (boundLookup), here and in
-// serveBookCover: a read the database holds up ends with the request timeout's
-// 503 (a book indexed on demand ends sooner, at its wait cap: lookCtx).
+// bytes, isLibraryMedia) but its lookups don't: one bound (boundLookup) for
+// them all, here and in serveBookCover or servePodcastCover, so together they
+// end at the request timeout. A read the database holds up ends with its 503
+// (a book indexed on demand ends sooner, at its wait cap: lookCtx).
 func (a *API) handleCover(w http.ResponseWriter, r *http.Request) {
 	lr, cancel := a.boundLookup(r)
+	defer cancel()
 	lib, path, scope, status, msg := a.authorizedScope(lr)
-	cancel()
 	if status != 0 {
 		writeError(w, status, msg)
 		return
 	}
 	if lib.Kind == catalog.KindPodcasts {
-		a.servePodcastCover(w, r, lib, path)
+		a.servePodcastCover(w, r, lr, lib, path)
 		return
 	}
-	a.serveBookCover(w, r, lib, path, scope)
+	a.serveBookCover(w, r, lr, lib, path, scope)
 }
 
 // serveBookCover is handleCover for a books library's path the caller's scope
-// allows (the OPDS image links' handleOPDSCover shares it). Its lookups run
-// under boundLookup's bound, cancelled before the art is read and served on r.
-// A custom cover is read whole from the database under the bound, as part of
-// the lookup, and served from memory.
-func (a *API) serveBookCover(w http.ResponseWriter, r *http.Request, lib *catalog.Library, path string, scope catalog.Scope) {
+// allows (the OPDS image links' handleOPDSCover shares it). Its lookups run on
+// lr, r under the caller's bound (boundLookup, the one the caller's own lookups
+// ran under), and the art is read and served on r. A custom cover is read
+// whole from the database under the bound, as part of the lookup, and served
+// from memory.
+func (a *API) serveBookCover(w http.ResponseWriter, r, lr *http.Request, lib *catalog.Library, path string, scope catalog.Scope) {
 	if r.URL.Query().Has("size") {
-		a.handleCoverThumbnail(w, r, lib, path, scope)
+		a.handleCoverThumbnail(w, r, lr, lib, path, scope)
 		return
 	}
-	lr, cancel := a.boundLookup(r)
-	defer cancel()
 	if a.answerCustomCover(w, lr, lib.ID, path) {
 		return
 	}
@@ -1549,6 +1549,5 @@ func (a *API) serveBookCover(w http.ResponseWriter, r *http.Request, lib *catalo
 	if a.answerCustomCover(w, lr, lib.ID, book.RelPath) {
 		return
 	}
-	cancel()
 	a.serveArt(w, r, lib.Root, book.ArtFiles())
 }

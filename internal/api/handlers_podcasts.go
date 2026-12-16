@@ -542,10 +542,11 @@ func (a *API) handleBridgeMarker(w http.ResponseWriter, r *http.Request) {
 
 // servePodcastCover is a show's cover for p, a show's or an episode's path,
 // already in the index's spelling (spelledPath spells a show's own path from
-// podcast_shows).
-func (a *API) servePodcastCover(w http.ResponseWriter, r *http.Request, lib *catalog.Library, p string) {
+// podcast_shows). The show is looked up on lr, r under handleCover's bound
+// (boundLookup), and its art read and served on r.
+func (a *API) servePodcastCover(w http.ResponseWriter, r, lr *http.Request, lib *catalog.Library, p string) {
 	showPath, _, _ := strings.Cut(p, "/")
-	show, err := a.cat.PodcastShow(r.Context(), lib.ID, showPath, userFrom(r.Context()).ID)
+	show, err := a.cat.PodcastShow(lr.Context(), lib.ID, showPath, userFrom(r.Context()).ID)
 	if errors.Is(err, catalog.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "no cover")
 		return
