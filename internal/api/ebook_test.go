@@ -336,7 +336,10 @@ func TestEbookLastingFaultIs404(t *testing.T) {
 
 // The ebook's bytes outlive the request timeout, but its lookup doesn't: with the
 // one writer held (a stalled write), a book indexed on demand is answered at the
-// request timeout instead of waiting for as long as the writer is held.
+// request timeout instead of waiting for as long as the writer is held. That
+// one the on-demand read's wait cap ends even with no bound (lookCtx), so the
+// bound itself (serveEbook's boundLookup) is shown on an indexed book: once it
+// has run out, its lookup is the timed-out 503, not the ebook.
 //
 // The requests are served in process, from this goroutine's side, so the short
 // time-out is set only after the warm-up (which indexes a book of its own and
@@ -350,9 +353,15 @@ func TestEbookLookupBounded(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.api.timeoutDur = 300 * time.Millisecond
-	holdWriter(t, e.db)
+	release := holdWriter(t, e.db)
 	if w := answerWithin(t, serve, e.at("ebook", ebookBook)); w.Code != http.StatusServiceUnavailable {
 		t.Fatalf("GET ebook with the writer held = %d, want 503 like any timed-out lookup", w.Code)
+	}
+	release()
+
+	e.api.timeoutDur = time.Nanosecond
+	if w := serve(e.at("ebook", looseBook)); w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), `"request timed out"`) {
+		t.Fatalf("GET an indexed book's ebook past the bound = %d %.80q, want the timed-out 503", w.Code, w.Body)
 	}
 }
 
