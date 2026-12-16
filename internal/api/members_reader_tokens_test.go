@@ -56,6 +56,9 @@ func TestMembers_ReaderTokens(t *testing.T) {
 			ellisSession = d.ID
 		}
 	}
+	if ellisSession == 0 {
+		t.Fatal("ellis's session is not among her devices")
+	}
 	beaReader, beaSecret := mintReader(t, m.testEnv, beaTok, "Bea's Kobo")
 
 	// Allowed: the kid's (used, so last_seen is set) and the grown-up's live
@@ -75,7 +78,8 @@ func TestMembers_ReaderTokens(t *testing.T) {
 	}
 
 	// Denied: another owner's member, someone else's owner, an independent
-	// person, an unknown id: 404 member not found, by list and by end.
+	// person, the owner themself, an unknown id: 404 member not found, by list
+	// and by end.
 	for name, c := range map[string]struct {
 		tok       string
 		id, token int64
@@ -83,6 +87,7 @@ func TestMembers_ReaderTokens(t *testing.T) {
 		"adam on bob's member":   {m.adamTok, bea.ID, beaReader},
 		"bob on adam's member":   {m.bobTok, evie.ID, evieReader},
 		"adam on an independent": {m.adamTok, m.bob, beaReader},
+		"adam on himself":        {m.adamTok, m.adam, evieReader},
 		"adam on an unknown id":  {m.adamTok, 99999, evieReader},
 	} {
 		for _, r := range []struct{ method, path string }{

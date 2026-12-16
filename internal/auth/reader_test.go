@@ -417,7 +417,9 @@ func TestMemberReaderTokens(t *testing.T) {
 	_, beaPhone := mustSession(t, s, ctx, bea.ID, "phone")
 	beaSecret, beaKobo := mustReader(t, s, ctx, bea.ID, beaPhone, "Bea's Kobo")
 	_, carlPhone := mustSession(t, s, ctx, carl.ID, "phone")
-	mustReader(t, s, ctx, carl.ID, carlPhone, "Carl's Kobo")
+	carlSecret, carlKobo := mustReader(t, s, ctx, carl.ID, carlPhone, "Carl's Kobo")
+	_, adamPhone := mustSession(t, s, ctx, adam.ID, "phone")
+	adamSecret, adamKobo := mustReader(t, s, ctx, adam.ID, adamPhone, "Adam's Kobo")
 
 	// Allowed: the kid's and the grown-up's live reader tokens, nothing else.
 	for _, c := range []struct {
@@ -449,14 +451,16 @@ func TestMemberReaderTokens(t *testing.T) {
 		t.Fatalf("a member's API key after the refused ends = %v", err)
 	}
 
-	// Denied: another owner's member, an independent person, a member asking
-	// for themselves or their owner, an unknown id: ErrNotMember both ways.
+	// Denied: another owner's member, an independent person, an owner or a
+	// member asking for themselves, a member for their owner, an unknown id:
+	// ErrNotMember both ways, each with that person's live token.
 	for name, c := range map[string]struct{ owner, id, token int64 }{
 		"another owner's member": {adam.ID, bea.ID, beaKobo},
 		"not their member":       {bob.ID, evie.ID, evieKobo},
-		"an independent person":  {adam.ID, carl.ID, 0},
+		"an independent person":  {adam.ID, carl.ID, carlKobo},
+		"an owner for themself":  {adam.ID, adam.ID, adamKobo},
 		"a member for themself":  {evie.ID, evie.ID, evieKobo},
-		"a member for the owner": {gwen.ID, adam.ID, 0},
+		"a member for the owner": {gwen.ID, adam.ID, adamKobo},
 		"unknown":                {adam.ID, 99999, 0},
 	} {
 		if _, err := s.MemberReaderTokens(ctx, c.owner, c.id); !errors.Is(err, ErrNotMember) {
@@ -468,6 +472,8 @@ func TestMemberReaderTokens(t *testing.T) {
 	}
 	wantLive(t, "evie's token after the refused owners", true, readerLive(s, ctx, evieSecret))
 	wantLive(t, "bea's token after the refused owners", true, readerLive(s, ctx, beaSecret))
+	wantLive(t, "carl's token after the refused owners", true, readerLive(s, ctx, carlSecret))
+	wantLive(t, "adam's own token after the refused owners", true, readerLive(s, ctx, adamSecret))
 
 	// Allowed: the owner ends the kid's token: dead on the very next request,
 	// its sync places gone (0103's trigger), the list empty (not null), and
