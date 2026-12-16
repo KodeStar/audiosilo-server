@@ -253,7 +253,7 @@ func (f *communityFlights) rememberFailure(rawURL string) {
 // fetched by the server and kept as the book's custom cover exactly as an upload
 // is (saveCustomCover), once keepableCover has checked it. cover_version
 // (optional) is the book's cover as the match proposal saw it
-// (matchrun.BookProposal.CoverVersion, "" for none): the cover is kept only while
+// (matchrun.BookProposal.CoverVersion, opaque): the cover is kept only while
 // the book's is still that one, else 409 book_changed, nothing fetched or
 // written (server#706); without it (a console tab open across an upgrade) it is
 // kept as before. Metadata off -> 404 metadata_off; no book -> 404

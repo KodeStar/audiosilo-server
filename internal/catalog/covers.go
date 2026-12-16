@@ -74,8 +74,9 @@ func (c *Catalog) SetCoverIf(ctx context.Context, libraryID int64, path string, 
 }
 
 // SetCoverIfVersion is SetCover, written only while the book's cover is still
-// the one at version (its Book.CoverVersion, "" for none): checked in the
-// write's own transaction, ErrCoverSuperseded, writing nothing, when it isn't.
+// the one at version (its Book.CoverVersion, which a book with no cover has
+// too): checked in the write's own transaction, ErrCoverSuperseded, writing
+// nothing, when it isn't.
 // The match dialog's cover tick writes this way with the version its proposal
 // saw (MatchState.CoverVersion), so an admin taking a community cover over
 // whatever the book has never replaces one uploaded, or found by a scan, since.

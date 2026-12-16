@@ -429,7 +429,7 @@ func TestSetCoverIf(t *testing.T) {
 }
 
 // SetCoverIfVersion writes only while the book's cover version is still the
-// one given ("" for none), checked in the write's transaction: a cover set
+// one given, checked in the write's transaction: a cover set
 // since supersedes it, nothing written; the current version is written over
 // whatever cover the book has.
 func TestSetCoverIfVersion(t *testing.T) {

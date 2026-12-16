@@ -39,9 +39,10 @@ type BookProposal struct {
 	// and a book changed since is refused (409 book_changed).
 	Basis string `json:"basis"`
 	// CoverVersion is the book's cover version as this proposal saw it
-	// (catalog.MatchState.CoverVersion, "" for no cover), outside the basis:
-	// the dialog's cover tick sends it back with the community cover, and a
-	// cover changed since is refused (409 book_changed, server#706).
+	// (catalog.MatchState.CoverVersion, opaque: a book with no cover has one
+	// too), outside the basis: the dialog's cover tick sends it back with the
+	// community cover, and a cover changed since is refused (409 book_changed,
+	// server#706).
 	CoverVersion string `json:"cover_version"`
 }
 

@@ -2666,9 +2666,10 @@ export interface BookMatchProposal extends SeriesPlan {
    */
   basis?: string;
   /**
-   * The book's cover version as this proposal saw it ("" for no cover), outside
-   * the basis: the cover tick sends it back with the community cover, and a cover
-   * changed since is refused, 409 book_changed, nothing written (server#706).
+   * The book's cover version as this proposal saw it (opaque; a book with no
+   * cover has one too), outside the basis: the cover tick sends it back with the
+   * community cover, and a cover changed since is refused, 409 book_changed,
+   * nothing written (server#706).
    */
   cover_version?: string;
 }
