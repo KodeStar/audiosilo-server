@@ -10,6 +10,7 @@ import (
 	"image/jpeg"
 	"image/png"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -452,5 +453,89 @@ func TestServerInfoCoverSizes(t *testing.T) {
 	_, body := e.do(t, "GET", "/api/v1/server", "", "")
 	if !strings.Contains(body, `"cover_sizes":true`) {
 		t.Fatalf("server info lacks cover_sizes: %s", body)
+	}
+}
+
+// The cover's bytes outlive the request timeout, but its lookups don't
+// (boundLookup). With the one writer held, a book indexed on demand is
+// answered within the bound, on the full cover and on a thumbnail, instead of
+// waiting for as long as the writer is held. Within the bound, the book is
+// indexed and its cover served and revalidated. A bound that has run out
+// before the lookups start (as one blocked past it would find it) is the 503
+// of any timed-out lookup, on the route and in serveBookCover alone (the OPDS
+// cover shares it).
+//
+// The requests are served in process from this goroutine, so the short
+// time-out is set only after the warm-up (annServe), with no request reading
+// it meanwhile, as in TestEbookLookupBounded.
+func TestCoverLookupBounded(t *testing.T) {
+	t.Parallel()
+	e := newEbookEnv(t)
+	serve := e.annServe(t)
+	if err := os.WriteFile(filepath.Join(e.root, filepath.FromSlash(ebookBook), "cover.jpg"), testImage(t, 64, 64, false), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.cat.DeleteBookAt(context.Background(), e.lib.ID, ebookBook); err != nil {
+		t.Fatal(err)
+	}
+	full, thumb := coverURL(e.lib.ID, ebookBook, ""), coverURL(e.lib.ID, ebookBook, "160")
+	e.api.timeoutDur = 300 * time.Millisecond
+	release := holdWriter(t, e.db)
+	for _, p := range []string{full, thumb} {
+		if w := answerWithin(t, serve, p); w.Code != http.StatusServiceUnavailable {
+			t.Fatalf("GET %s with the writer held = %d %s, want a 503", p, w.Code, w.Body)
+		}
+	}
+	release()
+
+	e.api.timeoutDur = requestTimeout
+	// The full sidecar is served from its file (Last-Modified), a thumbnail
+	// by its ETag.
+	for _, c := range []struct{ path, validator, condition string }{
+		{full, "Last-Modified", "If-Modified-Since"}, {thumb, "ETag", "If-None-Match"},
+	} {
+		w := serve(c.path)
+		v := w.Header().Get(c.validator)
+		if w.Code != http.StatusOK || v == "" {
+			t.Fatalf("GET %s within the bound = %d (%s %q), want 200 with it", c.path, w.Code, c.validator, v)
+		}
+		if w = serve(c.path, c.condition, v); w.Code != http.StatusNotModified {
+			t.Fatalf("GET %s revalidated = %d, want 304", c.path, w.Code)
+		}
+	}
+
+	// The book is indexed now: every lookup left is one the bound reaches.
+	e.api.timeoutDur = time.Nanosecond
+	timedOut := func(how, p string, w *httptest.ResponseRecorder) {
+		t.Helper()
+		if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), `"request timed out"`) {
+			t.Errorf("%s %s past the bound = %d %.80q, want the timed-out 503", how, p, w.Code, w.Body)
+		}
+	}
+	for _, p := range []string{full, thumb} {
+		timedOut("GET", p, serve(p))
+		w := httptest.NewRecorder()
+		e.api.serveBookCover(w, httptest.NewRequest("GET", p, nil), e.lib, ebookBook, catalog.Scope{LibraryID: e.lib.ID, AllowAll: true})
+		timedOut("serveBookCover", p, w)
+	}
+}
+
+// The cover route's scope lookup has a bound of its own (handleCover), ahead
+// of serveBookCover's: past it a podcast library's cover, which
+// servePodcastCover answers with no bound of its own, is the timed-out 503 too.
+// Served in process, as TestCoverLookupBounded's requests are.
+func TestCoverScopeLookupBounded(t *testing.T) {
+	t.Parallel()
+	b, _, f := podcastEnv(t, false)
+	b.api.timeoutDur = time.Nanosecond
+	r := httptest.NewRequest("GET", bookURL(b.lib.ID, "cover", f.Episodes[0].Path), nil)
+	r.Header.Set("Authorization", "Bearer "+b.adminTok)
+	for k, v := range podcastHeaders() {
+		r.Header.Set(k, v)
+	}
+	w := httptest.NewRecorder()
+	b.srv.Config.Handler.ServeHTTP(w, r)
+	if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), `"request timed out"`) {
+		t.Fatalf("an episode's cover past the bound = %d %s, want the timed-out 503", w.Code, w.Body)
 	}
 }

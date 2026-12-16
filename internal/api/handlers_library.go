@@ -87,7 +87,12 @@ type listenerLibrary struct {
 // member nothing through their owner) gets 403.
 func (a *API) libraryScope(r *http.Request, libraryID int64) (*catalog.Library, catalog.Scope, int, string) {
 	lib, scope, granted, err := a.cat.CallerLibraryScope(r.Context(), callerOf(r.Context()), libraryID)
-	if err != nil {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		// A bounded lookup out of time (boundLookup: the cover and ebook
+		// routes), the timeout middleware's 503 as spelledPath answers it.
+		return nil, scope, http.StatusServiceUnavailable, "request timed out"
+	case err != nil:
 		return nil, scope, http.StatusInternalServerError, "access check failed"
 	}
 	return scopedLibrary(lib, scope, granted)
@@ -1499,9 +1504,13 @@ func writeTranscodeBusy(w http.ResponseWriter) {
 // handleCover serves a book's cover for a path: a custom cover uploaded in the
 // admin console, else a sibling cover file if indexed, else embedded art from the
 // book's primary audio file. With ?size= it is a JPEG thumbnail of that art
-// instead (handleCoverThumbnail).
+// instead (handleCoverThumbnail). The route outlives the request timeout (its
+// bytes, isLibraryMedia) but its lookups don't (boundLookup), here and in
+// serveBookCover: a book indexed on demand waiting on a stalled writer ends.
 func (a *API) handleCover(w http.ResponseWriter, r *http.Request) {
-	lib, path, scope, status, msg := a.authorizedScope(r)
+	lr, cancel := a.boundLookup(r)
+	lib, path, scope, status, msg := a.authorizedScope(lr)
+	cancel()
 	if status != 0 {
 		writeError(w, status, msg)
 		return
@@ -1514,16 +1523,21 @@ func (a *API) handleCover(w http.ResponseWriter, r *http.Request) {
 }
 
 // serveBookCover is handleCover for a books library's path the caller's scope
-// allows (the OPDS image links' handleOPDSCover shares it).
+// allows (the OPDS image links' handleOPDSCover shares it). Its lookups run
+// under boundLookup's bound, cancelled before the art is read and served on r.
+// A custom cover is read whole from the database under the bound, as part of
+// the lookup, and served from memory.
 func (a *API) serveBookCover(w http.ResponseWriter, r *http.Request, lib *catalog.Library, path string, scope catalog.Scope) {
 	if r.URL.Query().Has("size") {
 		a.handleCoverThumbnail(w, r, lib, path, scope)
 		return
 	}
-	if a.answerCustomCover(w, r, lib.ID, path) {
+	lr, cancel := a.boundLookup(r)
+	defer cancel()
+	if a.answerCustomCover(w, lr, lib.ID, path) {
 		return
 	}
-	book, ok := a.bookAt(w, r, lib, scope, path, "no cover", "could not load cover")
+	book, ok := a.bookAt(w, lr, lib, scope, path, "no cover", "could not load cover")
 	if !ok {
 		return
 	}
@@ -1531,8 +1545,9 @@ func (a *API) serveBookCover(w http.ResponseWriter, r *http.Request, lib *catalo
 	// book, and bookForPath may have just indexed the book (a custom cover is served
 	// only for an indexed one): either way the book's own path can carry a custom
 	// cover, ahead of its own art.
-	if a.answerCustomCover(w, r, lib.ID, book.RelPath) {
+	if a.answerCustomCover(w, lr, lib.ID, book.RelPath) {
 		return
 	}
+	cancel()
 	a.serveArt(w, r, lib.Root, book.ArtFiles())
 }

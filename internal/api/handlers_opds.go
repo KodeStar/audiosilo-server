@@ -508,8 +508,8 @@ func setOPDSAttachment(h http.Header, b *catalog.Book) { media.SetAttachment(h, 
 
 // handleOPDSCover is an entry's image or thumbnail (?size=, one of
 // thumbSizes): the book's cover as the player's cover route serves it,
-// opdsBookAt's lookup bounded (boundLookup); serveBookCover's own reads of the
-// book it found, and its bytes, run on r as the player's cover route's do.
+// opdsBookAt's lookup bounded (boundLookup); serveBookCover bounds its own
+// lookups and serves the bytes on r, as on the player's cover route.
 func (a *API) handleOPDSCover(w http.ResponseWriter, r *http.Request) {
 	lr, cancel := a.boundLookup(r)
 	lib, rel, scope, ok := a.opdsBookAt(w, lr)

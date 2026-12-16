@@ -392,8 +392,8 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   (`media.SetAttachment`, `filename*` past ASCII), and both outlive the request timeout (`isStreamingPath`)
   while their lookup is bounded by it (`boundLookup`, `opdsBookAt` on the cover as on the ebook): past it, the
   plain 503 "request timed out" (`opdsTimedOut`; `TestOPDSLookupBounded`). The bound covers `opdsBookAt` and,
-  on the ebook, `serveEbook`'s own `bookAt` (its timeout the player's JSON 503); `serveBookCover`'s reads of
-  the book `opdsBookAt` found run unbounded, as on the player's cover route.
+  on the ebook, `serveEbook`'s own `bookAt` (its timeout the player's JSON 503); `serveBookCover` bounds its
+  own lookups as on the player's cover route (`TestCoverLookupBounded`).
   **Entries**: the title as stored (KOReader names the file from it), one `<author>` per person
   (`names.Split`), `updated` (the files' mtime, else `added_at`), `dc:issued` (the published year),
   `dc:language`, a series `<category scheme="https://audiosilo.app/opds/series" term="Name" label="Name #n">` per
@@ -3350,7 +3350,11 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   sidecar fallback would answer with a stale 304 after a delete) so a matching
   `If-None-Match` is a 304 without reading the image; sidecar and embedded art keep
   `max-age=86400`. Only GET/HEAD of streaming-shaped
-  paths skip the request timeout, so the cover upload stays bounded.
+  paths skip the request timeout, so the cover upload stays bounded. The GET's lookups (the caller's scope
+  in `handleCover`; the custom cover, `bookAt`, which may index the book on demand and so wait for the one
+  writer, and the thumbnail's `CoverSources` in `serveBookCover`) are bounded by it (`boundLookup`, cancelled
+  before the art is read): past it, the JSON 503 "request timed out" (`TestCoverLookupBounded`,
+  `TestCoverScopeLookupBounded`; `libraryScope` answers the deadline as `spelledPath` does).
   Error codes `book_not_found`, `invalid_override` (+ `field`), `too_large`,
   `unsupported_image`. The internal book id appears only inside the opaque cursor.
   **Community covers** (`api/handlers_community_covers.go`): a match candidate's `cover_url` is

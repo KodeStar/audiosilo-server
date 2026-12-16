@@ -212,14 +212,17 @@ func (a *API) handleAdminCovers(w http.ResponseWriter, r *http.Request) {
 // thumbSizes, from the same art, cache and decode bound as POST /admin/covers.
 // The ETag is the art's version and the size, so revalidating an unchanged cover
 // is a 304 with nothing read; a custom cover is revalidated each time (it can be
-// replaced at any moment), file art is fresh for a day like full art.
+// replaced at any moment), file art is fresh for a day like full art. The
+// book's lookup runs under boundLookup's bound (a book indexed on demand
+// waiting on a stalled writer ends), cancelled before the art is read on r.
 func (a *API) handleCoverThumbnail(w http.ResponseWriter, r *http.Request, lib *catalog.Library, path string, scope catalog.Scope) {
 	size, ok := thumbSizeParam(w, r.URL.Query().Get("size"))
 	if !ok {
 		return
 	}
-	ctx := r.Context()
-	sources, err := a.cat.CoverSources(ctx, lib.ID, []string{path})
+	lr, cancel := a.boundLookup(r)
+	defer cancel()
+	sources, err := a.cat.CoverSources(lr.Context(), lib.ID, []string{path})
 	if err != nil {
 		a.writeCatalogError(w, err, "cover sources failed", "could not load cover", "library", lib.ID, "path", path)
 		return
@@ -228,17 +231,19 @@ func (a *API) handleCoverThumbnail(w http.ResponseWriter, r *http.Request, lib *
 	if !ok {
 		// No book indexed at the path itself: a part path, a disc folder, or a
 		// book not indexed yet.
-		book, found := a.bookAt(w, r, lib, scope, path, "no cover", "could not load cover")
+		book, found := a.bookAt(w, lr, lib, scope, path, "no cover", "could not load cover")
 		if !found {
 			return
 		}
 		path = book.RelPath
-		if sources, err = a.cat.CoverSources(ctx, lib.ID, []string{path}); err != nil {
+		if sources, err = a.cat.CoverSources(lr.Context(), lib.ID, []string{path}); err != nil {
 			a.writeCatalogError(w, err, "cover sources failed", "could not load cover", "library", lib.ID, "path", path)
 			return
 		}
 		src, ok = sources[path]
 	}
+	cancel()
+	ctx := r.Context()
 	var art *artSource
 	if ok {
 		art = a.coverArt(ctx, lib, path, src)

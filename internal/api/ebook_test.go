@@ -13,12 +13,14 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/kodestar/audiosilo-server/internal/auth"
 	"github.com/kodestar/audiosilo-server/internal/catalog"
 	"github.com/kodestar/audiosilo-server/internal/config"
+	"github.com/kodestar/audiosilo-server/internal/store"
 )
 
 // ebookEnv: a library (lib) of books with and without an ebook, scanned; ann
@@ -343,45 +345,71 @@ func TestEbookLastingFaultIs404(t *testing.T) {
 func TestEbookLookupBounded(t *testing.T) {
 	t.Parallel()
 	e := newEbookEnv(t)
-	ctx := context.Background()
-	serve := func(path string) *httptest.ResponseRecorder {
+	serve := e.annServe(t)
+	if err := e.cat.DeleteBookAt(context.Background(), e.lib.ID, ebookBook); err != nil {
+		t.Fatal(err)
+	}
+	e.api.timeoutDur = 300 * time.Millisecond
+	holdWriter(t, e.db)
+	if w := answerWithin(t, serve, e.at("ebook", ebookBook)); w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("GET ebook with the writer held = %d, want 503 like any timed-out lookup", w.Code)
+	}
+}
+
+// annServe is a function serving a GET of a path as ann, in process, after a
+// warm-up request: ann's token was just used from this address (its
+// last-seen touch, a write, is skipped for a minute), so a request made while
+// the writer is held (holdWriter) waits on it only for its lookup.
+func (e *ebookEnv) annServe(t *testing.T) func(path string, header ...string) *httptest.ResponseRecorder {
+	t.Helper()
+	serve := func(path string, header ...string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest("GET", path, nil)
 		r.Header.Set("Authorization", "Bearer "+e.annTok)
+		for i := 0; i+1 < len(header); i += 2 {
+			r.Header.Set(header[i], header[i+1])
+		}
 		w := httptest.NewRecorder()
 		e.srv.Config.Handler.ServeHTTP(w, r)
 		return w
 	}
-	// The caller's token was just used from this address (its last-seen touch,
-	// a write, is skipped for a minute), and the book isn't indexed: the lookup
-	// indexes it on demand.
 	if w := serve(e.at("item", looseBook)); w.Code != http.StatusOK {
 		t.Fatalf("warm up = %d %s", w.Code, w.Body)
 	}
-	if err := e.cat.DeleteBookAt(ctx, e.lib.ID, ebookBook); err != nil {
-		t.Fatal(err)
-	}
-	e.api.timeoutDur = 300 * time.Millisecond
-	held, release := make(chan struct{}), make(chan struct{})
-	stalled := make(chan struct{})
+	return serve
+}
+
+// holdWriter holds the database's one writer (a stalled write) until the
+// returned release is called, or the test ends.
+func holdWriter(t *testing.T, db *store.DB) (release func()) {
+	t.Helper()
+	held, released, stalled := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(stalled)
-		_ = e.db.WithTx(ctx, "stall", func(*sql.Tx) error {
+		_ = db.WithTx(context.Background(), "stall", func(*sql.Tx) error {
 			close(held)
-			<-release
+			<-released
 			return nil
 		})
 	}()
 	<-held
-	t.Cleanup(func() { close(release); <-stalled })
+	var once sync.Once
+	release = func() { once.Do(func() { close(released); <-stalled }) }
+	t.Cleanup(release)
+	return release
+}
+
+// answerWithin is serve's answer to path, failing the test when it takes past
+// 10 s (a lookup that waits on a held writer instead of its bound).
+func answerWithin(t *testing.T, serve func(string, ...string) *httptest.ResponseRecorder, path string) *httptest.ResponseRecorder {
+	t.Helper()
 	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() { answered <- serve(e.at("ebook", ebookBook)) }()
+	go func() { answered <- serve(path) }()
 	select {
 	case w := <-answered:
-		if w.Code != http.StatusServiceUnavailable {
-			t.Fatalf("GET ebook with the writer held = %d, want 503 like any timed-out lookup", w.Code)
-		}
+		return w
 	case <-time.After(10 * time.Second):
-		t.Fatal("GET ebook with the writer held: no answer (want one at the request timeout)")
+		t.Fatalf("GET %s with the writer held: no answer (want one at the request timeout)", path)
+		return nil
 	}
 }
 
