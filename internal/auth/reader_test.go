@@ -387,3 +387,124 @@ func TestReaderTokenRevokeBeatsCache(t *testing.T) {
 	}
 	wantLive(t, "a cached reader token after its revoke", false, readerLive(s, ctx, secret))
 }
+
+// Security-critical (server#702): an owner lists and ends their members' reader
+// tokens, a kid's and a grown-up's alike, and nothing else: never a session,
+// an API key, an ended token or another person's, and never another owner's
+// member's or an independent person's.
+func TestMemberReaderTokens(t *testing.T) {
+	t.Parallel()
+	s, ctx := newTestService(t)
+	adam := mustUser(t, s, ctx, "adam", "adam-password", RoleUser)
+	bob := mustUser(t, s, ctx, "bob", "bob-password", RoleUser)
+	carl := mustUser(t, s, ctx, "carl", "carl-password", RoleUser)
+	evie := mustMember(t, s, ctx, adam.ID, NewMember{Name: "Evie", Kind: MemberKid, Access: MemberAll})
+	gwen := mustMember(t, s, ctx, adam.ID, NewMember{Name: "Gwen", Kind: MemberGrownup, Access: MemberAll})
+	bea := mustMember(t, s, ctx, bob.ID, NewMember{Name: "Bea", Kind: MemberGrownup, Access: MemberAll})
+
+	_, evieTablet := mustSession(t, s, ctx, evie.ID, "tablet")
+	evieSecret, evieKobo := mustReader(t, s, ctx, evie.ID, evieTablet, "Evie's Kobo")
+	_, gwenPhone := mustSession(t, s, ctx, gwen.ID, "phone")
+	gwenSecret, gwenBoox := mustReader(t, s, ctx, gwen.ID, gwenPhone, "Gwen's Boox")
+	_, gwenEnded := mustReader(t, s, ctx, gwen.ID, gwenPhone, "Old Kobo")
+	if err := s.RevokeReaderToken(ctx, gwen.ID, gwenEnded); err != nil {
+		t.Fatal(err)
+	}
+	gwenKeySecret, gwenKey, err := s.IssueAPIToken(ctx, gwen.ID, gwenPhone, "cron")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, beaPhone := mustSession(t, s, ctx, bea.ID, "phone")
+	beaSecret, beaKobo := mustReader(t, s, ctx, bea.ID, beaPhone, "Bea's Kobo")
+	_, carlPhone := mustSession(t, s, ctx, carl.ID, "phone")
+	carlSecret, carlKobo := mustReader(t, s, ctx, carl.ID, carlPhone, "Carl's Kobo")
+	_, adamPhone := mustSession(t, s, ctx, adam.ID, "phone")
+	adamSecret, adamKobo := mustReader(t, s, ctx, adam.ID, adamPhone, "Adam's Kobo")
+
+	// Allowed: the kid's and the grown-up's live reader tokens, nothing else.
+	for _, c := range []struct {
+		who  Member
+		want int64
+	}{{evie, evieKobo}, {gwen, gwenBoox}} {
+		list, err := s.MemberReaderTokens(ctx, adam.ID, c.who.ID)
+		if err != nil || len(list) != 1 || list[0].ID != c.want {
+			t.Fatalf("%s's reader tokens = %+v %v, want only %d", c.who.Name, list, err, c.want)
+		}
+	}
+
+	// Denied: not that member's live reader token is ErrNotFound and untouched.
+	for name, id := range map[string]int64{
+		"the member's API key":     gwenKey.ID,
+		"the member's session":     gwenPhone,
+		"another member's token":   evieKobo,
+		"an ended token":           gwenEnded,
+		"another owner's member's": beaKobo,
+		"unknown":                  99999,
+	} {
+		if _, err := s.RevokeMemberReaderToken(ctx, adam.ID, gwen.ID, id); !errors.Is(err, ErrNotFound) {
+			t.Errorf("end %s = %v, want ErrNotFound", name, err)
+		}
+	}
+	wantLive(t, "evie's token after the refused ends", true, readerLive(s, ctx, evieSecret))
+	wantLive(t, "bea's token after the refused ends", true, readerLive(s, ctx, beaSecret))
+	if _, _, err := s.ResolveRequest(ctx, gwenKeySecret, Presence{}, KindAPI); err != nil {
+		t.Fatalf("a member's API key after the refused ends = %v", err)
+	}
+
+	// Denied: another owner's member, an independent person, an owner or a
+	// member asking for themselves, a member for their owner, an unknown id:
+	// ErrNotMember both ways, each with that person's live token.
+	for name, c := range map[string]struct{ owner, id, token int64 }{
+		"another owner's member": {adam.ID, bea.ID, beaKobo},
+		"not their member":       {bob.ID, evie.ID, evieKobo},
+		"an independent person":  {adam.ID, carl.ID, carlKobo},
+		"an owner for themself":  {adam.ID, adam.ID, adamKobo},
+		"a member for themself":  {evie.ID, evie.ID, evieKobo},
+		"a member for the owner": {gwen.ID, adam.ID, adamKobo},
+		"unknown":                {adam.ID, 99999, 0},
+	} {
+		if _, err := s.MemberReaderTokens(ctx, c.owner, c.id); !errors.Is(err, ErrNotMember) {
+			t.Errorf("list %s = %v, want ErrNotMember", name, err)
+		}
+		if _, err := s.RevokeMemberReaderToken(ctx, c.owner, c.id, c.token); !errors.Is(err, ErrNotMember) {
+			t.Errorf("end %s = %v, want ErrNotMember", name, err)
+		}
+	}
+	wantLive(t, "evie's token after the refused owners", true, readerLive(s, ctx, evieSecret))
+	wantLive(t, "bea's token after the refused owners", true, readerLive(s, ctx, beaSecret))
+	wantLive(t, "carl's token after the refused owners", true, readerLive(s, ctx, carlSecret))
+	wantLive(t, "adam's own token after the refused owners", true, readerLive(s, ctx, adamSecret))
+
+	// Allowed: the owner ends the kid's token: dead on the very next request,
+	// its sync places gone (0103's trigger), the list empty (not null), and
+	// the grown-up's untouched.
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO libraries(name, root, created_at) VALUES('Books', '/books', 't')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO kosync_places(token_id, library_id, rel_path, document, device,
+	    device_id, progress, percentage, updated_at) VALUES(?, (SELECT id FROM libraries), 'a/b', 'doc', 'Kobo', 'k1', '/body', 0.5, 't')`,
+		evieKobo); err != nil {
+		t.Fatal(err)
+	}
+	m, err := s.RevokeMemberReaderToken(ctx, adam.ID, evie.ID, evieKobo)
+	if err != nil || m.ID != evie.ID {
+		t.Fatalf("end evie's token = %+v %v", m, err)
+	}
+	wantLive(t, "a kid's token the owner ended", false, readerLive(s, ctx, evieSecret))
+	var places int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM kosync_places WHERE token_id = ?`, evieKobo).Scan(&places); err != nil || places != 0 {
+		t.Fatalf("the ended token's places = %d %v, want 0", places, err)
+	}
+	if list, err := s.MemberReaderTokens(ctx, adam.ID, evie.ID); err != nil || list == nil || len(list) != 0 {
+		t.Fatalf("evie's list after the end = %#v %v, want []", list, err)
+	}
+	if _, err := s.RevokeMemberReaderToken(ctx, adam.ID, evie.ID, evieKobo); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("end twice = %v, want ErrNotFound", err)
+	}
+	wantLive(t, "the grown-up's token beside it", true, readerLive(s, ctx, gwenSecret))
+	// Allowed: the grown-up's too.
+	if _, err := s.RevokeMemberReaderToken(ctx, adam.ID, gwen.ID, gwenBoox); err != nil {
+		t.Fatal(err)
+	}
+	wantLive(t, "a grown-up's token the owner ended", false, readerLive(s, ctx, gwenSecret))
+}

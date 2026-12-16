@@ -931,13 +931,14 @@ func (s *Service) IssueAPIToken(ctx context.Context, userID, session int64, labe
 // ListAPITokens returns a user's live (non-revoked) API keys, newest first, as
 // metadata only (never a secret or hash).
 func (s *Service) ListAPITokens(ctx context.Context, userID int64) ([]APIToken, error) {
-	return s.listKeys(ctx, userID, KindAPI)
+	return listKeys(ctx, s.db, userID, KindAPI)
 }
 
 // listKeys returns a user's live tokens of kind (an owner-held key: KindAPI,
-// KindReader), newest first, as metadata only; nil for none.
-func (s *Service) listKeys(ctx context.Context, userID int64, kind string) ([]APIToken, error) {
-	rows, err := s.db.QueryContext(ctx,
+// KindReader), newest first, as metadata only; nil for none. q is the store or
+// a transaction (a member's tokens read in the snapshot that checked them).
+func listKeys(ctx context.Context, q querier, userID int64, kind string) ([]APIToken, error) {
+	rows, err := q.QueryContext(ctx,
 		`SELECT `+keyMetaColumns+` FROM tokens
 		  WHERE user_id = ? AND kind = ? AND revoked = 0
 		  ORDER BY created_at DESC, id DESC`, userID, kind)
@@ -967,7 +968,14 @@ func (s *Service) RevokeTokenByID(ctx context.Context, userID, id int64) error {
 // revokeKey revokes userID's live token id of kind (an owner-held key); any
 // other id is ErrNotFound and untouched. op names the write.
 func (s *Service) revokeKey(ctx context.Context, op string, userID, id int64, kind string) error {
-	res, err := s.db.ExecDurable(ctx, op,
+	return s.db.WithDurableTx(ctx, op, func(tx *sql.Tx) error {
+		return revokeKeyTx(ctx, tx, userID, id, kind)
+	})
+}
+
+// revokeKeyTx is revokeKey inside the caller's transaction.
+func revokeKeyTx(ctx context.Context, ex sqlExecer, userID, id int64, kind string) error {
+	res, err := ex.ExecContext(ctx,
 		`UPDATE tokens SET revoked = 1
 		  WHERE id = ? AND user_id = ? AND kind = ? AND revoked = 0`, id, userID, kind)
 	if err != nil {

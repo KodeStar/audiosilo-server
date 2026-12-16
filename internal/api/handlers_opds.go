@@ -123,7 +123,7 @@ func (a *API) refuseOPDS(w http.ResponseWriter, r *http.Request, _ string, err e
 	noStore(w)
 	if err == nil || errors.Is(err, auth.ErrInvalidToken) {
 		w.Header().Set("WWW-Authenticate", opdsChallenge)
-		writePlain(w, http.StatusUnauthorized, "Sign in with an e-reader token made in AudioSilo (You > Reading).")
+		writePlain(w, http.StatusUnauthorized, "Sign in with an e-reader token made in AudioSilo (You > Account > E-readers).")
 		return
 	}
 	if r.Context().Err() == nil {

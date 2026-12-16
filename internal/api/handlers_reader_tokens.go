@@ -11,7 +11,9 @@ import (
 
 // E-reader tokens (v2.8.0 B1, server#234): a person's own credentials for
 // KOReader sync (kosyncPath) and the OPDS catalog (opdsPath, B2), made, listed and ended by them from a session
-// (the player's You > Reading, B3). Transport only: auth's reader.go.
+// (the player's You > Account > E-readers, B3). A household member's are also listed and ended by their
+// owner (/me/household/members/{id}/reader-tokens, handlers_members.go, server#702). Transport only: auth's
+// reader.go.
 //
 //	GET    /me/reader-tokens        {"username","kosync_path","opds_path","readers":[ReaderToken]}
 //	POST   /me/reader-tokens        201 {"secret","username","kosync_path","opds_path","reader"}; body {"name"}

@@ -678,6 +678,47 @@ func (s *Service) RevokeMemberDevice(ctx context.Context, owner, id, deviceID in
 	return m, nil
 }
 
+// MemberReaderTokens lists owner's member id's live e-reader tokens, newest
+// first, as metadata only (server#702: a kid's and a grown-up's alike, as their
+// devices). The member and their tokens are read in one snapshot; anyone else's
+// member is ErrNotMember. A session, an API key or an ended token is never
+// listed.
+func (s *Service) MemberReaderTokens(ctx context.Context, owner, id int64) ([]ReaderToken, error) {
+	var readers []ReaderToken
+	err := s.db.WithReadTx(ctx, func(tx *sql.Tx) error {
+		if _, err := s.memberOf(ctx, tx, owner, id); err != nil {
+			return err
+		}
+		var err error
+		readers, err = listReaderTokens(ctx, tx, id)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return readers, nil
+}
+
+// RevokeMemberReaderToken ends one of owner's member id's e-reader tokens, in
+// one transaction, and returns the member (its kosync_places rows go with it:
+// migration 0103's trigger). ErrNotMember for anyone else's member, ErrNotFound
+// for an id that isn't the member's live reader token (a session, an API key,
+// another person's token, one already ended).
+func (s *Service) RevokeMemberReaderToken(ctx context.Context, owner, id, tokenID int64) (Member, error) {
+	var m Member
+	err := s.db.WithDurableTx(ctx, "RevokeMemberReaderToken", func(tx *sql.Tx) error {
+		var err error
+		if m, err = s.memberOf(ctx, tx, owner, id); err != nil {
+			return err
+		}
+		return revokeKeyTx(ctx, tx, id, tokenID, KindReader)
+	})
+	if err != nil {
+		return Member{}, err
+	}
+	return m, nil
+}
+
 // MemberUpdate is an owner's change to a member: nil leaves a field.
 type MemberUpdate struct {
 	Name, Kind, Access *string

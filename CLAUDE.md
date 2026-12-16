@@ -598,7 +598,7 @@ pairing id is 404 and untouched; revoking the current device is allowed and its 
 the next request; an API-key caller may revoke).
 Listening in the house is `GET`/`PUT /me/household` and `GET /household/listening`; casting is
 `POST /cast/token` (see the two Phase 8 bullets above). Household members are
-`/me/household/members[/{id}[/session|/pair|/devices[/{device_id}]]]` (see Household members above).
+`/me/household/members[/{id}[/session|/pair|/devices[/{device_id}]|/reader-tokens[/{token_id}]]]` (see Household members above).
 The reader (Bridge Phase 3b, capability `ebooks`): a player `Book` carries `ebook: {path, size}`
 (omitted when none; `source: "transcript"` for the Bridge's narration EPUB, Phase 3d, hidden from
 players before 2.8.0), `GET /libraries/{id}/ebook?path=<book>` serves it (header auth only, never
@@ -608,7 +608,8 @@ document under its own CSP (see Web player at `/web` and Path-addressed API in C
 KOReader sync (v2.8.0 B1, capability `kosync`): KOReader's custom sync server at `/kosync`
 (`GET /users/auth`, `POST /users/create` 402, `PUT /syncs/progress`, `GET /syncs/progress/{document}`),
 authenticated by an e-reader token's `x-auth-user`/`x-auth-key` only; the owner mints, lists and ends
-them on `GET`/`POST /me/reader-tokens`, `DELETE /me/reader-tokens/{id}` (session only); see KOReader sync
+them on `GET`/`POST /me/reader-tokens`, `DELETE /me/reader-tokens/{id}` (session only), and a household
+member's are also listed and ended by their owner (`/me/household/members/{id}/reader-tokens`); see KOReader sync
 in CONVENTIONS.md. The OPDS catalog (v2.8.0 B2, capability `opds`): an OPDS 1.2 catalog of the books with an
 ebook at `/opds` (feeds, search, `/opds/ebook` and `/opds/cover`), authenticated by the same e-reader token as
 HTTP Basic only, showing the owner's own scope; see OPDS catalog in CONVENTIONS.md.

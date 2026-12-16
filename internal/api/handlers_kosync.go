@@ -49,7 +49,7 @@ const (
 // kosyncRegistration is POST /users/create's refusal, shown on the device
 // verbatim (KOReader reads the body's message on this route only for 201 and
 // 402; any other status shows "Unknown server error").
-const kosyncRegistration = "Registration is disabled. Make an e-reader token in AudioSilo (You > Reading)."
+const kosyncRegistration = "Registration is disabled. Make an e-reader token in AudioSilo (You > Account > E-readers)."
 
 // requireReaderAuth authenticates KOReader's x-auth-user and x-auth-key as an
 // e-reader token (auth.ResolveReaderKey: the key is 32 lower-case hex or a 401

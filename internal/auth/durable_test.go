@@ -76,6 +76,15 @@ func TestCredentialEndsAreDurable(t *testing.T) {
 			}
 			return func() error { _, err := s.RevokeMemberDevice(ctx, owner.ID, m.ID, d[0].ID); return err }
 		},
+		"member e-reader token end": func() func() error {
+			owner := user()
+			m := member(owner)
+			_, meta, err := s.IssueReaderToken(ctx, m.ID, mustSessionID(t, s, ctx, m.ID, "phone"), "Kobo")
+			if err != nil {
+				t.Fatal(err)
+			}
+			return func() error { _, err := s.RevokeMemberReaderToken(ctx, owner.ID, m.ID, meta.ID); return err }
+		},
 		"member becomes a kid": func() func() error {
 			owner := user()
 			m := member(owner)

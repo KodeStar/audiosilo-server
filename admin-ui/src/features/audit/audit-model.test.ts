@@ -267,6 +267,12 @@ describe('audit model', () => {
     expect(actionText(ev('member.device_revoke', {}), tr)).toBe(
       "Signed out a household member's device",
     );
+    const readerRevoke = ev('member.reader_revoke', { member: 'evie', token_id: 41 });
+    expect(actionText(readerRevoke, tr)).toBe("Ended a household member's e-reader token");
+    expect(detailLines(readerRevoke, tr, fmt)).toEqual([
+      { label: 'Member', value: 'evie' },
+      { label: 'E-reader token', value: '41' },
+    ]);
     const update = ev('user.update', {
       managed_by: 'adam',
       member_kind: 'grownup',

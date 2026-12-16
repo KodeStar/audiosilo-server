@@ -1512,10 +1512,12 @@ func TestMembers_Audit(t *testing.T) {
 	m := newMemberEnv(t)
 	evie, evieTok := m.kid(t, m.adamTok, "Evie")
 	devices, _ := myDevicesOf(t, m.testEnv, evieTok)
+	evieReader, _ := mintReader(t, m.testEnv, evieTok, "Evie's Kobo")
 	for _, r := range []struct{ method, path, body string }{
 		{"PATCH", memberURL(evie.ID, ""), `{"kind":"grownup","collection_ids":[]}`},
 		{"POST", memberURL(evie.ID, "session"), ""},
 		{"POST", memberURL(evie.ID, "pair"), ""},
+		{"DELETE", memberURL(evie.ID, "reader-tokens/") + strconv.FormatInt(evieReader, 10), ""},
 		{"DELETE", memberURL(evie.ID, "devices/") + strconv.FormatInt(devices[0].ID, 10), ""},
 		{"DELETE", memberURL(evie.ID, ""), ""},
 	} {
@@ -1535,7 +1537,7 @@ func TestMembers_Audit(t *testing.T) {
 		}
 		got[e.Action] = e
 	}
-	for _, action := range []string{"member.create", "member.update", "member.session", "member.pair", "member.device_revoke", "member.delete"} {
+	for _, action := range []string{"member.create", "member.update", "member.session", "member.pair", "member.reader_revoke", "member.device_revoke", "member.delete"} {
 		if _, ok := got[action]; !ok {
 			t.Errorf("no %s event", action)
 		}
@@ -1548,6 +1550,9 @@ func TestMembers_Audit(t *testing.T) {
 	}
 	if d := got["member.device_revoke"].Details; d["device_id"] != float64(devices[0].ID) {
 		t.Errorf("device details = %v", d)
+	}
+	if d := got["member.reader_revoke"].Details; d["token_id"] != float64(evieReader) {
+		t.Errorf("e-reader token details = %v", d)
 	}
 	// The admin's own member changes and deletions say what they did.
 	ellis := m.mustAdd(t, m.adamTok, `{"name":"Ellis","kind":"grownup","access":"all"}`)
@@ -1903,6 +1908,7 @@ func TestMembers_Routes_Denied(t *testing.T) {
 	evie, evieTok := m.kid(t, m.adamTok, "Evie")
 	ellis, ellisTok := m.grownup(t, m.adamTok, "Ellis", "all")
 	devices, _ := myDevicesOf(t, m.testEnv, evieTok)
+	evieReader, _ := mintReader(t, m.testEnv, evieTok, "Evie's Kobo")
 	key, err := m.auth.IssueToken(ctx, m.adam, auth.KindAPI, "script", 0)
 	if err != nil {
 		t.Fatal(err)
@@ -1929,6 +1935,8 @@ func TestMembers_Routes_Denied(t *testing.T) {
 			{"POST", memberURL(id, "pair"), ""},
 			{"GET", memberURL(id, "devices"), ""},
 			{"DELETE", memberURL(id, "devices/") + strconv.FormatInt(devices[0].ID, 10), ""},
+			{"GET", memberURL(id, "reader-tokens"), ""},
+			{"DELETE", memberURL(id, "reader-tokens/") + strconv.FormatInt(evieReader, 10), ""},
 			{"PATCH", memberURL(id, ""), `{"name":"Evelyn","kind":"grownup","access":"all"}`},
 			{"DELETE", memberURL(id, ""), ""},
 		}
