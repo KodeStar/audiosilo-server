@@ -137,7 +137,8 @@ func memberID(w http.ResponseWriter, r *http.Request) (int64, bool) {
 // writeMemberError maps the member routes' errors; anything else goes to
 // writeCatalogError (a share cap, else a logged 500). auth.ErrNotFound is not
 // mapped: what wasn't found differs per call (the caller's own account is a
-// logged 500, a member's device 404 "device not found" at its one call site).
+// logged 500; a member's device 404 "device not found" and a member's e-reader
+// token 404 "e-reader token not found", each at its own call site).
 // auth.ErrInvalidToken is the caller's device signed out since the middleware
 // checked it, refused inside the mint's write (a member's sign-in or pairing
 // code, server#444): 401, as writeSessionEnded answers.
