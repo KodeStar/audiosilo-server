@@ -251,6 +251,34 @@ describe('api client', () => {
     expect((init?.headers as Record<string, string>)['Content-Type']).toBe('image/jpeg');
   });
 
+  it('sends the cover version a community cover was planned over, and only when given', async () => {
+    const calls = mockFetch({
+      'PUT /admin/libraries/1/cover/community': { body: { status: 'cover set' } },
+    });
+    await api.setCommunityCover(1, 'A/B', 'https://covers.example/1.jpg', '');
+    await api.setCommunityCover(1, 'A/B', 'https://covers.example/1.jpg', 'abc123');
+    await api.setCommunityCover(1, 'A/B', 'https://covers.example/1.jpg');
+    expect(calls.map((c) => c.body)).toEqual([
+      { url: 'https://covers.example/1.jpg', cover_version: '' },
+      { url: 'https://covers.example/1.jpg', cover_version: 'abc123' },
+      { url: 'https://covers.example/1.jpg' },
+    ]);
+  });
+
+  it('reads a community cover refused as stale as book_changed', async () => {
+    mockFetch({
+      'PUT /admin/libraries/1/cover/community': {
+        status: 409,
+        body: { error: 'the book changed since the proposal was made', code: 'book_changed' },
+      },
+    });
+    const err = await api
+      .setCommunityCover(1, 'A/B', 'https://covers.example/1.jpg', '')
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect(err).toMatchObject({ status: 409, code: 'book_changed' });
+  });
+
   it('carries the field a refused book edit names', async () => {
     mockFetch({
       'PATCH /admin/libraries/1/book': {

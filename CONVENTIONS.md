@@ -632,7 +632,11 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   (`BookEdit.IfBasis`, checked in the edit's transaction): a book changed since (another
   tab, another admin, a run, a rescan) is 409 `book_changed`, nothing written, and the
   dialog asks for the book and the plan again, ticks reset, saying so (server#607). An
-  Accept without one (a tab open across an upgrade) is written as before. Series carry
+  Accept without one (a tab open across an upgrade) is written as before. The cover, outside
+  the basis, has its own guard: the proposal's `cover_version` (`MatchState.CoverVersion`) goes
+  back with the cover tick (`PUT .../cover/community`'s `cover_version`), so a cover uploaded
+  or found since is 409 `book_changed`, nothing fetched or written (`SetCoverIfVersion`,
+  server#706); a new `cover_version` in a plan read again resets the cover tick. Series carry
   an additive `id`. The facts come from `series/{id}`, each series once per request,
   concurrently through `workSem`, at most `maxSeriesFacts` per match within
   `seriesFactsTimeout` (none for a work they can't rule on: no language, one
@@ -3368,8 +3372,9 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   `POST /admin/meta/covers` (`{urls, size}`, <= 12) returns thumbnails as `data:` URLs in
   order (`""` = couldn't be fetched or decoded; cached in the thumbnail cache by URL, a failed
   fetch not; each holds `communityReads` from its fetch to the end of its decode; asks for the
-  same thumbnail at once share one fetch, `communityFlights`); `PUT /admin/libraries/{id}/cover/community?path=` (`{url}`) keeps one as the book's
-  custom cover through `saveCustomCover`, the upload's own path, once `keepableCover` has read its
+  same thumbnail at once share one fetch, `communityFlights`); `PUT /admin/libraries/{id}/cover/community?path=` (`{url, cover_version?}`) keeps one as the book's
+  custom cover through `saveCustomCover`, the upload's own path (with `cover_version`, only while the
+  book's cover is still that one, `catalog.SetCoverIfVersion`, else 409 `book_changed`; without it, as before), once `keepableCover` has read its
   header (413 past `media.MaxThumbnailSourcePixels`), re-encoded within 1600 px first when it is
   over 5 MiB. The saved JPEG applies EXIF orientation to the pixels and retains the ICC profile
   when it names the JPEG's channels (RGB, gray, CMYK) and the result still fits 5 MiB (else it is saved without one)

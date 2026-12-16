@@ -341,8 +341,10 @@ func (a *API) handleAdminSeries(w http.ResponseWriter, r *http.Request) {
 
 // writeBookError maps an error from a book endpoint: no book at the path is a 404
 // with its code; an Unlink while a match run applies to the book's library, and
-// a match accept made against the book as it was (catalog.ErrBookChanged), are
-// 409s. Everything else goes through writeCatalogError.
+// a match accept made against the book as it was (catalog.ErrBookChanged, and
+// the dialog's community cover over a cover changed since:
+// catalog.ErrCoverSuperseded), are 409s. Everything else goes through
+// writeCatalogError.
 func (a *API) writeBookError(w http.ResponseWriter, err error, op, genericMsg string, logKV ...any) {
 	if errors.Is(err, catalog.ErrNotFound) {
 		writeErrorCode(w, http.StatusNotFound, codeBookNotFound, "no book is indexed at that path")
@@ -352,7 +354,7 @@ func (a *API) writeBookError(w http.ResponseWriter, err error, op, genericMsg st
 		writeErrorCode(w, http.StatusConflict, codeMatchRunBusy, "a match run is applying to this library; stop it or wait for it to finish before unlinking")
 		return
 	}
-	if errors.Is(err, catalog.ErrBookChanged) {
+	if errors.Is(err, catalog.ErrBookChanged) || errors.Is(err, catalog.ErrCoverSuperseded) {
 		writeErrorCode(w, http.StatusConflict, codeBookChanged, "the book changed since the proposal was made; check the proposal again")
 		return
 	}
@@ -956,7 +958,9 @@ func (a *API) adminMatchCandidates(w http.ResponseWriter, r *http.Request, libra
 // the work or recording not found -> 404 (code not_found); upstream down -> 502;
 // otherwise 200, with match_alone (matchrun.BookProposal) saying whether an
 // accept with nothing ticked records the match by itself, and basis, the book as
-// the proposal saw it, which the accept sends back (matchRequest.Basis).
+// the proposal saw it, which the accept sends back (matchRequest.Basis), and
+// cover_version, the book's cover as it saw it, which the dialog's cover tick
+// sends back (handleAdminSetCommunityCover).
 func (a *API) handleMatchProposal(w http.ResponseWriter, r *http.Request) {
 	if a.metadataOff(w) {
 		return
@@ -1142,15 +1146,20 @@ func (a *API) handleAdminSetCover(w http.ResponseWriter, r *http.Request) {
 		data = nil
 		err = catalog.ErrCoverTooLarge
 	}
-	a.saveCustomCover(w, r, lib, p, data, err, catalog.SourceEdited)
+	a.saveCustomCover(w, r, lib, p, data, err, catalog.SourceEdited, nil)
 }
 
 // saveCustomCover keeps data as the book's custom cover from source
-// (catalog.SetCover), unless err already says why not, then audits it (bytes and
-// source) and answers.
+// (catalog.SetCover; with a version, catalog.SetCoverIfVersion: only while the
+// book's cover is still that one, else 409 book_changed), unless err already
+// says why not, then audits it (bytes and source) and answers.
 func (a *API) saveCustomCover(w http.ResponseWriter, r *http.Request, lib *catalog.Library, p string,
-	data []byte, err error, source string) {
-	if err == nil {
+	data []byte, err error, source string, version *string) {
+	switch {
+	case err != nil:
+	case version != nil:
+		err = a.cat.SetCoverIfVersion(r.Context(), lib.ID, p, data, userFrom(r.Context()).ID, source, *version)
+	default:
 		err = a.cat.SetCover(r.Context(), lib.ID, p, data, userFrom(r.Context()).ID, source)
 	}
 	if err != nil {
