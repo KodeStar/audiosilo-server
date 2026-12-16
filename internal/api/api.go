@@ -865,8 +865,9 @@ func (a *API) Handler() http.Handler {
 	mux.Handle("POST /api/v1/me/household/members/{id}/pair", a.requireAuth(http.HandlerFunc(a.handleMemberPair)))
 	mux.Handle("GET /api/v1/me/household/members/{id}/devices", a.requireAuth(compressJSON(a.handleMemberDevices)))
 	mux.Handle("DELETE /api/v1/me/household/members/{id}/devices/{device_id}", a.requireAuth(http.HandlerFunc(a.handleRevokeMemberDevice)))
-	// B3 (server#702): the owner's view of a member's e-reader tokens (kosync).
-	mux.Handle("GET /api/v1/me/household/members/{id}/reader-tokens", a.requireAuth(compressJSON(a.handleMemberReaderTokens)))
+	// B3 (server#702): the owner's view of a member's e-reader tokens (kosync);
+	// a credential read, so never compressed (as /me/reader-tokens).
+	mux.Handle("GET /api/v1/me/household/members/{id}/reader-tokens", a.requireAuth(http.HandlerFunc(a.handleMemberReaderTokens)))
 	mux.Handle("DELETE /api/v1/me/household/members/{id}/reader-tokens/{token_id}", a.requireAuth(http.HandlerFunc(a.handleRevokeMemberReaderToken)))
 
 	// Admin.

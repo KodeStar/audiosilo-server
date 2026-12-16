@@ -192,7 +192,7 @@ func TestCompressLeavesOtherAnswers(t *testing.T) {
 // TestCompressExclusions: the request half of the rule. Only a route registered
 // with compressJSON is compressed, and only its GET (or HEAD) without a Range:
 // never a write (every credential is minted by one), a credential read
-// (/auth/tokens, /me/reader-tokens), the media (stream, cover, ebook,
+// (/auth/tokens, /me/reader-tokens, a member's e-reader tokens), the media (stream, cover, ebook,
 // /meta/cover, a backup's download, the Upcoming covers and the calendar feed),
 // the Bridge's routes (the long-poll claim), KOReader's /kosync routes and the
 // OPDS catalog (an e-reader token's own, never opted in; OPDS is XML and the
@@ -247,6 +247,7 @@ func TestCompressExclusions(t *testing.T) {
 		{"HEAD", "/api/v1/admin/backups/audiosilo-2026.db", nil, false},
 		{"HEAD", "/api/v1/auth/tokens", nil, false},
 		{"HEAD", "/api/v1/me/reader-tokens", nil, false},
+		{"HEAD", "/api/v1/me/household/members/2/reader-tokens", nil, false},
 		{"HEAD", "/kosync/users/auth", reader, false},
 		{"HEAD", pull, reader, false},
 		{"HEAD", bridgeClaimPath, nil, false},
@@ -270,6 +271,7 @@ func TestCompressExclusions(t *testing.T) {
 		{"GET", "/api/v1/podcasts/discovery/artwork", nil, false},
 		{"GET", "/api/v1/podcasts/opml/export", nil, false},
 		{"GET", "/api/v1/me/reader-tokens", nil, false},
+		{"GET", "/api/v1/me/household/members/2/reader-tokens", nil, false},
 		{"GET", "/kosync/users/auth", reader, false},
 		{"GET", pull, reader, false},
 		{"GET", "/opds/all", opds, false},
