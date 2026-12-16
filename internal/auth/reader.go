@@ -26,7 +26,9 @@ import (
 //     SHA-256 (hashSecret of the md5), never the md5 itself;
 //   - an API key's lifecycle: up to MaxReaderTokens live per person, labelled,
 //     touched (last_seen, for the person's list), never a device (the device
-//     lists and their revokes leave it out), revoked by its owner, the admin's
+//     lists and their revokes leave it out), revoked by its owner or, for a
+//     household member's, their household owner (MemberReaderTokens,
+//     RevokeMemberReaderToken, server#702), the admin's
 //     End API keys (EndKeys), and, made on another person's device (madeOn),
 //     with the sign-ins made there (endSessions, leaveOwners, the device
 //     revoke's alsoMembers). A kid may hold one (owner answer Q1): the switch to
@@ -174,7 +176,12 @@ func (s *Service) IssueReaderToken(ctx context.Context, userID, session int64, n
 // ListReaderTokens returns userID's live reader tokens, newest first, as
 // metadata only.
 func (s *Service) ListReaderTokens(ctx context.Context, userID int64) ([]ReaderToken, error) {
-	keys, err := s.listKeys(ctx, userID, KindReader)
+	return listReaderTokens(ctx, s.db, userID)
+}
+
+// listReaderTokens is ListReaderTokens over q (the store or a transaction).
+func listReaderTokens(ctx context.Context, q querier, userID int64) ([]ReaderToken, error) {
+	keys, err := listKeys(ctx, q, userID, KindReader)
 	if err != nil {
 		return nil, err
 	}

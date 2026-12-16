@@ -39,7 +39,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
 - **Wire goldens (`internal/api/wire_golden_test.go`, `internal/api/testdata/wire/`, audiosilo#96, server#347)**: the
   shape of each important player envelope (`/server`, the session and pairing envelopes, `/me`, the library
   lists, `/item`, `/chapters`, progress, `/me/listening/sync`, bookmarks, favourites, `/meta`, `/me/upcoming`,
-  `/household/listening`, the e-reader tokens `/me/reader-tokens`), produced by the real handlers against seeded envs: each field's JSON type, never a
+  `/household/listening`, the e-reader tokens `/me/reader-tokens` and a member's as their owner sees them), produced by the real handlers against seeded envs: each field's JSON type, never a
   value, so ids and times never churn it. `TestWireGolden` fails on any change: a field removed or retyped
   breaks shipped clients (CROSS-REPO.md §15), and an addition must show in the diff. After an intended change
   run `go test ./internal/api -run TestWireGolden -update`; the player keeps a copy (`src/api/__wire__/`,
@@ -327,9 +327,12 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   /me/reader-tokens/{id}` (session only, `denyAPIKey`; create and revoke through `gateSelfService`, the
   list `nonDemoAccount`; a kid may, owner answers 2026-12-15; 10 live at most, 409 `reader_limit`; a name of
   1 to 100 characters; the mint reads its session in its write, `madeOn`; the answers carry `username`,
-  the relative `kosync_path` and `opds_path` (B2), which the player prefixes with the address it reaches the server at). A
+  the relative `kosync_path` and `opds_path` (B2), which the player prefixes with the address it reaches the server at;
+  the player's You > Account > E-readers, B3). A household member's are also listed and ended by their owner
+  (`GET /me/household/members/{id}/reader-tokens` -> `{readers}`, `DELETE .../reader-tokens/{token_id}`, B3,
+  server#702: see Household members). A
   reader token is not a device (the device lists, a device revoke by id and Sign out everywhere leave it).
-  It ends with its owner's revoke, the admin's End API keys, a member's made on a device that ends and a
+  It ends with its owner's revoke, their household owner's, the admin's End API keys, a member's made on a device that ends and a
   member leaving their household (the `KindAPI` sites: `endSessions`, `revokeDeviceTx`, `leaveOwners`); a
   disabled account's is refused while it is disabled; a switch to kid keeps it (`clearKidCredentials`)
   and its requests then act as the kid (their own grants). **The book** is the document id's
@@ -3852,7 +3855,11 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   {id}/devices` (a bare `[MyDevice]`; a grown-up's `last_ip` is `""`, a kid's shown: `auth.MemberDevices`
   reads the member and the devices in one snapshot, and a switch to kid forgets the addresses recorded before
   it, server#190; a request read before the switch whose touch lands after it writes no address, as the touch
-  records one only while the member kind and the owner are the ones the request was read under, `touchRowSQL`, server#217; so a kid moved to another owner's household never shows the new owner the old household's address, server#504), `DELETE {id}/devices/{device_id}`, `PATCH {id} {name?, kind?,
+  records one only while the member kind and the owner are the ones the request was read under, `touchRowSQL`, server#217; so a kid moved to another owner's household never shows the new owner the old household's address, server#504), `DELETE {id}/devices/{device_id}`, `GET {id}/reader-tokens` (`{readers: [ReaderToken]}`, newest first, a
+  kid's and a grown-up's alike, `auth.MemberReaderTokens` in one snapshot; no username or paths, those stay on the
+  member's own `/me/reader-tokens`) and `DELETE {id}/reader-tokens/{token_id}` (404 "e-reader token not found" for
+  anything but the member's live e-reader token, `auth.RevokeMemberReaderToken`; its `kosync_places` go with it;
+  B3, server#702: separate routes, so an old player's device list never meets the kind), `PATCH {id} {name?, kind?,
   access?, collection_ids?}` (`{}` 400), `DELETE {id}`. Only adding checks the switches (the server's
   `household.members_enabled`, the person's `can_add_members`) and the cap (`household.max_members`,
   1-50, default 6); the other routes keep working on existing members. `collection_ids` is the full set
@@ -3907,7 +3914,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   records the device of the session that made it), and open unlinked pairing tokens and an unfinished
   single sign-on's `oidc` token); leaving one ("Make independent", or kept by `keep_members`) takes the
   open pairing and `oidc` tokens only; their own devices stay
-  signed in. Audit `member.create|update|delete|session|pair|device_revoke`
+  signed in. Audit `member.create|update|delete|session|pair|device_revoke|reader_revoke`
   (actor the owner, target the member; tested in `members_test.go`, not `audit_coverage_test`).
 - **Cast tokens (player redesign Phase 8, capability `cast`, `auth/cast.go`, `api/handlers_cast.go`;
   security-critical)**: a Chromecast receiver plays from URLs the player hands it, so the player

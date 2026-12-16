@@ -153,8 +153,9 @@ func wireVariantCases(t *testing.T, m *wireMainEnv) []wireCase {
 			body:  wireCall(b.env, "GET", b.url+"&include=previous", b.tok, ""),
 			types: wireAt[meta.Enrichment]("$")},
 
-		// KOReader sync (v2.8.0 B1): the e-reader tokens (B3's You > Reading)
-		// and a place KOReader pushed.
+		// KOReader sync (v2.8.0 B1): the e-reader tokens (B3's You > Account >
+		// E-readers), a household member's as their owner sees them (B3,
+		// server#702) and a place KOReader pushed.
 		{name: "reader-token-create", route: "POST /api/v1/me/reader-tokens (a new e-reader token: the secret, once)",
 			body: wireCall(m.testEnv, "POST", "/api/v1/me/reader-tokens", m.samTok, `{"name":"Kobo Clara"}`),
 			// A token just made has never been used.
@@ -173,6 +174,20 @@ func wireVariantCases(t *testing.T, m *wireMainEnv) []wireCase {
 				return wireOK(t, m.testEnv, "GET", "/api/v1/me/reader-tokens", m.samTok, "")
 			},
 			types: wireAt[readerTokens]("$")},
+		{name: "member-reader-tokens", route: "GET /api/v1/me/household/members/{id}/reader-tokens (the owner's view of a kid's token KOReader has signed in with)",
+			body: func(t *testing.T) string {
+				kid, _, _, err := m.auth.CreateMember(t.Context(), m.adminID, auth.NewMember{Name: "Kit", Kind: auth.MemberKid,
+					Access: auth.MemberAll}, auth.MemberPolicy{Enabled: true, Max: 5})
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, secret := mintReader(t, m.testEnv, m.session(t, kid.ID), "Kobo Clara")
+				if code, _ := kosyncCall(t, m.testEnv, "GET", "/kosync/users/auth", "kit", auth.ReaderKey(secret), ""); code != http.StatusOK {
+					t.Fatalf("kosync auth = %d", code)
+				}
+				return wireOK(t, m.testEnv, "GET", "/api/v1/me/household/members/"+strconv.FormatInt(kid.ID, 10)+"/reader-tokens", m.adminTok, "")
+			},
+			types: wireAt[memberReaderTokens]("$")},
 		{name: "reading-progress-koreader", route: "GET /api/v1/libraries/{id}/reading-progress?path=<a book> (a place KOReader pushed)",
 			body: func(t *testing.T) string {
 				if _, _, err := m.cat.SaveReadingProgress(t.Context(), m.samID, catalog.ReadingSave{

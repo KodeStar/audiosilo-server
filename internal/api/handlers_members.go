@@ -430,6 +430,63 @@ func (a *API) handleRevokeMemberDevice(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// memberReaderTokens is GET /me/household/members/{id}/reader-tokens' answer
+// (server#702): the member's live e-reader tokens, never a secret. The
+// username and paths stay on the member's own /me/reader-tokens: the owner
+// only sees and ends them here.
+type memberReaderTokens struct {
+	Readers []auth.ReaderToken `json:"readers"`
+}
+
+// handleMemberReaderTokens answers GET /me/household/members/{id}/reader-tokens:
+// the member's live e-reader tokens, newest first ([] for none), a kid's and a
+// grown-up's alike (auth.MemberReaderTokens).
+func (a *API) handleMemberReaderTokens(w http.ResponseWriter, r *http.Request) {
+	id, ok := memberID(w, r)
+	if !ok {
+		return
+	}
+	owner := a.memberOwner(w, r, false)
+	if owner == nil {
+		return
+	}
+	readers, err := a.auth.MemberReaderTokens(r.Context(), owner.ID, id)
+	if err != nil {
+		a.writeMemberError(w, err, "list member e-reader tokens failed", "could not load the e-reader tokens", "member", id)
+		return
+	}
+	writeJSON(w, http.StatusOK, memberReaderTokens{Readers: readers})
+}
+
+// handleRevokeMemberReaderToken answers DELETE /me/household/members/{id}/
+// reader-tokens/{token_id}: 204 (the token's sync places go with it), or 404
+// for an id that isn't the member's live e-reader token.
+func (a *API) handleRevokeMemberReaderToken(w http.ResponseWriter, r *http.Request) {
+	id, ok := memberID(w, r)
+	if !ok {
+		return
+	}
+	token, ok := pathID(w, r, "token_id", "invalid e-reader token id")
+	if !ok {
+		return
+	}
+	owner := a.memberOwner(w, r, false)
+	if owner == nil {
+		return
+	}
+	m, err := a.auth.RevokeMemberReaderToken(r.Context(), owner.ID, id, token)
+	if errors.Is(err, auth.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "e-reader token not found")
+		return
+	}
+	if err != nil {
+		a.writeMemberError(w, err, "end member e-reader token failed", "could not end the e-reader token", "member", id)
+		return
+	}
+	a.audit(r, "member.reader_revoke", m.Username, map[string]any{"member": m.Username, "token_id": token})
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // handleUpdateMember answers PATCH /me/household/members/{id} {name?, kind?,
 // access?, collection_ids?} (strict; {} is 400): 200 and the member. Switching a
 // grown-up to a kid clears their password, API keys, pairing codes, invites and
