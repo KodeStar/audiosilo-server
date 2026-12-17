@@ -149,12 +149,7 @@ func TestCoverOfFoldersAddedAfterTheirListing(t *testing.T) {
 	}
 	addBook := func(dir string) {
 		t.Helper()
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, "book.m4b"), []byte("not really audio"), 0o644); err != nil {
-			t.Fatal(err)
-		}
+		writeTree(t, dir, "book.m4b")
 		if err := os.WriteFile(filepath.Join(dir, "cover.jpg"), testImage(t, 400, 400, false), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -179,25 +174,28 @@ func TestCoverOfFoldersAddedAfterTheirListing(t *testing.T) {
 		}
 	}
 
-	if err := os.MkdirAll(filepath.Join(root, "New Author 1", "Notes"), 0o755); err != nil {
-		t.Fatal(err)
-	}
 	writeTree(t, root, "New Author 1/Notes/readme.txt")
 	addBook(filepath.Join(outside, "Away"))
-	denied := []string{"New Author 1/Notes", "../" + filepath.Base(outside) + "/Away"}
-	if err := os.Symlink(filepath.Join(outside, "Away"), filepath.Join(root, "New Author 1", "Linked")); err == nil {
-		denied = append(denied, "New Author 1/Linked")
+	// notFound: the climb out of the root may be refused before any lookup,
+	// any 4xx; the others are a 404.
+	type deniedPath struct {
+		rel      string
+		notFound bool
 	}
-	for _, rel := range denied {
+	denied := []deniedPath{{"New Author 1/Notes", true}, {"../" + filepath.Base(outside) + "/Away", false}}
+	if err := os.Symlink(filepath.Join(outside, "Away"), filepath.Join(root, "New Author 1", "Linked")); err == nil {
+		denied = append(denied, deniedPath{"New Author 1/Linked", true})
+	}
+	for _, d := range denied {
 		for _, size := range []string{"320", ""} {
-			if resp, body := e.do(t, "GET", coverURL(lib.ID, rel, size), adminTok, ""); resp.StatusCode/100 != 4 {
-				t.Errorf("%q size %q = %d %s, want a 4xx", rel, size, resp.StatusCode, body)
-			} else if rel != denied[1] && resp.StatusCode != http.StatusNotFound {
-				t.Errorf("%q size %q = %d %s, want 404", rel, size, resp.StatusCode, body)
+			if resp, body := e.do(t, "GET", coverURL(lib.ID, d.rel, size), adminTok, ""); resp.StatusCode/100 != 4 {
+				t.Errorf("%q size %q = %d %s, want a 4xx", d.rel, size, resp.StatusCode, body)
+			} else if d.notFound && resp.StatusCode != http.StatusNotFound {
+				t.Errorf("%q size %q = %d %s, want 404", d.rel, size, resp.StatusCode, body)
 			}
 		}
-		if _, err := e.cat.GetBookByPath(ctx, lib.ID, rel); !errors.Is(err, catalog.ErrNotFound) {
-			t.Errorf("%q indexed: %v, want no book", rel, err)
+		if _, err := e.cat.GetBookByPath(ctx, lib.ID, d.rel); !errors.Is(err, catalog.ErrNotFound) {
+			t.Errorf("%q indexed: %v, want no book", d.rel, err)
 		}
 	}
 }

@@ -1715,9 +1715,9 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   a stat and the folders' listings a case variant would cost and a missing path would not;
   `TestCaseVariantOnDemandCostsWhatMissingDoes`); a new folder beside one listed moments ago is found, as its
   parent's kept listing is read again once the parent's modification time moves (`DirNames`), except on a
-  disk whose folder times are too coarse to show the change (up to the 3 s TTL then). `Spelling` makes no look for a `p` the scope refuses as
-  given that only refused paths read as (its caller refuses `p` whatever the disk has), and `ownEntry`
-  lists below the root as `SafeJoinListed` resolves it (`metadata.EvalSymlinksBounded`), so the two read
+  disk whose folder times are too coarse to show the change (up to the 3 s TTL then). `Spelling` makes no
+  look for a `p` the scope refuses as given that only refused paths read as (its caller refuses `p`
+  whatever the disk has), and `ownEntry` lists below the root as `SafeJoinListed` resolves it (`metadata.EvalSymlinksBounded`), so the two read
   a folder's one kept listing however the library's root is written. `TestCaseVariantRoutes` compares
   every route on a temp dir that ignores case; `TestCaseVariantDiskRoutes` covers the stream and `/fs` on
   any disk (`listWith` lists as one that ignores case would).

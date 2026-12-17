@@ -24,9 +24,8 @@ import (
 // server read the folder again on every request. Bounded: dirNamesMax folders
 // and dirNamesBytes of names kept, the oldest dropped first; a folder whose
 // names alone pass the bound is read for the requests waiting on that read
-// only. A failed or given-up read is never
-// kept: whoever waited on it joins the next read of the folder (one of them
-// makes it). An entry lives dirNamesTTL from its read's start, and a request
+// only. A failed or given-up read is never kept: whoever waited on it joins
+// the next read of the folder (one of them makes it). An entry lives dirNamesTTL from its read's start, and a request
 // that finds it kept stats the folder first (stat, one look whatever the
 // folder holds): a folder whose modification time has moved since its read
 // (a name added or removed) is read again, once for every request waiting on
@@ -112,7 +111,7 @@ func (c *DirNames) Names(ctx context.Context, dir string, timeout time.Duration)
 	for {
 		l, lead := c.join(dir)
 		if lead {
-			return c.fill(ctx, l, WaitLeft(deadline))
+			return c.fill(ctx, l, deadline)
 		}
 		// A kept read is checked against the folder once a call: the read
 		// that replaces it (this request's, or one it joins) is the folder as
@@ -154,19 +153,18 @@ func (c *DirNames) join(dir string) (*dirListing, bool) {
 	return l, true
 }
 
-// fill makes l's read, its folder stat'd first (l.mod), then keeps it unless
-// it failed or its names pass the bound (or it was dropped meanwhile: expired).
-// A panic in the read is its error, so l never stays in flight for good
-// (expire and trim pass over a read in flight).
-func (c *DirNames) fill(ctx context.Context, l *dirListing, timeout time.Duration) ([]string, error) {
-	deadline := time.Now().Add(timeout)
+// fill makes l's read by deadline, its folder stat'd first (l.mod), then keeps
+// it unless it failed or its names pass the bound (or it was dropped meanwhile:
+// expired). A panic in the read is its error, so l never stays in flight for
+// good (expire and trim pass over a read in flight).
+func (c *DirNames) fill(ctx context.Context, l *dirListing, deadline time.Time) ([]string, error) {
 	func() {
 		defer func() {
 			if p := recover(); p != nil {
 				l.names, l.err = nil, fmt.Errorf("%s: panic: %v", l.dir, p)
 			}
 		}()
-		if fi, err := c.stat(ctx, l.dir, timeout); err == nil {
+		if fi, err := c.stat(ctx, l.dir, WaitLeft(deadline)); err == nil {
 			l.mod = fi.ModTime()
 		}
 		l.names, l.err = c.read(ctx, l.dir, WaitLeft(deadline))
