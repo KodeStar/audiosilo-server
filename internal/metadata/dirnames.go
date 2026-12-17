@@ -25,15 +25,17 @@ import (
 // and dirNamesBytes of names kept, the oldest dropped first; a folder whose
 // names alone pass the bound is read for the requests waiting on that read
 // only. A failed or given-up read is never kept: whoever waited on it joins
-// the next read of the folder (one of them makes it). An entry lives dirNamesTTL from its read's start, and a request
-// that finds it kept stats the folder first (stat, one look whatever the
-// folder holds): a folder whose modification time has moved since its read
-// (a name added or removed) is read again, once for every request waiting on
-// it, so a book folder added just after its parent was listed is found at
-// once, not dirNamesTTL later (server#715). A folder that doesn't change is
-// never read again within the TTL however many names are asked of it, and a
-// missing name and a variant stat and list the same folders. A stat that
-// fails, then or at the read, leaves the entry to its TTL.
+// the next read of the folder (one of them makes it). An entry lives
+// dirNamesTTL from its read's start, and a request that finds it kept, or
+// joins its read in flight, stats the folder once that read is done (stat,
+// one look whatever the folder holds): a folder whose modification time has
+// moved since the stat its read began with (a name added or removed) is read
+// again, once for every request waiting on it, so a book folder added just
+// after its parent was listed, or while it was being listed, is found at once,
+// not dirNamesTTL later (server#715). A folder that doesn't change is never
+// read again within the TTL however many names are asked of it, and a missing
+// name and a variant stat and list the same folders. A stat that fails, then
+// or at the read, leaves the entry to its TTL.
 type DirNames struct {
 	read func(ctx context.Context, dir string, timeout time.Duration) ([]string, error)
 	stat func(ctx context.Context, dir string, timeout time.Duration) (fs.FileInfo, error)
@@ -102,9 +104,9 @@ func (c *DirNames) SetClockForTests(now func() time.Time) {
 }
 
 // Names is dir's names, unsorted, as read at most ttl ago, waiting at most
-// timeout for a read: the kept one (unless the folder changed since, stale),
-// the one in flight, or this request's own. A wait that runs out is
-// ErrNotAnswered, as a read's would be.
+// timeout for a read: the kept one or the one in flight (unless the folder
+// changed since that read's stat, stale), or this request's own. A wait that
+// runs out is ErrNotAnswered, as a read's would be.
 func (c *DirNames) Names(ctx context.Context, dir string, timeout time.Duration) ([]string, error) {
 	deadline := time.Now().Add(timeout)
 	checked := false
@@ -113,23 +115,25 @@ func (c *DirNames) Names(ctx context.Context, dir string, timeout time.Duration)
 		if lead {
 			return c.fill(ctx, l, deadline)
 		}
-		// A kept read is checked against the folder once a call: the read
-		// that replaces it (this request's, or one it joins) is the folder as
-		// it is now.
-		if !checked && l.done() {
+		names, again, err := c.await(ctx, l, deadline)
+		if again {
+			if !time.Now().Before(deadline) {
+				return nil, fmt.Errorf("%s: %w", dir, ErrNotAnswered)
+			}
+			continue
+		}
+		// A read kept, or joined in flight (it may have begun before a change
+		// this request comes after), is checked against the folder once a
+		// call: the read that replaces it (this request's, or one it joins) is
+		// the folder as it is now.
+		if err == nil && !checked {
 			checked = true
 			if c.stale(ctx, l, WaitLeft(deadline)) {
 				c.forget(l)
 				continue
 			}
 		}
-		names, again, err := c.await(ctx, l, deadline)
-		if !again {
-			return names, err
-		}
-		if !time.Now().Before(deadline) {
-			return nil, fmt.Errorf("%s: %w", dir, ErrNotAnswered)
-		}
+		return names, err
 	}
 }
 
@@ -155,8 +159,8 @@ func (c *DirNames) join(dir string) (*dirListing, bool) {
 
 // fill makes l's read by deadline, its folder stat'd first (l.mod), then keeps
 // it unless it failed or its names pass the bound (or it was dropped meanwhile:
-// expired). A panic in the read is its error, so l never stays in flight for
-// good (expire and trim pass over a read in flight).
+// expired). A panic in the read is its error, so l never stays in flight
+// for good (expire and trim pass over a read in flight).
 func (c *DirNames) fill(ctx context.Context, l *dirListing, deadline time.Time) ([]string, error) {
 	func() {
 		defer func() {

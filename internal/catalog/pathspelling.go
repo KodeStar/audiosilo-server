@@ -343,8 +343,9 @@ const spellLookWait = 5 * time.Second
 // lists p only when a folder or file of that spelling is there beside it,
 // whatever its file ids say (a share mounted without the server's inode
 // numbers, a FUSE mount). Listings only, no stat of a name of p not listed
-// (the library's root alone is resolved, as library.SafeJoinListed's; a kept
-// listing's folder is stat'd to see it hasn't changed, DirNames): a variant
+// (the library's root alone is resolved, as library.SafeJoinListed's; each
+// listed folder is stat'd, so a kept listing whose folder changed is read
+// again, DirNames): a variant
 // and a missing name read the same listings, up to the first name not listed,
 // and a folder once while it is kept and unchanged, so how long the look
 // takes never tells which.

@@ -151,6 +151,54 @@ func TestDirNamesReadsAChangedFolderAgain(t *testing.T) {
 	}
 }
 
+// TestDirNamesReadsAgainAChangeDuringItsRead: a request that joins a read in
+// flight which began before the folder changed reads the folder again once
+// that read is done, rather than take the names from before the change.
+func TestDirNamesReadsAgainAChangeDuringItsRead(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	now := time.Unix(1000, 0)
+	c, f := newFakeDirNames(map[string][]string{dir: {"a"}}, &now)
+	f.gate = make(chan struct{})
+	first := make(chan []string, 1)
+	go func() {
+		got, _ := c.Names(t.Context(), dir, 10*time.Second)
+		first <- got
+	}()
+	for f.count(dir) == 0 { // the read is in flight, its folder stat'd
+		time.Sleep(time.Millisecond)
+	}
+	moved := time.Now().Add(time.Minute)
+	if err := os.Chtimes(dir, moved, moved); err != nil {
+		t.Fatal(err)
+	}
+	later := make(chan []string, 1)
+	go func() {
+		got, _ := c.Names(t.Context(), dir, 10*time.Second)
+		later <- got
+	}()
+	time.Sleep(20 * time.Millisecond) // the later request reaches the wait
+	f.mu.Lock()
+	close(f.gate) // the read in flight answers the names from before the change
+	again := make(chan struct{})
+	f.gate = again // a read after it waits until the names have changed
+	f.mu.Unlock()
+	if got := <-first; !slices.Equal(got, []string{"a"}) {
+		t.Fatalf("the first request got %v, want its own read's names", got)
+	}
+	f.mu.Lock()
+	f.names[dir] = []string{"a", "b"}
+	f.gate = nil
+	f.mu.Unlock()
+	close(again)
+	if got := <-later; !slices.Equal(got, []string{"a", "b"}) {
+		t.Errorf("a request after the change, joining the read begun before it, got %v, want the folder read again", got)
+	}
+	if n := f.count(dir); n != 2 {
+		t.Errorf("%d reads, want the one in flight and one after the change", n)
+	}
+}
+
 // TestDirNamesBounds: at most max folders and cap bytes of names are kept, the
 // oldest dropped first; a folder whose names alone pass cap is read for each
 // request and never kept.
