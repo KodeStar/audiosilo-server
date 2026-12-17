@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -126,6 +127,76 @@ func TestCoverSizeThumbnail(t *testing.T) {
 	resp, body = e.do(t, "GET", coverURL(libID, "Sidecar", ""), adminTok, "")
 	if w, h := jpegSize(t, body); resp.StatusCode != http.StatusOK || w != 800 || h != 800 {
 		t.Fatalf("full cover = %d %dx%d, want 200 800x800", resp.StatusCode, w, h)
+	}
+}
+
+// TestCoverOfFoldersAddedAfterTheirListing: book folders added one after
+// another beside a folder whose listing the server keeps (a.listed, read for
+// the previous one's on-demand index) are each indexed on demand by the first
+// cover asked of them, a thumbnail or the full art: every one 200, not just
+// the first (server#715). What isn't a book folder inside the library stays a
+// 404 indexing nothing: a new folder with no audio, a link to a book outside
+// the root, and a path that climbs out of it.
+func TestCoverOfFoldersAddedAfterTheirListing(t *testing.T) {
+	t.Parallel()
+	e := newTestEnv(t)
+	adminTok, _, _ := adminAndMember(t, e)
+	ctx := context.Background()
+	root, outside := t.TempDir(), t.TempDir()
+	lib, err := e.cat.CreateLibrary(ctx, catalog.Library{Name: "Main", Root: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	addBook := func(dir string) {
+		t.Helper()
+		writeTree(t, dir, "book.m4b")
+		if err := os.WriteFile(filepath.Join(dir, "cover.jpg"), testImage(t, 400, 400, false), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, c := range []struct{ rel, size string }{
+		{"New Author 1/New Book", "320"},
+		{"New Author 2/New Book", "320"},
+		{"New Author 3/New Book", "320"},
+		{"New Author 1/Extra", "320"},
+		{"New Author 1/Extra 2", "320"},
+		{"New Author 4/New Book", ""},
+		{"New Author 1/Extra 3", ""},
+	} {
+		addBook(filepath.Join(root, filepath.FromSlash(c.rel)))
+		resp, body := e.do(t, "GET", coverURL(lib.ID, c.rel, c.size), adminTok, "")
+		if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "image/jpeg" {
+			t.Fatalf("new folder %d %q, size %q, asked first = %d %s, want 200 image/jpeg", i+1, c.rel, c.size,
+				resp.StatusCode, body)
+		}
+		if _, err := e.cat.GetBookByPath(ctx, lib.ID, c.rel); err != nil {
+			t.Fatalf("%q not indexed on demand: %v", c.rel, err)
+		}
+	}
+
+	writeTree(t, root, "New Author 1/Notes/readme.txt")
+	addBook(filepath.Join(outside, "Away"))
+	// notFound: the climb out of the root may be refused before any lookup,
+	// any 4xx; the others are a 404.
+	type deniedPath struct {
+		rel      string
+		notFound bool
+	}
+	denied := []deniedPath{{"New Author 1/Notes", true}, {"../" + filepath.Base(outside) + "/Away", false}}
+	if err := os.Symlink(filepath.Join(outside, "Away"), filepath.Join(root, "New Author 1", "Linked")); err == nil {
+		denied = append(denied, deniedPath{"New Author 1/Linked", true})
+	}
+	for _, d := range denied {
+		for _, size := range []string{"320", ""} {
+			if resp, body := e.do(t, "GET", coverURL(lib.ID, d.rel, size), adminTok, ""); resp.StatusCode/100 != 4 {
+				t.Errorf("%q size %q = %d %s, want a 4xx", d.rel, size, resp.StatusCode, body)
+			} else if d.notFound && resp.StatusCode != http.StatusNotFound {
+				t.Errorf("%q size %q = %d %s, want 404", d.rel, size, resp.StatusCode, body)
+			}
+		}
+		if _, err := e.cat.GetBookByPath(ctx, lib.ID, d.rel); !errors.Is(err, catalog.ErrNotFound) {
+			t.Errorf("%q indexed: %v, want no book", d.rel, err)
+		}
 	}
 }
 

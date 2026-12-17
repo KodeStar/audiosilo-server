@@ -1499,7 +1499,8 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   side by side on a byte-exact disk) leave `p` as given: it never guesses. Never an on-demand index,
   and the disk only for one check (`ownEntry`, only when the index would read `p` as another path or
   report it `outside`: each of `p`'s names in its folder's listing as given, `metadata.NamesListed`
-  through the kept listings, `Catalog.DirNames`, the API's too; listings only, no stat, so a variant
+  through the kept listings, `Catalog.DirNames`, the API's too; listings only (and the stat of each listed
+  folder, whose change has its kept listing read again), no stat of a name not listed, so a variant
   and a missing name read the same listings up to the first name not listed, `TestOwnEntryCostsWhatMissingDoes`,
   and a share or FUSE mount whose file ids don't follow the file never tells one file apart from
   itself): a `p` that is an entry of its own there (a disk that keeps an NFC and an NFD name apart,
@@ -1574,8 +1575,16 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   past it), and the listings are kept a few seconds (`metadata.DirNames`, one per server,
   `Catalog.DirNames`, which `Spelling`'s `ownEntry` reads too: `dirNamesTTL` 3 s from the read's start, at
   most `dirNamesMax` folders and `dirNamesBytes` of names kept, oldest dropped first, one read in flight per
-  folder however long it takes, a failed read never kept and its waiters joining one read of their own, no
-  invalidation), so the check's time never tells a rule spelled in another case that the folder is there,
+  folder however long it takes, a failed read never kept and its waiters joining one read of their own; a
+  listing whose folder's modification time moved since the stat its read began with, stat'd by each request
+  that finds it kept or joins its read in flight once that read is done, read again at once, one read for all
+  asking, so a folder added beside one just listed, or while it was listed, is found, server#715,
+  `TestDirNamesReadsAChangedFolderAgain`, `TestDirNamesReadsAgainAChangeDuringItsRead`,
+  `TestCoverOfFoldersAddedAfterTheirListing`; a stat that fails leaves the TTL alone, and one given up on is the
+  request's error, before a read the folder unread, `TestDirNamesStatGivenUpOnSkipsTheRead`, of a kept listing the
+  entry left to its TTL, so a walk down kept folders on a hung share waits once,
+  `TestDirNamesKeptStatGivenUpOnIsTheError`), so the check's time never tells
+  a rule spelled in another case that the folder is there,
   and missing paths in a loop read a folder once in the TTL (`TestCaseVariantCostsWhatMissingDoes`,
   `TestSafeJoinListedVariantCostsWhatMissingDoes`; a folder whose names pass the bound once a request). A
   link is read (`Readlink`), never followed: `followLink` walks its target one name at a time, from the
@@ -1709,10 +1718,12 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   demand (`bookAt`, a favourite) only once the same join finds the path there as given
   (`API.indexOnDemand`: the scanner's own read stats the path before `dirPresent` checks its spelling,
   a stat and the folders' listings a case variant would cost and a missing path would not;
-  `TestCaseVariantOnDemandCostsWhatMissingDoes`), so a new folder beside one listed in the last 3 s may
-  answer 404 until its listing is read again. `Spelling` makes no look for a `p` the scope refuses as
-  given that only refused paths read as (its caller refuses `p` whatever the disk has), and `ownEntry`
-  lists below the root as `SafeJoinListed` resolves it (`metadata.EvalSymlinksBounded`), so the two read
+  `TestCaseVariantOnDemandCostsWhatMissingDoes`); a new folder beside one listed moments ago is found, as its
+  parent's kept listing is read again once the parent's modification time moves (`DirNames`), except on a
+  disk whose folder times are too coarse to show the change, or don't follow its entries (a union mount
+  may report one branch's folder time), up to the 3 s TTL then. `Spelling` makes no
+  look for a `p` the scope refuses as given that only refused paths read as (its caller refuses `p`
+  whatever the disk has), and `ownEntry` lists below the root as `SafeJoinListed` resolves it (`metadata.EvalSymlinksBounded`), so the two read
   a folder's one kept listing however the library's root is written. `TestCaseVariantRoutes` compares
   every route on a temp dir that ignores case; `TestCaseVariantDiskRoutes` covers the stream and `/fs` on
   any disk (`listWith` lists as one that ignores case would).
