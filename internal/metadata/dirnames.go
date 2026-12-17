@@ -1,6 +1,7 @@
 package metadata
 
 import (
+	"cmp"
 	"container/list"
 	"context"
 	"fmt"
@@ -35,7 +36,8 @@ import (
 // not dirNamesTTL later (server#715). A folder that doesn't change is never
 // read again within the TTL however many names are asked of it, and a missing
 // name and a variant stat and list the same folders. A stat that fails, then
-// or at the read, leaves the entry to its TTL.
+// or at the read, leaves the entry to its TTL; one given up on (a share that
+// stopped answering) is the request's error, at the read the folder unread.
 type DirNames struct {
 	read func(ctx context.Context, dir string, timeout time.Duration) ([]string, error)
 	stat func(ctx context.Context, dir string, timeout time.Duration) (fs.FileInfo, error)
@@ -106,7 +108,8 @@ func (c *DirNames) SetClockForTests(now func() time.Time) {
 // Names is dir's names, unsorted, as read at most ttl ago, waiting at most
 // timeout for a read: the kept one or the one in flight (unless the folder
 // changed since that read's stat, stale), or this request's own. A wait that
-// runs out is ErrNotAnswered, as a read's would be.
+// runs out is ErrNotAnswered, as a read's would be, and so is a kept read's
+// stat given up on.
 func (c *DirNames) Names(ctx context.Context, dir string, timeout time.Duration) ([]string, error) {
 	deadline := time.Now().Add(timeout)
 	checked := false
@@ -128,7 +131,11 @@ func (c *DirNames) Names(ctx context.Context, dir string, timeout time.Duration)
 		// the folder as it is now.
 		if err == nil && !checked {
 			checked = true
-			if c.stale(ctx, l, WaitLeft(deadline)) {
+			stale, serr := c.stale(ctx, l, WaitLeft(deadline))
+			if serr != nil {
+				return nil, serr
+			}
+			if stale {
 				c.forget(l)
 				continue
 			}
@@ -159,7 +166,10 @@ func (c *DirNames) join(dir string) (*dirListing, bool) {
 
 // fill makes l's read by deadline, its folder stat'd first (l.mod), then keeps
 // it unless it failed or its names pass the bound (or it was dropped meanwhile:
-// expired). A panic in the read is its error, so l never stays in flight
+// expired). A stat given up on (the deadline spent, the mount's reads hanging,
+// ctx ended) is the read's error, the read not made: it would have no time
+// left, and on a share that stopped answering would only be one more look
+// left hanging. A panic in the read is its error, so l never stays in flight
 // for good (expire and trim pass over a read in flight).
 func (c *DirNames) fill(ctx context.Context, l *dirListing, deadline time.Time) ([]string, error) {
 	func() {
@@ -168,7 +178,12 @@ func (c *DirNames) fill(ctx context.Context, l *dirListing, deadline time.Time) 
 				l.names, l.err = nil, fmt.Errorf("%s: panic: %v", l.dir, p)
 			}
 		}()
-		if fi, err := c.stat(ctx, l.dir, WaitLeft(deadline)); err == nil {
+		fi, err := c.stat(ctx, l.dir, WaitLeft(deadline))
+		if Unanswered(ctx, err) {
+			l.names, l.err = nil, cmp.Or(err, ctx.Err())
+			return
+		}
+		if err == nil {
 			l.mod = fi.ModTime()
 		}
 		l.names, l.err = c.read(ctx, l.dir, WaitLeft(deadline))
@@ -197,12 +212,18 @@ func (c *DirNames) fill(ctx context.Context, l *dirListing, deadline time.Time) 
 // folder's modification time, stat'd now within timeout, is not the one it had
 // before l's read. A failed read is never stale here (await sends its waiters
 // to the next read), nor is one whose folder could not be stat'd, then or now.
-func (c *DirNames) stale(ctx context.Context, l *dirListing, timeout time.Duration) bool {
+// A stat given up on (a share that stopped answering, ctx ended) is err, the
+// entry left to its TTL: the caller has spent its wait on it, so a walk down
+// kept folders stops at the first rather than wait again at each.
+func (c *DirNames) stale(ctx context.Context, l *dirListing, timeout time.Duration) (bool, error) {
 	if l.err != nil || l.mod.IsZero() {
-		return false
+		return false, nil
 	}
 	fi, err := c.stat(ctx, l.dir, timeout)
-	return err == nil && !fi.ModTime().Equal(l.mod)
+	if Unanswered(ctx, err) {
+		return false, cmp.Or(err, ctx.Err())
+	}
+	return err == nil && !fi.ModTime().Equal(l.mod), nil
 }
 
 // forget drops l's entry if it is still the folder's, so the next request for

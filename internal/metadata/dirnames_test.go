@@ -3,6 +3,8 @@ package metadata
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"slices"
 	"strings"
@@ -196,6 +198,55 @@ func TestDirNamesReadsAgainAChangeDuringItsRead(t *testing.T) {
 	}
 	if n := f.count(dir); n != 2 {
 		t.Errorf("%d reads, want the one in flight and one after the change", n)
+	}
+}
+
+// TestDirNamesStatGivenUpOnSkipsTheRead: a read whose stat was given up on (a
+// share that stopped answering, the time spent) is that stat's error and is
+// never made, so a hung share leaves no second look hanging.
+func TestDirNamesStatGivenUpOnSkipsTheRead(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(1000, 0)
+	c, f := newFakeDirNames(map[string][]string{"/r": {"a"}}, &now)
+	c.stat = func(context.Context, string, time.Duration) (fs.FileInfo, error) {
+		return nil, fmt.Errorf("/r: %w", ErrNotAnswered)
+	}
+	if _, err := c.Names(t.Context(), "/r", time.Second); !GaveUp(err) {
+		t.Errorf("a stat given up on: %v, want ErrNotAnswered", err)
+	}
+	if n := f.count("/r"); n != 0 {
+		t.Errorf("the folder read %d times after its stat was given up on, want none", n)
+	}
+	c.stat = StatBounded // the share answers again: the folder is read
+	if got, err := c.Names(t.Context(), "/r", time.Second); err != nil || !slices.Equal(got, []string{"a"}) {
+		t.Errorf("once the share answers: %v %v, want the folder read", got, err)
+	}
+}
+
+// TestDirNamesKeptStatGivenUpOnIsTheError: a kept listing whose folder's stat
+// is given up on (a share that stopped answering) is that error, not the kept
+// names after the wait, so a walk down kept folders waits once; the entry is
+// left to its TTL and answers again once the share does.
+func TestDirNamesKeptStatGivenUpOnIsTheError(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	now := time.Unix(1000, 0)
+	c, f := newFakeDirNames(map[string][]string{dir: {"a"}}, &now)
+	if _, err := c.Names(t.Context(), dir, time.Second); err != nil {
+		t.Fatal(err)
+	}
+	c.stat = func(context.Context, string, time.Duration) (fs.FileInfo, error) {
+		return nil, fmt.Errorf("%s: %w", dir, ErrNotAnswered)
+	}
+	if got, err := c.Names(t.Context(), dir, time.Second); !GaveUp(err) {
+		t.Errorf("a kept listing whose stat was given up on: %v %v, want ErrNotAnswered", got, err)
+	}
+	c.stat = StatBounded
+	if got, err := c.Names(t.Context(), dir, time.Second); err != nil || !slices.Equal(got, []string{"a"}) {
+		t.Errorf("once the share answers: %v %v, want the kept names", got, err)
+	}
+	if n := f.count(dir); n != 1 {
+		t.Errorf("%d reads, want the kept one only", n)
 	}
 }
 

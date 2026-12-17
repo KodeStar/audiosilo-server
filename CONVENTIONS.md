@@ -1580,7 +1580,10 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   that finds it kept or joins its read in flight once that read is done, read again at once, one read for all
   asking, so a folder added beside one just listed, or while it was listed, is found, server#715,
   `TestDirNamesReadsAChangedFolderAgain`, `TestDirNamesReadsAgainAChangeDuringItsRead`,
-  `TestCoverOfFoldersAddedAfterTheirListing`; a stat that fails leaves the TTL alone), so the check's time never tells
+  `TestCoverOfFoldersAddedAfterTheirListing`; a stat that fails leaves the TTL alone, and one given up on is the
+  request's error, before a read the folder unread, `TestDirNamesStatGivenUpOnSkipsTheRead`, of a kept listing the
+  entry left to its TTL, so a walk down kept folders on a hung share waits once,
+  `TestDirNamesKeptStatGivenUpOnIsTheError`), so the check's time never tells
   a rule spelled in another case that the folder is there,
   and missing paths in a loop read a folder once in the TTL (`TestCaseVariantCostsWhatMissingDoes`,
   `TestSafeJoinListedVariantCostsWhatMissingDoes`; a folder whose names pass the bound once a request). A
