@@ -4,6 +4,7 @@ import (
 	"container/list"
 	"context"
 	"fmt"
+	"io/fs"
 	"sync"
 	"testing"
 	"time"
@@ -17,18 +18,26 @@ import (
 // and a variant (another case, another Unicode form) both walk the same
 // listings and stop at the first name not listed. A folder is read once however
 // many requests ask while its read is in flight (they wait for it, however long
-// it takes: its own timeout ends it) and once in dirNamesTTL from that read's
-// start: a client probing names under a large folder can neither time the read
-// against a missing path's nor make the server read the folder again on every
-// request. Bounded: dirNamesMax folders and dirNamesBytes of names kept, the
-// oldest dropped first; a folder whose names alone pass the bound is read for
-// the requests waiting on that read only. A failed or given-up read is never
+// it takes: its own timeout ends it) and, while it doesn't change, once in
+// dirNamesTTL from that read's start: a client probing names under a large
+// folder can neither time the read against a missing path's nor make the
+// server read the folder again on every request. Bounded: dirNamesMax folders
+// and dirNamesBytes of names kept, the oldest dropped first; a folder whose
+// names alone pass the bound is read for the requests waiting on that read
+// only. A failed or given-up read is never
 // kept: whoever waited on it joins the next read of the folder (one of them
-// makes it). Nothing invalidates an entry (no filesystem watcher here): it
-// lives dirNamesTTL from its read's start, so a name added on disk answers
-// within that.
+// makes it). An entry lives dirNamesTTL from its read's start, and a request
+// that finds it kept stats the folder first (stat, one look whatever the
+// folder holds): a folder whose modification time has moved since its read
+// (a name added or removed) is read again, once for every request waiting on
+// it, so a book folder added just after its parent was listed is found at
+// once, not dirNamesTTL later (server#715). A folder that doesn't change is
+// never read again within the TTL however many names are asked of it, and a
+// missing name and a variant stat and list the same folders. A stat that
+// fails, then or at the read, leaves the entry to its TTL.
 type DirNames struct {
 	read func(ctx context.Context, dir string, timeout time.Duration) ([]string, error)
+	stat func(ctx context.Context, dir string, timeout time.Duration) (fs.FileInfo, error)
 	now  func() time.Time
 	ttl  time.Duration
 	max  int // folders kept
@@ -50,15 +59,19 @@ const (
 	dirNameCost = 16
 )
 
-// dirListing is one folder's read: names and err are set before ready closes.
+// dirListing is one folder's read: names, err and mod are set before ready
+// closes.
 type dirListing struct {
 	dir   string
 	at    time.Time
 	ready chan struct{}
 	names []string
 	err   error
-	kept  bool // counted in DirNames.kept and size (cost), under mu
-	cost  int  // its names' bytes and dirNameCost a slot of the slice
+	// mod is the folder's modification time, stat'd just before the read; zero
+	// when that stat failed (the entry is then never checked: its TTL alone).
+	mod  time.Time
+	kept bool // counted in DirNames.kept and size (cost), under mu
+	cost int  // its names' bytes and dirNameCost a slot of the slice
 }
 
 // done reports whether l's read has returned.
@@ -74,7 +87,7 @@ func (l *dirListing) done() bool {
 // NewDirNames is a DirNames whose folders are read by read
 // (ReadDirNamesBounded, or a test's stand-in).
 func NewDirNames(read func(ctx context.Context, dir string, timeout time.Duration) ([]string, error)) *DirNames {
-	return &DirNames{read: read, now: time.Now, ttl: dirNamesTTL, max: dirNamesMax, cap: dirNamesBytes,
+	return &DirNames{read: read, stat: StatBounded, now: time.Now, ttl: dirNamesTTL, max: dirNamesMax, cap: dirNamesBytes,
 		order: list.New(), byDir: map[string]*list.Element{}}
 }
 
@@ -90,14 +103,26 @@ func (c *DirNames) SetClockForTests(now func() time.Time) {
 }
 
 // Names is dir's names, unsorted, as read at most ttl ago, waiting at most
-// timeout for a read: the kept one, the one in flight, or this request's own.
-// A wait that runs out is ErrNotAnswered, as a read's would be.
+// timeout for a read: the kept one (unless the folder changed since, stale),
+// the one in flight, or this request's own. A wait that runs out is
+// ErrNotAnswered, as a read's would be.
 func (c *DirNames) Names(ctx context.Context, dir string, timeout time.Duration) ([]string, error) {
 	deadline := time.Now().Add(timeout)
+	checked := false
 	for {
 		l, lead := c.join(dir)
 		if lead {
 			return c.fill(ctx, l, WaitLeft(deadline))
+		}
+		// A kept read is checked against the folder once a call: the read
+		// that replaces it (this request's, or one it joins) is the folder as
+		// it is now.
+		if !checked && l.done() {
+			checked = true
+			if c.stale(ctx, l, WaitLeft(deadline)) {
+				c.forget(l)
+				continue
+			}
 		}
 		names, again, err := c.await(ctx, l, deadline)
 		if !again {
@@ -129,18 +154,22 @@ func (c *DirNames) join(dir string) (*dirListing, bool) {
 	return l, true
 }
 
-// fill makes l's read, then keeps it unless it failed or its names pass the
-// bound (or it was dropped meanwhile: expired). A panic in the read is its
-// error, so l never stays in flight for good (expire and trim pass over a read
-// in flight).
+// fill makes l's read, its folder stat'd first (l.mod), then keeps it unless
+// it failed or its names pass the bound (or it was dropped meanwhile: expired).
+// A panic in the read is its error, so l never stays in flight for good
+// (expire and trim pass over a read in flight).
 func (c *DirNames) fill(ctx context.Context, l *dirListing, timeout time.Duration) ([]string, error) {
+	deadline := time.Now().Add(timeout)
 	func() {
 		defer func() {
 			if p := recover(); p != nil {
 				l.names, l.err = nil, fmt.Errorf("%s: panic: %v", l.dir, p)
 			}
 		}()
-		l.names, l.err = c.read(ctx, l.dir, timeout)
+		if fi, err := c.stat(ctx, l.dir, timeout); err == nil {
+			l.mod = fi.ModTime()
+		}
+		l.names, l.err = c.read(ctx, l.dir, WaitLeft(deadline))
 	}()
 	cost := cap(l.names) * dirNameCost
 	for _, n := range l.names {
@@ -160,6 +189,28 @@ func (c *DirNames) fill(ctx context.Context, l *dirListing, timeout time.Duratio
 		}
 	}
 	return l.names, l.err
+}
+
+// stale reports whether l, a read that is done, is older than its folder: the
+// folder's modification time, stat'd now within timeout, is not the one it had
+// before l's read. A failed read is never stale here (await sends its waiters
+// to the next read), nor is one whose folder could not be stat'd, then or now.
+func (c *DirNames) stale(ctx context.Context, l *dirListing, timeout time.Duration) bool {
+	if l.err != nil || l.mod.IsZero() {
+		return false
+	}
+	fi, err := c.stat(ctx, l.dir, timeout)
+	return err == nil && !fi.ModTime().Equal(l.mod)
+}
+
+// forget drops l's entry if it is still the folder's, so the next request for
+// the folder reads it again (a request waiting on l still gets its read).
+func (c *DirNames) forget(l *dirListing) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if el, ok := c.byDir[l.dir]; ok && el.Value == l {
+		c.drop(el)
+	}
 }
 
 // await is l's names once its read is done, within deadline; again when that

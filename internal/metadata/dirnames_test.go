@@ -3,6 +3,7 @@ package metadata
 import (
 	"context"
 	"errors"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -78,6 +79,75 @@ func TestDirNamesKeepsAFolderForItsTTL(t *testing.T) {
 	c.mu.Unlock()
 	if size != 0 || held != 0 {
 		t.Errorf("after expiry: %d bytes in %d entries, want none", size, held)
+	}
+}
+
+// TestDirNamesReadsAChangedFolderAgain: a kept folder whose modification time
+// has moved since its read (a name added) is read again at once, one read for
+// every request asking meanwhile (server#715); one that hasn't moved is read
+// once in the TTL however often it is asked, and one that can't be stat'd is
+// kept for its TTL.
+func TestDirNamesReadsAChangedFolderAgain(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	now := time.Unix(1000, 0)
+	c, f := newFakeDirNames(map[string][]string{dir: {"a"}, "/gone": {"x"}}, &now)
+	ask := func(d string) []string {
+		t.Helper()
+		got, err := c.Names(t.Context(), d, 10*time.Second)
+		if err != nil {
+			t.Fatalf("names of %s: %v", d, err)
+		}
+		return got
+	}
+	for range 5 {
+		ask(dir)
+	}
+	if n := f.count(dir); n != 1 {
+		t.Fatalf("an unchanged folder read %d times within the TTL, want 1", n)
+	}
+
+	f.mu.Lock()
+	f.names[dir] = []string{"a", "b"}
+	f.gate = make(chan struct{})
+	f.mu.Unlock()
+	moved := time.Now().Add(time.Minute)
+	if err := os.Chtimes(dir, moved, moved); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	var bad atomic.Int32
+	for range 8 {
+		wg.Go(func() {
+			if got, err := c.Names(t.Context(), dir, 10*time.Second); err != nil || !slices.Equal(got, []string{"a", "b"}) {
+				bad.Add(1)
+			}
+		})
+	}
+	for end := time.Now().Add(5 * time.Second); f.count(dir) < 2 && time.Now().Before(end); {
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(20 * time.Millisecond) // the others reach the wait
+	f.mu.Lock()
+	close(f.gate)
+	f.gate = nil
+	f.mu.Unlock()
+	wg.Wait()
+	if n := f.count(dir); n != 2 || bad.Load() != 0 {
+		t.Errorf("8 requests after a change: %d reads in all, %d stale answers, want one more read", n, bad.Load())
+	}
+	for range 5 {
+		ask(dir)
+	}
+	if n := f.count(dir); n != 2 {
+		t.Errorf("the folder unchanged since its new read: %d reads, want 2", n)
+	}
+
+	for range 3 {
+		ask("/gone")
+	}
+	if n := f.count("/gone"); n != 1 {
+		t.Errorf("a folder that can't be stat'd read %d times within the TTL, want 1", n)
 	}
 }
 
