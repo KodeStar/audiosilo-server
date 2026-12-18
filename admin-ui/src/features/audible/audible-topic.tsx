@@ -1,13 +1,14 @@
 import { useState } from 'react';
 import { Link } from '@tanstack/react-router';
 import { Trans, useTranslation } from 'react-i18next';
-import { BookCheck, Headphones } from 'lucide-react';
+import { BookCheck, FolderInput, Headphones } from 'lucide-react';
 import { AUDIBLE_TITLE_STATES, type AudibleTitle, type AudibleTitleState } from '@/api/types';
 import { LoadMore } from '@/components/load-more';
 import { QueryError } from '@/components/query-error';
 import { SearchBox } from '@/components/search-box';
 import { StatusText } from '@/components/status-text';
 import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 import { Card, CardHeader } from '@/components/ui/card';
 import { NativeSelect } from '@/components/ui/native-select';
 import { bookRoute } from '@/lib/book-route';
@@ -29,6 +30,7 @@ import {
   titleByline,
   titleName,
   type MatchedFilter,
+  type PlannedLine,
 } from './audible-model';
 import { AudibleBridgeNote } from './audible-bridge';
 import { useAudibleBridge } from './use-audible-bridge';
@@ -268,7 +270,7 @@ function TitleRow({
         <b className="font-semibold [overflow-wrap:anywhere]">{titleName(x)}</b>
         {byline ? <span className="text-[13px] text-muted-foreground">{byline}</span> : null}
         <span className="font-mono text-[12px] text-muted-foreground">{details.join(' · ')}</span>
-        <PlannedNote title={x} template={template} />
+        <PlannedNote title={x} template={template} backups={backups} />
         <ReasonNote title={x} />
         <FoldNote title={x} />
         {backup?.code ? (
@@ -327,15 +329,24 @@ function TitleRow({
 
 /**
  * Where an unmatched title's backup would go, as the Bridge planned it at its
- * last check: a warning when the place is taken or the plan failed, a note
+ * last check: a warning when the place is taken or the plan failed, or when
+ * its series is already in another author folder (with Put it there), a note
  * when the account's template changed since. With a destination of the
  * admin's own, that is checked when the backup starts instead, or a warning
  * that it is no longer valid (dest_invalid: stored before a rule tightened).
  * None for a title that can't be backed up (unavailable, or gone from the
  * account).
  */
-function PlannedNote({ title: x, template }: { title: AudibleTitle; template?: string }) {
-  const { t } = useTranslation();
+function PlannedNote({
+  title: x,
+  template,
+  backups,
+}: {
+  title: AudibleTitle;
+  template?: string;
+  backups: Backups;
+}) {
+  const { t, i18n } = useTranslation();
   if (x.state === 'unavailable' || x.state === 'gone') return null;
   if (x.dest_path && (!x.match || x.rejected))
     return x.dest_invalid ? (
@@ -345,7 +356,7 @@ function PlannedNote({ title: x, template }: { title: AudibleTitle; template?: s
     ) : (
       <span className="text-[12.5px] text-muted-foreground">{t('audible.planned.override')}</span>
     );
-  const line = plannedLine(x, template);
+  const line = plannedLine(x, template, i18n.resolvedLanguage ?? 'en');
   if (!line) return null;
   const text = (
     <span className="[overflow-wrap:anywhere]">
@@ -370,9 +381,51 @@ function PlannedNote({ title: x, template }: { title: AudibleTitle; template?: s
           {t('audible.planned.openBook')}
         </Link>
       ) : null}
+      {line.elsewhere ? <PutThere title={x} elsewhere={line.elsewhere} backups={backups} /> : null}
       {line.stale ? (
         <span className="text-muted-foreground">{t('audible.planned.staleTemplate')}</span>
       ) : null}
+    </span>
+  );
+}
+
+/**
+ * "Put it there" (bridge#67): one click sets the title's destination to a
+ * series folder that already holds its series, one button per folder (each
+ * naming its folder when there are several). None for a folder whose
+ * destination the plan can't show (a template's): Destination... sets one.
+ */
+function PutThere({
+  title: x,
+  elsewhere,
+  backups,
+}: {
+  title: AudibleTitle;
+  elsewhere: NonNullable<PlannedLine['elsewhere']>;
+  backups: Backups;
+}) {
+  const { t } = useTranslation();
+  const name = titleName(x);
+  const busy = backups.isBusy(x);
+  const offers = elsewhere.flatMap(({ folder, dest }) => (dest ? [{ folder, dest }] : []));
+  if (offers.length === 0) return null;
+  return (
+    <span className="flex flex-wrap gap-2">
+      {offers.map(({ folder, dest }) => (
+        <Button
+          key={folder}
+          size="sm"
+          variant="outline"
+          disabled={busy}
+          onClick={() => void backups.putThere(x, dest)}
+          aria-label={t('audible.planned.putThereLabel', { name, folder })}
+        >
+          <FolderInput aria-hidden="true" />
+          {offers.length > 1
+            ? t('audible.planned.putIn', { folder })
+            : t('audible.planned.putThere')}
+        </Button>
+      ))}
     </span>
   );
 }

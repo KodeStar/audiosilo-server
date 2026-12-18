@@ -33,6 +33,7 @@ import {
   onServer,
   maybeHere,
   plannedLine,
+  elsewhereDest,
   plannedPlaceholder,
   pollTarget,
   reasonKey,
@@ -1469,6 +1470,78 @@ describe('unmatched titles, explained', () => {
     // A destination of the admin's own replaces the plan.
     expect(plannedLine({ planned: plan(), dest_path: 'Mine/Book.m4b' }, '')).toBeNull();
     expect(plannedPlaceholder({ planned: plan() })).toBe(plan().path);
+  });
+
+  it('says where the series already is, with each folder as a destination (bridge#67)', () => {
+    const newSeries = plan({
+      path: 'Real Name/Rivers of London/RL02 - Moon over Soho/Moon over Soho.m4b',
+      kind: 'series_new',
+      siblings: 0,
+      state: 'new',
+    });
+    expect(
+      plannedLine(
+        {
+          planned: { ...newSeries, series_elsewhere: ['Ben Aaronovitch/Rivers of London'] },
+          dest_path: '',
+        },
+        '',
+      ),
+    ).toEqual({
+      key: 'audible.planned.seriesElsewhere',
+      values: { path: newSeries.path, folder: 'Ben Aaronovitch/Rivers of London' },
+      warn: true,
+      stale: false,
+      elsewhere: [
+        {
+          folder: 'Ben Aaronovitch/Rivers of London',
+          dest: 'Ben Aaronovitch/Rivers of London/RL02 - Moon over Soho/Moon over Soho.m4b',
+        },
+      ],
+    });
+    // Several folders are listed in the language's words, each its own destination.
+    const two = plannedLine(
+      { planned: { ...newSeries, series_elsewhere: ['A/Rivers', 'B/Rivers'] }, dest_path: '' },
+      '',
+      'en',
+    );
+    expect(two?.values.folder).toBe('A/Rivers and B/Rivers');
+    expect(two?.elsewhere?.map((e) => e.dest)).toEqual([
+      'A/Rivers/RL02 - Moon over Soho/Moon over Soho.m4b',
+      'B/Rivers/RL02 - Moon over Soho/Moon over Soho.m4b',
+    ]);
+    // An empty list (or none, an older Bridge's) is today's line.
+    expect(
+      plannedLine({ planned: { ...newSeries, series_elsewhere: [] }, dest_path: '' }, '')?.key,
+    ).toBe('audible.planned.newAuthor');
+    // A place already taken, or a plan that failed, says that first.
+    expect(
+      plannedLine(
+        {
+          planned: plan({ state: 'exists', conflict: 'audio', series_elsewhere: ['A/Rivers'] }),
+          dest_path: '',
+        },
+        '',
+      )?.key,
+    ).toBe('audible.planned.exists.audio');
+    // The admin's own destination wins: no line.
+    expect(
+      plannedLine(
+        { planned: { ...newSeries, series_elsewhere: ['A/Rivers'] }, dest_path: 'Mine/B.m4b' },
+        '',
+      ),
+    ).toBeNull();
+    // It needs a look.
+    expect(
+      needsLook(title({ match: null, planned: { ...newSeries, series_elsewhere: ['A/R'] } }), ''),
+    ).toBe(true);
+    // A template's path doesn't show where its series folder ends: no one-click destination.
+    expect(elsewhereDest('A/Rivers', { path: newSeries.path, template: '{Author}/{Title}' })).toBe(
+      null,
+    );
+    // Nor does a path with no book folder below a series folder.
+    expect(elsewhereDest('A/Rivers', { path: 'Real Name/Moon/Moon.m4b', template: '' })).toBe(null);
+    expect(elsewhereDest('A/Rivers', { path: '', template: '' })).toBe(null);
     expect(plannedPlaceholder({ planned: null })).toBe('Author/Series/Title.m4b');
     expect(reasonKey('contested')).toBeNull();
     expect(reasonKey('no_candidate')).toBe('audible.reason.other');
@@ -1548,6 +1621,108 @@ describe('unmatched titles, explained', () => {
     const field = within(dialog).getByRole('textbox');
     expect(field).toHaveAttribute('placeholder', plan().path);
     expect(field).toHaveValue('');
+  });
+
+  it('says where the series already is and puts it there in one click (bridge#67)', async () => {
+    const path = 'Real Name/Rivers of London/RL02 - Moon over Soho/Moon over Soho.m4b';
+    const elsewhere = (folders: string[], over: Partial<AudiblePlan> = {}) =>
+      plan({
+        path,
+        kind: 'series_new',
+        siblings: 0,
+        state: 'new',
+        series_elsewhere: folders,
+        ...over,
+      });
+    const calls = mockFetch(
+      routes(true, {
+        'GET /admin/audible/titles': {
+          body: {
+            titles: [
+              title({ match: null, planned: elsewhere(['Ben Aaronovitch/Rivers of London']) }),
+              title({
+                asin: 'B000000002',
+                title: 'Whispers Under Ground',
+                match: null,
+                planned: elsewhere(['A/Rivers of London', 'B/Rivers of London']),
+              }),
+              title({
+                asin: 'B000000003',
+                title: 'Broken Homes',
+                match: null,
+                planned: elsewhere(['A/Rivers of London'], { template: '{Author}/{Title}' }),
+              }),
+            ],
+            next: '',
+          },
+        },
+        'PATCH /admin/audible/titles/acct0001/B000000001': (req) => ({
+          body: title({ match: null, ...(req.body as object) }),
+        }),
+        'PATCH /admin/audible/titles/acct0001/B000000002': {
+          status: 400,
+          body: {
+            error: 'invalid: dest_path: at most 1024 bytes',
+            code: 'invalid_dest_path',
+            reason: 'title',
+          },
+        },
+      }),
+    );
+    renderApp('/server?topic=audible');
+    const list = await screen.findByRole('list', { name: 'Audible titles' });
+    const rows = within(list).getAllByRole('listitem');
+    expect(
+      within(rows[0]).getByText(
+        `Will go to ${path}, but the series is already in Ben Aaronovitch/Rivers of London`,
+        { exact: false },
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(rows[1]).getByText(
+        /the series is already in A\/Rivers of London and B\/Rivers of London/,
+      ),
+    ).toBeInTheDocument();
+    // Several folders: one button each, naming its folder.
+    expect(
+      within(rows[1]).getByRole('button', {
+        name: 'Put Whispers Under Ground in A/Rivers of London',
+      }),
+    ).toHaveTextContent('Put it in A/Rivers of London');
+    expect(
+      within(rows[1]).getByRole('button', {
+        name: 'Put Whispers Under Ground in B/Rivers of London',
+      }),
+    ).toBeInTheDocument();
+    // A template's plan warns, with no one-click destination.
+    expect(
+      within(rows[2]).getByText(/the series is already in A\/Rivers of London/),
+    ).toBeInTheDocument();
+    expect(within(rows[2]).queryByRole('button', { name: /^Put / })).not.toBeInTheDocument();
+
+    const user = userEvent.setup();
+    const put = within(rows[0]).getByRole('button', {
+      name: 'Put The Final Empire in Ben Aaronovitch/Rivers of London',
+    });
+    expect(put).toHaveTextContent('Put it there');
+    await user.click(put);
+    await waitFor(() =>
+      expect(
+        calls.find((c) => c.method === 'PATCH' && c.path.includes('B000000001'))?.body,
+      ).toEqual({
+        dest_path: 'Ben Aaronovitch/Rivers of London/RL02 - Moon over Soho/Moon over Soho.m4b',
+      }),
+    );
+    // The answer has the destination: the row says so, the warning goes.
+    expect(await within(rows[0]).findByText(/checked when the backup starts/)).toBeInTheDocument();
+    expect(within(rows[0]).queryByText(/the series is already in/)).not.toBeInTheDocument();
+    // A refusal is a toast.
+    await user.click(
+      within(rows[1]).getByRole('button', {
+        name: 'Put Whispers Under Ground in B/Rivers of London',
+      }),
+    );
+    expect(await screen.findByText("Couldn't set the destination")).toBeInTheDocument();
   });
 
   it('explains a contested title, with its book and the other titles on it', async () => {

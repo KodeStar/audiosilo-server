@@ -1,7 +1,14 @@
 import type { TFunction } from 'i18next';
-import type { AudibleAccount, AudibleTitle, AudibleTitleState, BridgeJob } from '@/api/types';
+import type {
+  AudibleAccount,
+  AudiblePlan,
+  AudibleTitle,
+  AudibleTitleState,
+  BridgeJob,
+} from '@/api/types';
 import type { StatusTone } from '@/components/status-text';
 import { failureCode, num, text } from '@/features/bridge/bridge-model';
+import { formatList } from '@/lib/format';
 import { relParent } from '@/lib/paths';
 
 // Audible (Bridge Phase 4a): the accounts the Bridge signed in to and the titles
@@ -270,6 +277,31 @@ export interface PlannedLine {
   stale: boolean;
   /** The book already at the destination, which may be this title (maybeHere). */
   book?: { library_id: number; path: string };
+  /**
+   * The series folders already holding its series (series_elsewhere), each
+   * with the destination "Put it there" sets: the plan's book folder and file
+   * inside it, null when the plan's path doesn't show them (elsewhereDest).
+   */
+  elsewhere?: { folder: string; dest: string | null }[];
+}
+
+/**
+ * The destination that puts a planned backup in folder, another series folder
+ * holding its series: the plan's own book folder and file name inside it
+ * ("Pen Name/Series" + "Real Name/Series/RS02 - Title/Title.m4b" ->
+ * "Pen Name/Series/RS02 - Title/Title.m4b"). Only for the automatic placement,
+ * whose path is author/series/book folder/file: a template's path may not
+ * show where its series folder ends, so null (the admin sets one with
+ * Destination...). Null too for a plan with no such path.
+ */
+export function elsewhereDest(
+  folder: string,
+  p: Pick<AudiblePlan, 'path' | 'template'>,
+): string | null {
+  if (p.template) return null;
+  const segs = p.path.split('/');
+  if (segs.length < 4 || segs.some((s) => !s)) return null;
+  return [folder, ...segs.slice(-2)].join('/');
 }
 
 /**
@@ -298,12 +330,14 @@ export function maybeHere(
 /**
  * A title's planned destination as one line, null when there is none or the
  * admin set a destination of their own (checked when the backup starts).
- * template is the account's current one (undefined when unknown).
+ * template is the account's current one (undefined when unknown); lang lists
+ * the series folders elsewhere.
  */
 export function plannedLine(
   x: Pick<AudibleTitle, 'planned' | 'dest_path'> &
     Partial<Pick<AudibleTitle, 'match' | 'rejected'>>,
   template: string | undefined,
+  lang = 'en',
 ): PlannedLine | null {
   const p = x.planned;
   if (!p || x.dest_path) return null;
@@ -326,6 +360,15 @@ export function plannedLine(
     const conflict = p.conflict === 'book' || p.conflict === 'audio' ? p.conflict : 'file';
     return line(`audible.planned.exists.${conflict}`, {}, true);
   }
+  // The series is already in other author folders, which the Bridge didn't
+  // place it beside (bridge#67: a pen name, or another author's series of the
+  // same name): say where, and offer each as the destination.
+  const folders = p.series_elsewhere ?? [];
+  if (folders.length > 0)
+    return {
+      ...line('audible.planned.seriesElsewhere', { folder: formatList(folders, lang) }, true),
+      elsewhere: folders.map((folder) => ({ folder, dest: elsewhereDest(folder, p) })),
+    };
   if (p.kind === 'series_existing' && p.siblings > 0)
     return line('audible.planned.seriesExisting', { count: p.siblings });
   // A new top folder (with the automatic placement, the author's) or a new

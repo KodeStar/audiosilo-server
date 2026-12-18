@@ -3658,6 +3658,12 @@ export interface AudiblePlan {
   conflict: string;
   /** The account template the plan used ("" = the automatic placement). */
   template: string;
+  /**
+   * Library-relative series folders ("Author/Series") already holding its
+   * series under another author folder, which the Bridge didn't place it
+   * beside (bridge#67); at most 5, absent when none or from an older Bridge.
+   */
+  series_elsewhere?: string[];
 }
 
 /** catalog.AudibleContest: a contested title's book and the account's other titles on it. */

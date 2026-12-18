@@ -5010,12 +5010,14 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   no match keeps the match Undo accepted (`audibleUndo`, in memory; a restart loses it and the next poll matches
   again), so the poll neither drops it nor lets a policy back up a book already here. A title the final call marks
   `gone` loses its plan. **Planned**: each title of the PUT may carry `planned {library_id, path, file, kind, siblings, state,
-  conflict, template}` (the Bridge plans the backup's place during `audible.poll`; placement rules and the disk check
+  conflict, template, series_elsewhere?}` (the Bridge plans the backup's place during `audible.poll`; placement rules and the disk check
   are its own, the server never previews one), checked strictly by `checkAudiblePlan`: library > 0, `path` a clean
   relative file path within `MaxPathBytes` and `file` a name with no `/` (both `""` only when `state` is `error`),
   `kind` `series_existing`|`series_new`|`standalone` (`""` only for `error`), `state` `new`|`joins`|`exists`|`error`,
   `siblings` 0..100000, `template` within `bridge.MaxAudibleTemplate`, `conflict` `file`|`book`|`audio`|`""`, or for
-  `error` the reason (cleaned and bounded); anything else is 400 `invalid_request` for the whole call, bar a `path`
+  `error` the reason (cleaned and bounded), `series_elsewhere` (omitempty, bridge#67: the series folders already
+  holding its series under another author folder, which the Bridge didn't place it beside) at most 5 clean
+  library-relative folders (`maxAudibleElsewhere`, `cleanLibPath`); anything else is 400 `invalid_request` for the whole call, bar a `path`
   over `MaxPathBytes` (Audible's long text through a template; the Bridge bounds no length), stored as an `error` plan
   instead. The list shows it only while the account is mapped to the plan's library (a paused or remapped account
   shows none until its next poll). **Contested**: `contested_path` (input only, omitempty: a clean book path or `.`, `bridgeBookPath`) is the
@@ -5033,7 +5035,10 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   "(planned at the last check)", warning tone on `exists` or `error`, and on a plan that starts a new top
   folder (`state` `new`: a new author folder with the automatic placement, a new folder with a template) or a
   new series (`series_new`), where the Bridge most likely missed one the library has under another spelling
-  (server#372), a note when the plan's template differs from
+  (server#372); a plan with `series_elsewhere` (after `error` and `exists`) warns "Will go to {path}, but the series
+  is already in {folder}" (the folders as a list) with Put it there per folder (several: "Put it in {folder}"), one
+  PATCH setting `dest_path` to the folder plus the plan's book folder and file (`elsewhereDest`; none for a
+  template's plan, whose path doesn't show where its series folder ends), a note when the plan's template differs from
   the account's now, and "Your destination is checked when the backup starts" instead while a `dest_path` is set,
   or, in warning tone and in Needs a look (`needsLook`), that it is no longer valid while `dest_invalid`;
   Destination...'s placeholder is the planned path, never its value (`plannedPlaceholder`). `ReasonNote`: `contested`
