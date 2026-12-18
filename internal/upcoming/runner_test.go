@@ -1595,10 +1595,7 @@ func TestRunnerUnchangedRunWritesNoItems(t *testing.T) {
 	f.expanse("2011", "2012", "2026-12-01")
 	f.book(t, f.lib, "The Expanse", 1, "A1", "e1")
 	// A book held by position: its hold is stored once, then not again.
-	if _, err := f.cat.UpsertBook(context.Background(), &catalog.Book{LibraryID: f.lib.ID, RelPath: "The Expanse/two",
-		Title: "two", Author: "A", Series: "The Expanse", SeriesIndex: 2, AddedAt: "2020-01-01"}); err != nil {
-		t.Fatal(err)
-	}
+	f.plain(t, f.lib, "The Expanse/two", "two", "The Expanse", 2)
 	if err := f.run(t); err != nil {
 		t.Fatal(err)
 	}

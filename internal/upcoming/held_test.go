@@ -130,11 +130,12 @@ func TestRunnerTitleHeldReleaseNotAnnounced(t *testing.T) {
 		if err := f.run(t); err != nil {
 			t.Fatal(err)
 		}
-		if got := f.announcedIDs(); copyHeld != (len(got) == 0) {
-			t.Fatalf("copy held %v: announced %v", copyHeld, got)
+		want := []string{"w8"}
+		if copyHeld {
+			want = nil
 		}
-		if !copyHeld && !slices.Equal(f.announcedIDs(), []string{"w8"}) {
-			t.Fatalf("announced %v, want w8", f.announcedIDs())
+		if got := f.announcedIDs(); !slices.Equal(got, want) {
+			t.Fatalf("copy held %v: announced %v, want %v", copyHeld, got, want)
 		}
 	}
 }

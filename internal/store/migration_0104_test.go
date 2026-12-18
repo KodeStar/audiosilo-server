@@ -25,12 +25,6 @@ func TestMigration0104UpcomingHeld(t *testing.T) {
 	if got := lines(t, db, `SELECT library_id || ':' || work_id FROM upcoming_items`); !slices.Equal(got, []string{"1:w8"}) {
 		t.Fatalf("items kept %v", got)
 	}
-	exec2 := func(q string) {
-		t.Helper()
-		if _, err := db.writer.ExecContext(t.Context(), q); err != nil {
-			t.Fatalf("%s: %v", q, err)
-		}
-	}
 	rows := func() []string {
 		return lines(t, db, `SELECT library_id || ':' || series_key || ':' || path || ':' || work_id
 		  FROM upcoming_held ORDER BY library_id, path, work_id`)
@@ -38,7 +32,7 @@ func TestMigration0104UpcomingHeld(t *testing.T) {
 	if got := rows(); len(got) != 0 {
 		t.Fatalf("held before a run %v", got)
 	}
-	exec2(`INSERT INTO upcoming_held(library_id, series_key, path, work_id) VALUES
+	mustExec(t, db.writer, `INSERT INTO upcoming_held(library_id, series_key, path, work_id) VALUES
 	  (1,'wimpy','a/hard luck','w8'), (1,'wimpy','a/hard luck','w8b'), (2,'wimpy','b/eight','w8')`)
 	if _, err := db.writer.ExecContext(t.Context(),
 		`INSERT INTO upcoming_held(library_id, series_key, path, work_id) VALUES (1,'wimpy','a/hard luck','w8')`); err == nil {
@@ -47,7 +41,7 @@ func TestMigration0104UpcomingHeld(t *testing.T) {
 	if got := lines(t, db, `SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_upcoming_held_work'`); len(got) != 1 {
 		t.Fatalf("index %v", got)
 	}
-	exec2(`DELETE FROM libraries WHERE id = 1`)
+	mustExec(t, db.writer, `DELETE FROM libraries WHERE id = 1`)
 	if got := rows(); !slices.Equal(got, []string{"2:wimpy:b/eight:w8"}) {
 		t.Fatalf("after library 1 went %v", got)
 	}
