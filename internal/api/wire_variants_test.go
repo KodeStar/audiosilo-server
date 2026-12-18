@@ -34,7 +34,6 @@ func wireVariantCases(t *testing.T, m *wireMainEnv) []wireCase {
 	f := newWireFoldersEnv(t)
 	c := newWireCopiesEnv(t)
 	p := newWireEpisodeEnv(t)
-	ps := newWirePodcastShowsEnv(t)
 	s := newWireDivergedEnv(t)
 	u := newWireUnmatchedEnv(t)
 	b := newWireBundleEnv(t)
@@ -137,7 +136,7 @@ func wireVariantCases(t *testing.T, m *wireMainEnv) []wireCase {
 			types: wireBookTypes},
 		{name: "podcast-shows", route: "GET /api/v1/libraries/{id}/podcasts (X-AudioSilo-Client: a current player; a followed show whose last check failed after one that found new episodes)",
 			body: func(t *testing.T) string {
-				resp, b := ps.doHeaders(t, "GET", podcastRoute(ps.lib.ID, "podcasts"), ps.userTok, "", podcastHeaders())
+				resp, b := p.doHeaders(t, "GET", podcastRoute(p.lib.ID, "podcasts"), p.userTok, "", podcastHeaders())
 				if resp.StatusCode != http.StatusOK {
 					t.Fatalf("shows = %d %s", resp.StatusCode, b)
 				}
@@ -358,23 +357,17 @@ func newWireCopiesEnv(t *testing.T) wireTarget {
 	return wireTarget{env: e, url: "/api/v1/search?q=hobbit", tok: adminSession(t, e)}
 }
 
-// wireEpisodeEnv: the podcast fixture show (podcastEnv) and one of its episodes.
+// wireEpisodeEnv: the podcast fixture show (podcastEnv) and one of its
+// episodes. Its listener follows the show, and a check that found two new
+// episodes was followed by one that failed, so the show's status carries every
+// field (the podcast-shows golden). Poll folds touch only the feed's status,
+// never an episode's fetch state, so the item-episode golden is unchanged.
 type wireEpisodeEnv struct {
 	*bridgeEnv
 	episode string
 }
 
 func newWireEpisodeEnv(t *testing.T) *wireEpisodeEnv {
-	t.Helper()
-	b, _, f := podcastEnv(t, false)
-	return &wireEpisodeEnv{bridgeEnv: b, episode: f.Episodes[1].Path}
-}
-
-// newWirePodcastShowsEnv: the podcast fixture show (podcastEnv), followed by
-// its listener, after a check that found two new episodes and a later one that
-// failed, so its status carries every field: the last success, the next check,
-// the error and the count (new_episodes) the failure keeps.
-func newWirePodcastShowsEnv(t *testing.T) *bridgeEnv {
 	t.Helper()
 	b, uid, f := podcastEnv(t, false)
 	ctx := context.Background()
@@ -392,7 +385,7 @@ func newWirePodcastShowsEnv(t *testing.T) *bridgeEnv {
 			t.Fatal(err)
 		}
 	}
-	return b
+	return &wireEpisodeEnv{bridgeEnv: b, episode: f.Episodes[1].Path}
 }
 
 // wireDivergedEnv: sam's phone listened to Unsouled (then carried on from

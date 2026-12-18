@@ -34,10 +34,9 @@ type PodcastStatus struct {
 	// (podcast_feed_state.secret_missing; server#219).
 	SecretMissing bool `json:"secret_missing"`
 	// NewEpisodes: how many episodes the last successful check added to the
-	// feed (0 when it found nothing new), as the Bridge reported it, so a
-	// follower's Check can say so before the re-index shows them; null until a
-	// check by a v2.8.0 server, and after a success reporting no count
-	// (podcast_feed_state.last_new_episodes, frontend#466).
+	// feed, as the Bridge reported it, so a follower's Check can say so before
+	// the re-index shows them; null when no check reported one
+	// (podcast_feed_state.last_new_episodes; CONVENTIONS.md Podcasts, frontend#466).
 	NewEpisodes *int `json:"new_episodes"`
 }
 type PodcastShow struct {
@@ -1238,18 +1237,17 @@ func (c *Catalog) FoldPodcastJob(ctx context.Context, j bridge.Job) error {
 	return err
 }
 
-// newEpisodes is the count a successful check's outcome stores as
-// last_new_episodes: 0 for a 304 (the feed unchanged, whatever the result
-// says), the Bridge's count otherwise, and nil (NULL) when it reports none or
-// one no check can add (below 0).
-func newEpisodes(o bridge.PodcastOutcome) any {
+// newEpisodes is a successful check's last_new_episodes: 0 for a 304 (the
+// feed unchanged, whatever the result says), else the Bridge's count, nil
+// (NULL) for none or one below 0.
+func newEpisodes(o bridge.PodcastOutcome) *int {
 	switch {
 	case o.Status == http.StatusNotModified:
-		return 0
+		return new(int)
 	case o.NewEpisodes == nil || *o.NewEpisodes < 0:
 		return nil
 	}
-	return *o.NewEpisodes
+	return o.NewEpisodes
 }
 
 // bridgeReachedFeeds reports whether a scheduled poll's network-class failure
