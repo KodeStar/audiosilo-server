@@ -64,6 +64,10 @@ type Series struct {
 	ID      string
 	Name    string
 	Members []catalog.MetaSeriesMember
+	// unproven is a series borrowed from other libraries (sharedWith) whose
+	// books show nothing of how it counts (numbering): a book holds its titled
+	// work on it, none by position.
+	unproven bool
 }
 
 // bookNumber is a title's trailing "Book <n>" ("(Book 8)", ", Book #8.",
@@ -363,19 +367,40 @@ func workSpans(members []catalog.MetaSeriesMember) map[string]span {
 
 // numberedAlike reports whether a series whose works sit at workSpan numbers
 // the owned books as their local series does: no book of a known work it
-// numbers is filed at another position. One that numbers them otherwise (a
+// numbers is filed at another position, and, when it numbers any such book,
+// one of them is filed at the same position (a book filed at none says
+// nothing of how the series counts). One that numbers them otherwise (a
 // second community series of the local series' name counting from another
-// start: Dune is 1 in Herbert's six, 7 in one of the whole universe) is not
-// where a book's position places it, so a book placed there by its position
-// alone holds nothing of it in Classify's held, which other series and
-// libraries then read (its items keep the position rule).
+// start: Dune is 1 in Herbert's six, 7 in one of the whole universe), or that
+// nothing shows to number them alike, is not where a book's position places
+// it, so a book placed there by its position alone holds nothing of it in
+// Classify's held, which other series and libraries then read (its items keep
+// the position rule). A series numbering none of the known books has nothing
+// to compare, and is taken as numbering them alike.
 func numberedAlike(workSpan map[string]span, owned []OwnedBook) bool {
+	numbers, agrees, otherwise := numbering(workSpan, owned)
+	return !otherwise && (!numbers || agrees)
+}
+
+// numbering is the evidence numberedAlike weighs: whether the series numbers a
+// book of a known work at all, whether one such book is filed at the same
+// position, and whether one is filed at another.
+func numbering(workSpan map[string]span, owned []OwnedBook) (numbers, agrees, otherwise bool) {
 	for _, b := range owned {
-		if sp, ok := workSpan[b.WorkID]; ok && b.WorkID != "" && b.Position > 0 && !samePos(sp.start, b.Position) {
-			return false
+		sp, ok := workSpan[b.WorkID]
+		if !ok || b.WorkID == "" {
+			continue
+		}
+		numbers = true
+		if b.Position > 0 {
+			if samePos(sp.start, b.Position) {
+				agrees = true
+			} else {
+				otherwise = true
+			}
 		}
 	}
-	return true
+	return numbers, agrees, otherwise
 }
 
 // classifyOne is Classify on one series: its items, and per owned book the
@@ -407,7 +432,7 @@ func classifyOne(s Series, owned []OwnedBook, ownedWorks map[string]bool, titled
 		}
 	}
 	// What each book's place holds beyond its own work.
-	alike := numberedAlike(workSpan, owned)
+	alike := !s.unproven && numberedAlike(workSpan, owned)
 	bookHeld := make([][]string, len(owned))
 	for _, m := range members {
 		sp, ok := workSpan[m.WorkID]

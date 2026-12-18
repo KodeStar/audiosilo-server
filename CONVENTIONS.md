@@ -898,7 +898,8 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   work key names it or one the last classification placed on it by title or position (`upcoming_held`,
   server#678: `Classify`'s per-book `held`, beyond the book's own work; a range held only by several books
   together is no one book's, and a book placed by its position alone holds nothing on a series that numbers
-  its local series otherwise, a book of a known work filed elsewhere there, `numberedAlike`), one row per work, a
+  its local series otherwise (a book of a known work filed elsewhere there, or none of the known works it
+  numbers filed at a number at all: `numberedAlike`)), one row per work, a
   preorder whose date has passed reads as released; preorders soonest first, releases newest first, then
   missing by series name and position; `status` `ok`, `pending` before any success, `stale` after 48 h
   without one). **The job**: the first run an hour after the start (or the last success plus a day), then
@@ -945,9 +946,10 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   (one row per local series, book and work it holds by title or position; every run's step (5) rewrites
   the series whose holds changed and forgets those of a series gone; a local series with no community
   series of its own read is placed, for its holds alone, on those the same series key is in other
-  libraries whose books share an author with its own and that number those books alike (`sharedWith`,
-  `sameAuthor`, `numberedAlike`: the key is the name alone, so a same-named series by someone else hides
-  nothing): no items of its own, its holds still count
+  libraries whose books share an author with its own and that number none of those books otherwise
+  (`sharedWith`, `sameAuthor`, `numbering`: the key is the name alone, so a same-named series by someone
+  else hides nothing; one no library's books show numbered alike, filed at no number, places by title
+  alone): no items of its own, its holds still count
   for a caller who also sees the series there;
   read joined to `books`, so a removed book holds nothing); the run's status is
   `server_state('upcoming')` (`metadata.upcoming_status` in the settings envelope, read only).

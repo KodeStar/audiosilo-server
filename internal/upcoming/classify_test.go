@@ -284,7 +284,7 @@ func TestClassifyHeldByTitleOrPosition(t *testing.T) {
 		{WorkID: "box", Position: "8-10", Title: "Box Set", ReleaseDate: "2016"},
 	}}
 	owned := []OwnedBook{
-		{WorkID: "w7"}, // known: holds the edition beside it, not itself
+		{WorkID: "w7", Position: 7}, // known: holds the edition beside it, not itself
 		{Title: "Diary of a Wimpy Kid: Hard Luck (Book 8)", Series: "Diary of a Wimpy Kid"}, // by title
 		{Position: 9}, // by position
 		{WorkID: "elsewhere", Matched: true, Position: 10},        // matched to a work the series doesn't list
@@ -336,6 +336,13 @@ func TestClassifyHeldNotByPositionOnAnotherNumbering(t *testing.T) {
 	_, held = Classify([]Series{sa, cosmere}, []OwnedBook{{Position: 4}}, now, 90)
 	if !slices.Equal(held[0], []string{"w4", "m3"}) {
 		t.Fatalf("held = %v, want [[w4 m3]]", held)
+	}
+	// A known book filed with no number says nothing of how a series that
+	// numbers it counts: the Cosmere's 4 is not held by book 4's position, nor
+	// the Stormlight's.
+	_, held = Classify([]Series{sa, cosmere}, []OwnedBook{{WorkID: "w1"}, {Position: 4}}, now, 90)
+	if !slices.Equal(held[0], []string{"w1b"}) || len(held[1]) != 0 {
+		t.Fatalf("held = %v, want [[w1b] []]", held)
 	}
 }
 

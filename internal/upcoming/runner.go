@@ -1175,10 +1175,13 @@ func (r *Runner) classify(ctx context.Context, locals []*localSeries, works map[
 				j = len(shared[l.key]) - 1
 			}
 			// A series this library numbers otherwise (numberedAlike) places no
-			// other library's book by its position.
-			if !numberedAlike(workSpans(s.Members), o.owned) {
-				shared[l.key][j].otherwise = true
-			}
+			// other library's book; one no library shows numbering alike places
+			// them by title alone (its books filed at no number say nothing).
+			numbers, agrees, otherwise := numbering(workSpans(s.Members), o.owned)
+			sh := &shared[l.key][j]
+			sh.otherwise = sh.otherwise || otherwise
+			sh.numbers = sh.numbers || numbers
+			sh.agrees = sh.agrees || agrees
 			for _, b := range l.books {
 				if b.Author != "" && !slices.Contains(shared[l.key][j].authors, b.Author) {
 					shared[l.key][j].authors = append(shared[l.key][j].authors, b.Author)
@@ -1245,12 +1248,13 @@ func (r *Runner) classify(ctx context.Context, locals []*localSeries, works map[
 }
 
 // sharedSeries is a community series a library's local series resolved to,
-// with the author credits of that local series' books, and whether one such
-// local series numbers its books otherwise (numberedAlike).
+// with the author credits of that local series' books, and what those local
+// series show of how it numbers their books (numbering): one numbering them
+// otherwise, any numbering one at all, any filing one where it does.
 type sharedSeries struct {
 	Series
-	authors   []string
-	otherwise bool
+	authors                    []string
+	otherwise, numbers, agrees bool
 }
 
 // sharedWith is the community series of the same series key in the other
@@ -1259,6 +1263,8 @@ type sharedSeries struct {
 // by someone else holds nothing of it (the name is all the key compares), and
 // that number the books as those libraries do (numberedAlike), so one of two
 // series of that name counting from another start places none of l's books.
+// One that no library shows numbering alike (its books filed at no number)
+// places l's books by title alone (Series.unproven).
 func sharedWith(l *localSeries, shared []sharedSeries) []Series {
 	var out []Series
 	for _, sh := range shared {
@@ -1268,7 +1274,9 @@ func sharedWith(l *localSeries, shared []sharedSeries) []Series {
 		if slices.ContainsFunc(l.books, func(b catalog.UpcomingBook) bool {
 			return slices.ContainsFunc(sh.authors, func(a string) bool { return sameAuthor(a, b.Author) })
 		}) {
-			out = append(out, sh.Series)
+			s := sh.Series
+			s.unproven = sh.numbers && !sh.agrees
+			out = append(out, s)
 		}
 	}
 	return out

@@ -118,6 +118,49 @@ func TestListHeldElsewhereByTitleOrPosition(t *testing.T) {
 	}
 }
 
+// A community series another library's books are filed in at no number
+// shows nothing of how it counts: a book elsewhere still holds its titled work
+// there, but none by its position alone.
+func TestListHeldElsewhereUnnumbered(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, title string
+		pos         float64
+		want        []string
+	}{
+		{"title", "Diary of a Wimpy Kid: Hard Luck (Book 8)", 0, nil},
+		{"position", "Untitled audiobook", 8, []string{"w8"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			f.wimpy("2013")
+			a := f.lib
+			b := f.library(t, "B")
+			f.plain(t, a, "Wimpy/8", tc.title, "Diary of a Wimpy Kid", tc.pos)
+			for _, n := range []int{7, 9} {
+				asin := fmt.Sprintf("A%d", n)
+				if _, err := f.cat.UpsertBook(context.Background(), &catalog.Book{LibraryID: b.ID,
+					RelPath: fmt.Sprintf("Wimpy/%d", n), Title: fmt.Sprintf("Wimpy %d", n), Author: "A",
+					Series: "Diary of a Wimpy Kid", ASIN: asin, AddedAt: "2020-01-01"}); err != nil {
+					t.Fatal(err)
+				}
+				f.md.works[asin] = fmt.Sprintf("w%d", n)
+			}
+			if err := f.run(t); err != nil {
+				t.Fatal(err)
+			}
+			if got := f.listed(t, catalog.Scope{LibraryID: b.ID, AllowAll: true}); !slices.Equal(got, []string{"w8"}) {
+				t.Fatalf("seeing B alone: listed %v, want w8", got)
+			}
+			both := []catalog.Scope{{LibraryID: a.ID, AllowAll: true}, {LibraryID: b.ID, AllowAll: true}}
+			if got := f.listed(t, both...); !slices.Equal(got, tc.want) {
+				t.Fatalf("seeing both libraries: listed %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 // A local series placed on another library's community series by its name
 // alone holds there only by an author the two share: a same-named series by
 // someone else hides no release, a credit written another way still holds.
