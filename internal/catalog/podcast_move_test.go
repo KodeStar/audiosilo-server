@@ -720,3 +720,52 @@ func TestPodcastShowIDs(t *testing.T) {
 		t.Fatalf("ids %v %v", ids, err)
 	}
 }
+
+// A check's count of new episodes (status.new_episodes) is the last
+// successful check's: set by a done poll, 0 for a 304 whatever the result
+// says, null for a result with none (the fixture's poll, an older Bridge's) or
+// a count below 0, kept by a failed check, and carried by a show's move.
+func TestPodcastCheckNewEpisodes(t *testing.T) {
+	fx := newRenameFixture(t)
+	show := "Example Show"
+	id := int64(20)
+	fold := func(state, result string) {
+		t.Helper()
+		id++
+		j := bridge.Job{ID: id, Kind: bridge.KindPodcastPoll, LibraryID: &fx.lib, Path: &show, State: state,
+			Params: json.RawMessage(`{"show_id":"` + fx.id + `"}`), Result: json.RawMessage(result)}
+		if err := fx.c.FoldPodcastJob(fx.ctx, j); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := func(at string, n *int) {
+		t.Helper()
+		got, err := fx.c.PodcastShow(fx.ctx, fx.lib, at, fx.ann)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (got.Status.NewEpisodes == nil) != (n == nil) || n != nil && *got.Status.NewEpisodes != *n {
+			t.Fatalf("%s: new_episodes %v, want %v", at, got.Status.NewEpisodes, n)
+		}
+	}
+	two, zero := 2, 0
+	want(show, nil)
+	done := `{"show_path":"Example Show","show_id":"` + fx.id + `","status":200,"etag":"e","next_poll_seconds":3600,`
+	fold(bridge.StateDone, done+`"new_episodes":2}`)
+	want(show, &two)
+	// Denied: a failure says nothing of the feed's episodes, so the count stays.
+	fold(bridge.StateFailed, `{"show_path":"Example Show","show_id":"`+fx.id+`","code":"timeout","message":"Timed out."}`)
+	want(show, &two)
+	if got, _ := fx.c.PodcastShow(fx.ctx, fx.lib, show, fx.ann); got.Status.Error == nil || got.Status.Error.Code != "timeout" {
+		t.Fatalf("the failure was not folded: %+v", got.Status)
+	}
+	fold(bridge.StateDone, `{"show_path":"Example Show","show_id":"`+fx.id+`","status":304,"etag":"e","next_poll_seconds":3600,"new_episodes":5}`)
+	want(show, &zero)
+	fold(bridge.StateDone, done+`"new_episodes":-1}`)
+	want(show, nil)
+	fold(bridge.StateDone, done+`"new_episodes":2}`)
+	if _, err := fx.c.MovePodcastShows(fx.ctx, fx.lib, []PodcastMove{{ShowID: fx.id, From: []string{show}, To: "Renamed"}}, false); err != nil {
+		t.Fatal(err)
+	}
+	want("Renamed", &two)
+}

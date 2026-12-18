@@ -1,0 +1,42 @@
+{
+  "route": "GET /api/v1/libraries/{id}/podcasts (X-AudioSilo-Client: a current player; a followed show whose last check failed after one that found new episodes)",
+  "shape": {
+    "shows": [
+      {
+        "author": "string",
+        "cover_version": "string",
+        "description": "string",
+        "episode_count": "number",
+        "explicit": "boolean",
+        "feed_host": "string",
+        "feed_url": "string",
+        "following": "boolean",
+        "language": "string",
+        "latest_published": "string",
+        "library_id": "number",
+        "link": "string",
+        "path": "string",
+        "podcast_guid": "string",
+        "private": "boolean",
+        "retention": {
+          "days": "number",
+          "keep": "number",
+          "mode": "string"
+        },
+        "status": {
+          "error": {
+            "code": "string",
+            "message": "string"
+          },
+          "last_checked": "string",
+          "last_success": "string",
+          "new_episodes": "number",
+          "next_check": "string",
+          "secret_missing": "boolean"
+        },
+        "title": "string",
+        "type": "string"
+      }
+    ]
+  }
+}

@@ -34,6 +34,7 @@ func wireVariantCases(t *testing.T, m *wireMainEnv) []wireCase {
 	f := newWireFoldersEnv(t)
 	c := newWireCopiesEnv(t)
 	p := newWireEpisodeEnv(t)
+	ps := newWirePodcastShowsEnv(t)
 	s := newWireDivergedEnv(t)
 	u := newWireUnmatchedEnv(t)
 	b := newWireBundleEnv(t)
@@ -134,6 +135,16 @@ func wireVariantCases(t *testing.T, m *wireMainEnv) []wireCase {
 			// podcast_fetching golden (TestPodcastStreamWireGolden).
 			empty: []string{"$.episode.fetch.bytes_total", "$.episode.fetch.request_id"},
 			types: wireBookTypes},
+		{name: "podcast-shows", route: "GET /api/v1/libraries/{id}/podcasts (X-AudioSilo-Client: a current player; a followed show whose last check failed after one that found new episodes)",
+			body: func(t *testing.T) string {
+				resp, b := ps.doHeaders(t, "GET", podcastRoute(ps.lib.ID, "podcasts"), ps.userTok, "", podcastHeaders())
+				if resp.StatusCode != http.StatusOK {
+					t.Fatalf("shows = %d %s", resp.StatusCode, b)
+				}
+				return b
+			},
+			keys:  []string{"handlePodcastShows"},
+			types: wireAt[catalog.PodcastShow]("$.shows[]")},
 		{name: "listening-sync-diverged", route: "POST /api/v1/me/listening/sync (a span from behind another device's place, and one refused)",
 			body:  s.watchSync,
 			types: wireAt[catalog.SyncAnswer]("$")},
@@ -357,6 +368,31 @@ func newWireEpisodeEnv(t *testing.T) *wireEpisodeEnv {
 	t.Helper()
 	b, _, f := podcastEnv(t, false)
 	return &wireEpisodeEnv{bridgeEnv: b, episode: f.Episodes[1].Path}
+}
+
+// newWirePodcastShowsEnv: the podcast fixture show (podcastEnv), followed by
+// its listener, after a check that found two new episodes and a later one that
+// failed, so its status carries every field: the last success, the next check,
+// the error and the count (new_episodes) the failure keeps.
+func newWirePodcastShowsEnv(t *testing.T) *bridgeEnv {
+	t.Helper()
+	b, uid, f := podcastEnv(t, false)
+	ctx := context.Background()
+	show := "Example Show"
+	if err := b.cat.FollowPodcast(ctx, uid, b.lib.ID, show, f.ShowID); err != nil {
+		t.Fatal(err)
+	}
+	for i, j := range []struct{ state, result string }{
+		{bridge.StateDone, `{"show_path":"Example Show","show_id":"` + f.ShowID + `","status":200,"etag":"e","next_poll_seconds":3600,"new_episodes":2}`},
+		{bridge.StateFailed, `{"show_path":"Example Show","show_id":"` + f.ShowID + `","code":"timeout","message":"The feed timed out."}`},
+	} {
+		job := bridge.Job{ID: int64(i + 1), Kind: bridge.KindPodcastPoll, LibraryID: &b.lib.ID, Path: &show, State: j.state,
+			Params: json.RawMessage(`{"show_id":"` + f.ShowID + `"}`), Result: json.RawMessage(j.result)}
+		if err := b.cat.FoldPodcastJob(ctx, job); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return b
 }
 
 // wireDivergedEnv: sam's phone listened to Unsouled (then carried on from
