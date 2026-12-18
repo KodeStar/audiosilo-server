@@ -174,9 +174,13 @@ type Runner struct {
 	// which would otherwise not look at their series again until the monthly
 	// refresh. Guarded by mu. Stored too (catalog.UpcomingPending), read in at
 	// the first run (pendingLoaded) and written when it changes, so a restart
-	// keeps it (server#447).
+	// keeps it (server#447); a full run takes it only once it was read in
+	// (server#522).
 	pending       map[catalog.Ref]bool
 	pendingLoaded bool
+	// readPending, when set (tests), reads the stored pending books in place of
+	// catalog.UpcomingPending.
+	readPending func(context.Context) ([]catalog.Ref, error)
 	// stepped, when set (tests), is called each time the schedule is about to
 	// wait again: once at the start, then after each wake, kick or timer is
 	// handled (its run, if any, over).
@@ -546,7 +550,11 @@ func (r *Runner) loadPending(ctx context.Context) {
 	if r.pendingLoaded {
 		return
 	}
-	refs, err := r.cat.UpcomingPending(ctx)
+	read := r.cat.UpcomingPending
+	if r.readPending != nil {
+		read = r.readPending
+	}
+	refs, err := read(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
 			r.log.Warn("upcoming releases: reading the pending books failed", "err", err)
@@ -586,13 +594,20 @@ func (r *Runner) run(ctx context.Context, full bool, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	maps.Copy(changed, r.pending)
+	// The pending books are taken only once the stored ones were read in
+	// (server#522): until then a cleared set couldn't be stored, so the next
+	// run would read the old one back and look at their series twice. They wait
+	// for a run whose read works, this one handling only its own changes.
+	consume := r.pendingLoaded
+	if consume {
+		maps.Copy(changed, r.pending)
+	}
 	locals := groupSeries(books)
 	failed, err := r.resolveSeries(ctx, locals, works, changed, matched, now)
 	if err != nil {
 		return err
 	}
-	if len(r.pending) > 0 {
+	if consume && len(r.pending) > 0 {
 		clear(r.pending) // their series are looked at (a failed read is the run's, as for changed)
 		r.savePending(ctx)
 	}
