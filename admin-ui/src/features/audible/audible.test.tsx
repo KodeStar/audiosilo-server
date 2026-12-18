@@ -1479,15 +1479,9 @@ describe('unmatched titles, explained', () => {
       siblings: 0,
       state: 'new',
     });
-    expect(
-      plannedLine(
-        {
-          planned: { ...newSeries, series_elsewhere: ['Ben Aaronovitch/Rivers of London'] },
-          dest_path: '',
-        },
-        '',
-      ),
-    ).toEqual({
+    const lineFor = (series_elsewhere: string[], over: Partial<AudiblePlan> = {}, dest_path = '') =>
+      plannedLine({ planned: { ...newSeries, series_elsewhere, ...over }, dest_path }, '', 'en');
+    expect(lineFor(['Ben Aaronovitch/Rivers of London'])).toEqual({
       key: 'audible.planned.seriesElsewhere',
       values: { path: newSeries.path, folder: 'Ben Aaronovitch/Rivers of London' },
       warn: true,
@@ -1500,42 +1494,29 @@ describe('unmatched titles, explained', () => {
       ],
     });
     // Several folders are listed in the language's words, each its own destination.
-    const two = plannedLine(
-      { planned: { ...newSeries, series_elsewhere: ['A/Rivers', 'B/Rivers'] }, dest_path: '' },
-      '',
-      'en',
-    );
+    const two = lineFor(['A/Rivers', 'B/Rivers']);
     expect(two?.values.folder).toBe('A/Rivers and B/Rivers');
     expect(two?.elsewhere?.map((e) => e.dest)).toEqual([
       'A/Rivers/RL02 - Moon over Soho/Moon over Soho.m4b',
       'B/Rivers/RL02 - Moon over Soho/Moon over Soho.m4b',
     ]);
     // An empty list (or none, an older Bridge's) is today's line.
-    expect(
-      plannedLine({ planned: { ...newSeries, series_elsewhere: [] }, dest_path: '' }, '')?.key,
-    ).toBe('audible.planned.newAuthor');
+    expect(lineFor([])?.key).toBe('audible.planned.newAuthor');
     // A place already taken, or a plan that failed, says that first.
-    expect(
-      plannedLine(
-        {
-          planned: plan({ state: 'exists', conflict: 'audio', series_elsewhere: ['A/Rivers'] }),
-          dest_path: '',
-        },
-        '',
-      )?.key,
-    ).toBe('audible.planned.exists.audio');
+    expect(lineFor(['A/Rivers'], { state: 'exists', conflict: 'audio' })?.key).toBe(
+      'audible.planned.exists.audio',
+    );
     // The admin's own destination wins: no line.
-    expect(
-      plannedLine(
-        { planned: { ...newSeries, series_elsewhere: ['A/Rivers'] }, dest_path: 'Mine/B.m4b' },
-        '',
-      ),
-    ).toBeNull();
+    expect(lineFor(['A/Rivers'], {}, 'Mine/B.m4b')).toBeNull();
     // It needs a look.
     expect(
       needsLook(title({ match: null, planned: { ...newSeries, series_elsewhere: ['A/R'] } }), ''),
     ).toBe(true);
-    // A template's path doesn't show where its series folder ends: no one-click destination.
+    // A template's path doesn't show where its series folder ends: the warning,
+    // with no one-click destination.
+    const templated = lineFor(['A/Rivers'], { template: '{Author}/{Title}' });
+    expect(templated?.key).toBe('audible.planned.seriesElsewhere');
+    expect(templated?.elsewhere).toBeUndefined();
     expect(elsewhereDest('A/Rivers', { path: newSeries.path, template: '{Author}/{Title}' })).toBe(
       null,
     );

@@ -392,8 +392,8 @@ function PlannedNote({
 /**
  * "Put it there" (bridge#67): one click sets the title's destination to a
  * series folder that already holds its series, one button per folder (each
- * naming its folder when there are several). None for a folder whose
- * destination the plan can't show (a template's): Destination... sets one.
+ * naming its folder when there are several). None when the plan's path
+ * doesn't show its book folder (a template's): Destination... sets one.
  */
 function PutThere({
   title: x,
@@ -407,11 +407,9 @@ function PutThere({
   const { t } = useTranslation();
   const name = titleName(x);
   const busy = backups.isBusy(x);
-  const offers = elsewhere.flatMap(({ folder, dest }) => (dest ? [{ folder, dest }] : []));
-  if (offers.length === 0) return null;
   return (
     <span className="flex flex-wrap gap-2">
-      {offers.map(({ folder, dest }) => (
+      {elsewhere.map(({ folder, dest }) => (
         <Button
           key={folder}
           size="sm"
@@ -421,7 +419,7 @@ function PutThere({
           aria-label={t('audible.planned.putThereLabel', { name, folder })}
         >
           <FolderInput aria-hidden="true" />
-          {offers.length > 1
+          {elsewhere.length > 1
             ? t('audible.planned.putIn', { folder })
             : t('audible.planned.putThere')}
         </Button>

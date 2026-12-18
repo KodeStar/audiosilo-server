@@ -280,9 +280,9 @@ export interface PlannedLine {
   /**
    * The series folders already holding its series (series_elsewhere), each
    * with the destination "Put it there" sets: the plan's book folder and file
-   * inside it, null when the plan's path doesn't show them (elsewhereDest).
+   * inside it (elsewhereDest). Absent when the plan's path doesn't show them.
    */
-  elsewhere?: { folder: string; dest: string | null }[];
+  elsewhere?: { folder: string; dest: string }[];
 }
 
 /**
@@ -364,11 +364,18 @@ export function plannedLine(
   // place it beside (bridge#67: a pen name, or another author's series of the
   // same name): say where, and offer each as the destination.
   const folders = p.series_elsewhere ?? [];
-  if (folders.length > 0)
-    return {
-      ...line('audible.planned.seriesElsewhere', { folder: formatList(folders, lang) }, true),
-      elsewhere: folders.map((folder) => ({ folder, dest: elsewhereDest(folder, p) })),
-    };
+  if (folders.length > 0) {
+    const warning = line(
+      'audible.planned.seriesElsewhere',
+      { folder: formatList(folders, lang) },
+      true,
+    );
+    const elsewhere = folders.flatMap((folder) => {
+      const dest = elsewhereDest(folder, p);
+      return dest ? [{ folder, dest }] : [];
+    });
+    return elsewhere.length > 0 ? { ...warning, elsewhere } : warning;
+  }
   if (p.kind === 'series_existing' && p.siblings > 0)
     return line('audible.planned.seriesExisting', { count: p.siblings });
   // A new top folder (with the automatic placement, the author's) or a new

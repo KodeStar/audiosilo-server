@@ -23,9 +23,8 @@ func withExtra(titleJSON, extra string) string {
 
 // The titles PUT takes each unmatched title's planned destination (its
 // series_elsewhere folders too) and contested book; the console's list shows
-// `planned` and `contested` (with
-// the account's other titles on that book), null when there is none, and never
-// the input's contested_path.
+// `planned` and `contested` (with the account's other titles on that book),
+// null when there is none, and never the input's contested_path.
 func TestAudiblePlannedOnTheWire(t *testing.T) {
 	t.Parallel()
 	b := newBridgeEnv(t)

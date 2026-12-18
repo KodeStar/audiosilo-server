@@ -37,14 +37,14 @@ func TestAudiblePlanned(t *testing.T) {
 	ti := avail("B000000001", "Rivers")
 	ti.Planned = planned(f, "Ben Aaronovitch/Rivers of London/2 - Moon over Soho/Moon over Soho.m4b")
 	f.poll(t, "p1", ti)
-	if got := f.title(t, "B000000001").Planned; got == nil || !reflect.DeepEqual(got, ti.Planned) {
+	if got := f.title(t, "B000000001").Planned; !reflect.DeepEqual(got, ti.Planned) {
 		t.Fatalf("planned = %+v, want %+v", got, ti.Planned)
 	}
 	// Replaced by the next poll's plan.
 	ti.Planned = &AudiblePlan{LibraryID: f.lib.ID, Path: "A/Moon.m4b", File: "Moon.m4b", Kind: AudiblePlanStandalone,
 		State: AudiblePlanExists, Conflict: "file", Template: "{Author}/{Title}"}
 	f.poll(t, "p2", ti)
-	if got := f.title(t, "B000000001").Planned; got == nil || !reflect.DeepEqual(got, ti.Planned) {
+	if got := f.title(t, "B000000001").Planned; !reflect.DeepEqual(got, ti.Planned) {
 		t.Fatalf("replaced = %+v, want %+v", got, ti.Planned)
 	}
 	// The series folders elsewhere are kept with it (bridge#67), and go with
