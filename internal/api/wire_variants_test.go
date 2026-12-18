@@ -134,6 +134,16 @@ func wireVariantCases(t *testing.T, m *wireMainEnv) []wireCase {
 			// podcast_fetching golden (TestPodcastStreamWireGolden).
 			empty: []string{"$.episode.fetch.bytes_total", "$.episode.fetch.request_id"},
 			types: wireBookTypes},
+		{name: "podcast-shows", route: "GET /api/v1/libraries/{id}/podcasts (X-AudioSilo-Client: a current player; a followed show whose last check failed after one that found new episodes)",
+			body: func(t *testing.T) string {
+				resp, b := p.doHeaders(t, "GET", podcastRoute(p.lib.ID, "podcasts"), p.userTok, "", podcastHeaders())
+				if resp.StatusCode != http.StatusOK {
+					t.Fatalf("shows = %d %s", resp.StatusCode, b)
+				}
+				return b
+			},
+			keys:  []string{"handlePodcastShows"},
+			types: wireAt[catalog.PodcastShow]("$.shows[]")},
 		{name: "listening-sync-diverged", route: "POST /api/v1/me/listening/sync (a span from behind another device's place, and one refused)",
 			body:  s.watchSync,
 			types: wireAt[catalog.SyncAnswer]("$")},
@@ -347,7 +357,11 @@ func newWireCopiesEnv(t *testing.T) wireTarget {
 	return wireTarget{env: e, url: "/api/v1/search?q=hobbit", tok: adminSession(t, e)}
 }
 
-// wireEpisodeEnv: the podcast fixture show (podcastEnv) and one of its episodes.
+// wireEpisodeEnv: the podcast fixture show (podcastEnv) and one of its
+// episodes. Its listener follows the show, and a check that found two new
+// episodes was followed by one that failed, so the show's status carries every
+// field (the podcast-shows golden). Poll folds touch only the feed's status,
+// never an episode's fetch state, so the item-episode golden is unchanged.
 type wireEpisodeEnv struct {
 	*bridgeEnv
 	episode string
@@ -355,7 +369,22 @@ type wireEpisodeEnv struct {
 
 func newWireEpisodeEnv(t *testing.T) *wireEpisodeEnv {
 	t.Helper()
-	b, _, f := podcastEnv(t, false)
+	b, uid, f := podcastEnv(t, false)
+	ctx := context.Background()
+	show := "Example Show"
+	if err := b.cat.FollowPodcast(ctx, uid, b.lib.ID, show, f.ShowID); err != nil {
+		t.Fatal(err)
+	}
+	for i, j := range []struct{ state, result string }{
+		{bridge.StateDone, `{"show_path":"Example Show","show_id":"` + f.ShowID + `","status":200,"etag":"e","next_poll_seconds":3600,"new_episodes":2}`},
+		{bridge.StateFailed, `{"show_path":"Example Show","show_id":"` + f.ShowID + `","code":"timeout","message":"The feed timed out."}`},
+	} {
+		job := bridge.Job{ID: int64(i + 1), Kind: bridge.KindPodcastPoll, LibraryID: &b.lib.ID, Path: &show, State: j.state,
+			Params: json.RawMessage(`{"show_id":"` + f.ShowID + `"}`), Result: json.RawMessage(j.result)}
+		if err := b.cat.FoldPodcastJob(ctx, job); err != nil {
+			t.Fatal(err)
+		}
+	}
 	return &wireEpisodeEnv{bridgeEnv: b, episode: f.Episodes[1].Path}
 }
 

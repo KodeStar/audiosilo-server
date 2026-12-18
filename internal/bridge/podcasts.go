@@ -144,6 +144,9 @@ type PodcastOutcome struct {
 	Code              string `json:"code"`
 	Message           string `json:"message"`
 	RetryAfterSeconds *int   `json:"retry_after_seconds"`
+	// NewEpisodes is how many episodes a successful poll added to the show's
+	// feed.json (Bridge v0.3.0+); nil when the result has none.
+	NewEpisodes *int `json:"new_episodes"`
 }
 
 // cancelledFailureCodes are the failure codes that are an answer from the feed

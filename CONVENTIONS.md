@@ -4504,7 +4504,12 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   validator over a poll's 512-byte cap is dropped. Successful cadence clamps to 15 minutes..24 hours; failures back
   off, `gone` stops automatic checks. Secret loss is retained separately from the latest error:
   only a successful subscribe or poll clears it, so a follow by URL can still restore it after
-  another failure. Follows and feed status survive index pruning. A show folder renamed by hand
+  another failure. A show's `status.new_episodes` is the last successful check's count of episodes
+  added (the poll result's `new_episodes`, 0 for a 304, `podcast_feed_state.last_new_episodes`, `0105`,
+  frontend#466): a failure keeps it, a move carries it, and a subscribe (whatever it reports), a success reporting none (a
+  Bridge before v0.3.0) or a count below 0 makes it null, as it is before any check by a 2.8.0 server,
+  so a player's Check can name what the feed held before the re-index of the Bridge's write shows it.
+  Follows and feed status survive index pruning. A show folder renamed by hand
   keeps its feed.json, so its `show_id` turns up at the new folder. Until the Bridge's next poll
   rewrites it, its episode paths name the old folder: `feed.ReadFile` reads a downloaded episode (a
   valid fetch, not deleted) whose path names another single folder as the file of that name in the

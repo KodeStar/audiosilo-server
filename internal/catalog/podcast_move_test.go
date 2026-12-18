@@ -720,3 +720,64 @@ func TestPodcastShowIDs(t *testing.T) {
 		t.Fatalf("ids %v %v", ids, err)
 	}
 }
+
+// A check's count of new episodes (status.new_episodes) is the last
+// successful check's: 0 for a 304, null for a result with none (the fixture's
+// poll) or a count below 0, kept by a failed check, carried by a show's move,
+// null after a subscribe whatever it reports.
+func TestPodcastCheckNewEpisodes(t *testing.T) {
+	fx := newRenameFixture(t)
+	show := "Example Show"
+	id := int64(20)
+	fold := func(state, result string) {
+		t.Helper()
+		id++
+		j := followerPoll(fx.lib, id, state, "", nil)
+		j.Result = json.RawMessage(`{"show_path":"Example Show","show_id":"` + fx.id + `",` + result + `}`)
+		if err := fx.c.FoldPodcastJob(fx.ctx, j); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := func(at string, n *int) PodcastStatus {
+		t.Helper()
+		got, err := fx.c.PodcastShow(fx.ctx, fx.lib, at, fx.ann)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (got.Status.NewEpisodes == nil) != (n == nil) || n != nil && *got.Status.NewEpisodes != *n {
+			t.Fatalf("%s: new_episodes %v, want %v", at, got.Status.NewEpisodes, n)
+		}
+		return got.Status
+	}
+	two, zero := 2, 0
+	want(show, nil)
+	fold(bridge.StateDone, `"status":200,"etag":"e","next_poll_seconds":3600,"new_episodes":2`)
+	want(show, &two)
+	// Denied: a failure says nothing of the feed's episodes, so the count stays.
+	fold(bridge.StateFailed, `"code":"timeout","message":"Timed out."`)
+	if st := want(show, &two); st.Error == nil || st.Error.Code != "timeout" {
+		t.Fatalf("the failure was not folded: %+v", st)
+	}
+	fold(bridge.StateDone, `"status":304,"etag":"e","next_poll_seconds":3600,"new_episodes":5`)
+	want(show, &zero)
+	fold(bridge.StateDone, `"status":200,"etag":"e","next_poll_seconds":3600,"new_episodes":-1`)
+	want(show, nil)
+	fold(bridge.StateDone, `"status":200,"etag":"e","next_poll_seconds":3600,"new_episodes":2`)
+	if _, err := fx.c.MovePodcastShows(fx.ctx, fx.lib, []PodcastMove{{ShowID: fx.id, From: []string{show}, To: "Renamed"}}, false); err != nil {
+		t.Fatal(err)
+	}
+	want("Renamed", &two)
+	// A subscribe (a lost secret's repair) is no check of the followed feed:
+	// null, whatever its result says.
+	id++
+	renamed := "Renamed"
+	sub := bridge.Job{ID: id, Kind: bridge.KindPodcastSubscribe, LibraryID: &fx.lib, Path: &renamed, State: bridge.StateDone,
+		Params: json.RawMessage(`{"show_id":"` + fx.id + `","show_path":"Renamed"}`),
+		Result: json.RawMessage(`{"show_path":"Renamed","show_id":"` + fx.id + `","status":200,"etag":"e","next_poll_seconds":3600,"new_episodes":7}`)}
+	if err := fx.c.FoldPodcastJob(fx.ctx, sub); err != nil {
+		t.Fatal(err)
+	}
+	if st := want(renamed, nil); st.LastSuccess == nil {
+		t.Fatalf("the subscribe was not folded: %+v", st)
+	}
+}
