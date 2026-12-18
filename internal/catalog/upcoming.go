@@ -534,7 +534,12 @@ func (c *Catalog) UpcomingOwnedWorks(ctx context.Context, scopes []Scope, all bo
 		if err := c.collectWorkIDs(ctx, out, `SELECT DISTINCT `+workIDExpr("b")+from, args); err != nil {
 			return nil, err
 		}
-		held, args := heldBooksFrom(scopes, all, chunk)
+		// Only the works no book's key already holds are looked up again.
+		rest := slices.DeleteFunc(slices.Clone(chunk), func(w string) bool { return out[w] })
+		if len(rest) == 0 {
+			continue
+		}
+		held, args := heldBooksFrom(scopes, all, rest)
 		if err := c.collectWorkIDs(ctx, out, `SELECT DISTINCT h.work_id`+held, args); err != nil {
 			return nil, err
 		}
@@ -573,21 +578,10 @@ type UpcomingHold struct {
 // UpcomingHeldAll returns every stored hold, in library, series, path and
 // work order.
 func (c *Catalog) UpcomingHeldAll(ctx context.Context) ([]UpcomingHold, error) {
-	rows, err := c.db.QueryContext(ctx, `SELECT library_id, series_key, path, work_id FROM upcoming_held
+	return queryRows(ctx, c.db, func(r *sql.Rows, h *UpcomingHold) error {
+		return r.Scan(&h.LibraryID, &h.SeriesKey, &h.Path, &h.WorkID)
+	}, `SELECT library_id, series_key, path, work_id FROM upcoming_held
 		 ORDER BY library_id, series_key, path, work_id`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []UpcomingHold
-	for rows.Next() {
-		var h UpcomingHold
-		if err := rows.Scan(&h.LibraryID, &h.SeriesKey, &h.Path, &h.WorkID); err != nil {
-			return nil, err
-		}
-		out = append(out, h)
-	}
-	return out, rows.Err()
 }
 
 // ReplaceUpcomingHeld makes holds the holds of the local series of series

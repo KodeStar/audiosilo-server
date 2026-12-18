@@ -272,18 +272,18 @@ func Classify(series []Series, owned []OwnedBook, now time.Time, window int) (it
 			ownedWorks[b.WorkID] = true
 		}
 	}
+	// A titled work is owned as a known one is (titledWorks).
 	titled := titledWorks(series, owned)
-	titledSet := map[string]bool{}
 	held = make([][]string, len(owned))
 	for i, w := range titled {
 		if w != "" {
-			titledSet[w] = true
+			ownedWorks[w] = true
 			held[i] = []string{w}
 		}
 	}
 	seen := map[string]bool{}
 	for _, s := range series {
-		its, bookHeld := classifyOne(s, owned, ownedWorks, titledSet, titled, now, window)
+		its, bookHeld := classifyOne(s, owned, ownedWorks, titled, now, window)
 		for _, it := range its {
 			if !seen[it.WorkID] {
 				seen[it.WorkID] = true
@@ -347,7 +347,7 @@ type placed struct {
 
 // classifyOne is Classify on one series: its items, and per owned book the
 // listed works other than its own that its place holds there (Classify's held).
-func classifyOne(s Series, owned []OwnedBook, ownedWorks, titledSet map[string]bool, titled []string, now time.Time, window int) ([]catalog.UpcomingItem, [][]string) {
+func classifyOne(s Series, owned []OwnedBook, ownedWorks map[string]bool, titled []string, now time.Time, window int) ([]catalog.UpcomingItem, [][]string) {
 	members := s.Members
 	slots := entries(members)
 	// Each work's span on this series (its first numbered one).
@@ -393,7 +393,6 @@ func classifyOne(s Series, owned []OwnedBook, ownedWorks, titledSet map[string]b
 			}
 		}
 	}
-	owns := func(work string) bool { return ownedWorks[work] || titledSet[work] }
 	top := 0.0
 	for _, p := range places {
 		top = max(top, p.end)
@@ -433,7 +432,7 @@ func classifyOne(s Series, owned []OwnedBook, ownedWorks, titledSet map[string]b
 			continue
 		}
 		done[m.WorkID] = true
-		if owns(m.WorkID) {
+		if ownedWorks[m.WorkID] {
 			continue
 		}
 		if sp, ok := workSpan[m.WorkID]; ok && isHeld(sp) {
@@ -457,7 +456,7 @@ func classifyOne(s Series, owned []OwnedBook, ownedWorks, titledSet map[string]b
 				continue
 			}
 			m := members[e.member]
-			if owns(m.WorkID) || isHeld(e.span) || releaseIsFuture(m.ReleaseDate, now) {
+			if ownedWorks[m.WorkID] || isHeld(e.span) || releaseIsFuture(m.ReleaseDate, now) {
 				continue
 			}
 			if _, set := kinds[e.member]; !set {

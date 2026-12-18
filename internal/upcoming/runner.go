@@ -1230,17 +1230,12 @@ func (r *Runner) classify(ctx context.Context, locals []*localSeries, works map[
 }
 
 // holdsOf is a local series' holds as stored: held is Classify's, by book
-// (l.books' order), each (path, work) once.
+// (l.books' order, one book per path), each book's works distinct.
 func holdsOf(l *localSeries, held [][]string) []catalog.UpcomingHold {
 	var out []catalog.UpcomingHold
-	seen := map[[2]string]bool{}
 	for i, works := range held {
-		path := l.books[i].Path
 		for _, w := range works {
-			if !seen[[2]string{path, w}] {
-				seen[[2]string{path, w}] = true
-				out = append(out, catalog.UpcomingHold{LibraryID: l.libraryID, SeriesKey: l.key, Path: path, WorkID: w})
-			}
+			out = append(out, catalog.UpcomingHold{LibraryID: l.libraryID, SeriesKey: l.key, Path: l.books[i].Path, WorkID: w})
 		}
 	}
 	return out
