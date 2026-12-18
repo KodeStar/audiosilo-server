@@ -645,6 +645,7 @@ func TestRemapEnd(t *testing.T) {
 		{"unsized last, book its files' length", &SyncBook{Duration: 60, Files: last}, "z.mp3", 30, 60, "z.mp3"},
 		{"unsized last, book shorter than its files", &SyncBook{Duration: 50, Files: last}, "z.mp3", 30, 60, "z.mp3"},
 		{"unsized last, no book length", &SyncBook{Files: last}, "z.mp3", 30, 90, ""},
+		{"unsized first, no book length", &SyncBook{Files: []SyncFile{{Path: "y.mp3"}, {Path: "z.mp3"}}}, "y.mp3", 30, 30, ""},
 		{"not the book's file", mid, "gone.mp3", 30, 999, ""},
 	} {
 		got, unsized := remapEnd(tc.book, 999, &tc.file, &tc.pos)

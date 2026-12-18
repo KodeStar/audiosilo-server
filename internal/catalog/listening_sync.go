@@ -564,8 +564,10 @@ func prepareSyncEvent(ev SyncEvent) (syncPrepared, bool) {
 // seconds in it, at most the file's end; anything else is the sent whole-book
 // seconds. A file the index holds at length 0 (the probe could not size it)
 // ends where it starts, at the next file's start, or for the last file at the
-// book's length when that is known (server#720: such a place ran past the
-// book's end); unsized names that file, so the caller can still count the
+// book's length (server#720: such a place ran past the book's end); in a book
+// of no known length (none of its files sized) there is nothing to clamp to,
+// so it is the file's offset plus the seconds in it, as before. unsized names
+// that file, so the caller can still count the
 // seconds played inside it (syncPrepared.played). The place is never a finish.
 func remapEnd(book *SyncBook, whole float64, file *string, pos *float64) (place float64, unsized string) {
 	if book == nil || file == nil || pos == nil {
@@ -579,11 +581,11 @@ func remapEnd(book *SyncBook, whole float64, file *string, pos *float64) (place 
 		if f.Duration > 0 {
 			return f.Offset + math.Min(*pos, f.Duration), ""
 		}
+		if book.Duration <= 0 {
+			return f.Offset + *pos, "" // no length to clamp to
+		}
 		end := f.Offset
 		if i == len(book.Files)-1 {
-			if book.Duration <= 0 {
-				return f.Offset + *pos, "" // no length to clamp to
-			}
 			end = max(end, book.Duration)
 		}
 		return math.Min(f.Offset+*pos, end), f.Path
