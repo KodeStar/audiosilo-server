@@ -572,7 +572,10 @@ func prepareSyncEvent(ev SyncEvent) (syncPrepared, bool) {
 // ends where it starts, at the next file's start, or for the last file at the
 // book's length (server#720: such a place ran past the book's end); in a book
 // of no known length (none of its files sized) there is nothing to clamp to,
-// so it is the file's offset plus the seconds in it, as before. unsized is
+// and at the book's start (the next file's start is 0) a clamp would store a
+// place that reads as not started (position > 0: Continue listening, a series'
+// started books), so both are the file's offset plus the seconds in it, as
+// before. unsized is
 // that clamped file, so the caller can still count the seconds played inside
 // it (syncPrepared.played). The place is never a finish.
 func remapEnd(book *SyncBook, whole float64, file *string, pos *float64) (place float64, unsized *SyncFile) {
@@ -593,6 +596,9 @@ func remapEnd(book *SyncBook, whole float64, file *string, pos *float64) (place 
 		end := f.Offset
 		if i == len(book.Files)-1 {
 			end = max(end, book.Duration)
+		}
+		if end == 0 {
+			return f.Offset + *pos, nil // a place at 0 reads as not started
 		}
 		return math.Min(f.Offset+*pos, end), &book.Files[i]
 	}

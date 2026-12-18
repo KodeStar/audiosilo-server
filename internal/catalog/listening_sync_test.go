@@ -598,6 +598,30 @@ func TestSyncUnsizedFileBetween(t *testing.T) {
 	}
 }
 
+// server#720: a place in an unsized first file is kept as sent, as it was
+// before the clamp: at the next file's start it would be 0, a book never
+// started, gone from Continue listening.
+func TestSyncUnsizedFirstFile(t *testing.T) {
+	t.Parallel()
+	f := newSyncFixture(t)
+	const total = 120.0
+	unsized, two := "Author/Book/01.mp3", "Author/Book/02.mp3"
+	f.upsertSized(t, total, SyncFile{Path: unsized}, SyncFile{Path: two, Duration: 120})
+
+	wantResult(t, f.syncOne(t, "phone", f.inFile("resume", total, base(0), unsized, 100, 100, unsized, 149, 149)),
+		statusApplied, "")
+	p := f.progress(t)
+	if p.Position != 149 || p.Finished {
+		t.Fatalf("unsized first file: %+v, want 149 unfinished", p)
+	}
+	if got := f.listenedSum(t); math.Abs(got-49) > 0.5 {
+		t.Fatalf("listened %v, want the 49 s played in the file", got)
+	}
+	if in, err := f.c.InProgress(f.ctx, f.user, []Ref{f.book}); err != nil || !in[f.book] {
+		t.Fatalf("in progress %+v, %v, want the book", in, err)
+	}
+}
+
 // server#720: a place in an unsized last file runs to the book's length when
 // the index knows a longer one than its files, and stops there unfinished.
 func TestSyncUnsizedLastFile(t *testing.T) {
@@ -622,11 +646,13 @@ func TestSyncUnsizedLastFile(t *testing.T) {
 
 // remapEnd's file places: a sized file clamps to its own end, an unsized one
 // to the next file's start or the book's known length, never moving a place
-// before the file's start; a file not in the book is the sent seconds.
+// before the file's start (nor to 0 at the book's start: the place as sent);
+// a file not in the book is the sent seconds.
 func TestRemapEnd(t *testing.T) {
 	t.Parallel()
 	files := []SyncFile{{Path: "a.mp3", Duration: 60}, {Path: "z.mp3", Offset: 60}, {Path: "c.mp3", Offset: 60, Duration: 40}}
 	mid, last := &SyncBook{Duration: 100, Files: files}, files[:2]
+	first := &SyncBook{Duration: 60, Files: []SyncFile{{Path: "y.mp3"}, {Path: "a.mp3", Duration: 60}}}
 	for _, tc := range []struct {
 		name        string
 		book        *SyncBook
@@ -646,6 +672,9 @@ func TestRemapEnd(t *testing.T) {
 		{"unsized last, book shorter than its files", &SyncBook{Duration: 50, Files: last}, "z.mp3", 30, 60, "z.mp3"},
 		{"unsized last, no book length", &SyncBook{Files: last}, "z.mp3", 30, 90, ""},
 		{"unsized first, no book length", &SyncBook{Files: []SyncFile{{Path: "y.mp3"}, {Path: "z.mp3"}}}, "y.mp3", 30, 30, ""},
+		{"unsized first, played into", first, "y.mp3", 30, 30, ""},
+		{"unsized first, at its start", first, "y.mp3", 0, 0, ""},
+		{"unsized first two, the second", &SyncBook{Duration: 60, Files: append([]SyncFile{{Path: "x.mp3"}}, first.Files...)}, "y.mp3", 30, 30, ""},
 		{"not the book's file", mid, "gone.mp3", 30, 999, ""},
 	} {
 		got, unsized := remapEnd(tc.book, 999, &tc.file, &tc.pos)
