@@ -45,6 +45,7 @@ import (
 	"github.com/kodestar/audiosilo-server/internal/meta"
 	"github.com/kodestar/audiosilo-server/internal/pool"
 	"github.com/kodestar/audiosilo-server/pkg/match"
+	"golang.org/x/text/unicode/norm"
 )
 
 // Metadata is what the job asks the community metadata service
@@ -1276,8 +1277,10 @@ func sharedWith(l *localSeries, shared []sharedSeries) []Series {
 // sameAuthor reports whether two author credits name a person in common: they
 // fold alike ("J.R.R. Tolkien" / "JRR Tolkien"), or every word of one, a name
 // of two words or more, is in the other ("Kinney, Jeff" / "Jeff Kinney", and
-// a co-written credit naming either).
+// a co-written credit naming either). Both are compared composed (NFC), so a
+// name an accent decomposes (a path-derived author on macOS) is still itself.
 func sameAuthor(a, b string) bool {
+	a, b = norm.NFC.String(a), norm.NFC.String(b)
 	if f := match.Fold(a); f != "" && f == match.Fold(b) {
 		return true
 	}

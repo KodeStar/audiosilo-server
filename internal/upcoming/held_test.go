@@ -130,6 +130,7 @@ func TestListHeldElsewhereNeedsAnAuthorInCommon(t *testing.T) {
 		{"another author", "A", "Someone Else", []string{"w8"}},
 		{"same author, other credit", "Kinney, Jeff", "Jeff Kinney", nil},
 		{"co-written credit", "Jeff Kinney", "Jeff Kinney & Some One", nil},
+		{"decomposed accent", "García Márquez, Gabriel", "Gabriel Garci\u0301a Ma\u0301rquez", nil},
 		{"no author", "A", "", []string{"w8"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
