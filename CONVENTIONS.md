@@ -4491,7 +4491,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   only a successful subscribe or poll clears it, so a follow by URL can still restore it after
   another failure. A show's `status.new_episodes` is the last successful check's count of episodes
   added (the poll result's `new_episodes`, 0 for a 304, `podcast_feed_state.last_new_episodes`, `0105`,
-  frontend#466): a failure keeps it, a move carries it, and a success reporting none (a subscribe, a
+  frontend#466): a failure keeps it, a move carries it, and a subscribe (whatever it reports), a success reporting none (a
   Bridge before v0.3.0) or a count below 0 makes it null, as it is before any check by a 2.8.0 server,
   so a player's Check can name what the feed held before the re-index of the Bridge's write shows it.
   Follows and feed status survive index pruning. A show folder renamed by hand

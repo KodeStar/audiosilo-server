@@ -1192,7 +1192,7 @@ func (c *Catalog) FoldPodcastJob(ctx context.Context, j bridge.Job) error {
 					*v = ""
 				}
 			}
-			_, err = tx.ExecContext(ctx, `INSERT INTO podcast_feed_state(library_id,show_path,show_id,etag,last_modified,last_checked_at,last_success_at,last_status,error_code,error,failures,next_poll_at,feed_failures,feed_network_failures,failing_announced,failing_code,last_new_episodes) VALUES(?,?,?,?,?,?,?,?,'','',0,?,?,?,?,?,?) ON CONFLICT(library_id,show_path,show_id) DO UPDATE SET etag=CASE WHEN excluded.last_status=304 THEN podcast_feed_state.etag ELSE excluded.etag END,last_modified=CASE WHEN excluded.last_status=304 THEN podcast_feed_state.last_modified ELSE excluded.last_modified END,last_checked_at=excluded.last_checked_at,last_success_at=excluded.last_success_at,last_status=excluded.last_status,error_code='',error='',secret_missing=0,failures=0,next_poll_at=excluded.next_poll_at,feed_failures=excluded.feed_failures,feed_network_failures=excluded.feed_network_failures,failing_announced=excluded.failing_announced,failing_code=excluded.failing_code,last_new_episodes=excluded.last_new_episodes`, *j.LibraryID, show, expected, result.ETag, result.LastModified, stamp, stamp, result.Status, now.Add(time.Duration(min(max(result.NextPollSeconds, 900), 86400))*time.Second).Format(time.RFC3339), run.failures, run.network, run.announced, run.code, newEpisodes(result))
+			_, err = tx.ExecContext(ctx, `INSERT INTO podcast_feed_state(library_id,show_path,show_id,etag,last_modified,last_checked_at,last_success_at,last_status,error_code,error,failures,next_poll_at,feed_failures,feed_network_failures,failing_announced,failing_code,last_new_episodes) VALUES(?,?,?,?,?,?,?,?,'','',0,?,?,?,?,?,?) ON CONFLICT(library_id,show_path,show_id) DO UPDATE SET etag=CASE WHEN excluded.last_status=304 THEN podcast_feed_state.etag ELSE excluded.etag END,last_modified=CASE WHEN excluded.last_status=304 THEN podcast_feed_state.last_modified ELSE excluded.last_modified END,last_checked_at=excluded.last_checked_at,last_success_at=excluded.last_success_at,last_status=excluded.last_status,error_code='',error='',secret_missing=0,failures=0,next_poll_at=excluded.next_poll_at,feed_failures=excluded.feed_failures,feed_network_failures=excluded.feed_network_failures,failing_announced=excluded.failing_announced,failing_code=excluded.failing_code,last_new_episodes=excluded.last_new_episodes`, *j.LibraryID, show, expected, result.ETag, result.LastModified, stamp, stamp, result.Status, now.Add(time.Duration(min(max(result.NextPollSeconds, 900), 86400))*time.Second).Format(time.RFC3339), run.failures, run.network, run.announced, run.code, newEpisodes(j.Kind, result))
 		} else if stored == "gone" && result.Code != "gone" {
 			// A feed that ended stays ended whatever a later check fails with
 			// (a follower's Check now: the scheduler asks no more): `gone`
@@ -1237,11 +1237,14 @@ func (c *Catalog) FoldPodcastJob(ctx context.Context, j bridge.Job) error {
 	return err
 }
 
-// newEpisodes is a successful check's last_new_episodes: 0 for a 304 (the
-// feed unchanged, whatever the result says), else the Bridge's count, nil
-// (NULL) for none or one below 0.
-func newEpisodes(o bridge.PodcastOutcome) *int {
+// newEpisodes is a successful job's last_new_episodes: for a poll, 0 for a 304
+// (the feed unchanged, whatever the result says), else the Bridge's count, nil
+// (NULL) for none or one below 0; nil for a subscribe, which is no check of a
+// followed feed, whatever its result says.
+func newEpisodes(kind string, o bridge.PodcastOutcome) *int {
 	switch {
+	case kind != bridge.KindPodcastPoll:
+		return nil
 	case o.Status == http.StatusNotModified:
 		return new(int)
 	case o.NewEpisodes == nil || *o.NewEpisodes < 0:
