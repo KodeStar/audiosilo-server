@@ -346,6 +346,28 @@ func TestClassifyHeldNotByPositionOnAnotherNumbering(t *testing.T) {
 	}
 }
 
+// A work the items list, by the first series listing it, is held by no book,
+// though a later series' numbering places a book on it: the list never hides
+// what the series lacks.
+func TestClassifyHeldNeverAnItem(t *testing.T) {
+	t.Parallel()
+	first := Series{ID: "s1", Name: "Saga", Members: []catalog.MetaSeriesMember{
+		{WorkID: "a1", Position: "1", Title: "One", ReleaseDate: "2001"},
+		{WorkID: "w", Position: "2", Title: "Two", ReleaseDate: "2002"},
+	}}
+	later := Series{ID: "s2", Name: "Saga", Members: []catalog.MetaSeriesMember{
+		{WorkID: "a1", Position: "1", Title: "One", ReleaseDate: "2001"},
+		{WorkID: "w", Position: "5", Title: "Two", ReleaseDate: "2002"},
+	}}
+	items, held := Classify([]Series{first, later}, []OwnedBook{{WorkID: "a1", Position: 1}, {Position: 5}}, now, 90)
+	if got := kinds(items); !slices.Contains(got, "w=missing") {
+		t.Fatalf("items = %v, want w missing", got)
+	}
+	if len(held[1]) != 0 {
+		t.Fatalf("held = %v, want the book at 5 holding nothing the items list", held)
+	}
+}
+
 // The series name is cut with or without "The", so "The Primal Hunter 16: A
 // LitRPG Adventure" in the local series "Primal Hunter" holds the member of
 // that title: a recent release, no longer news. A bare number is never

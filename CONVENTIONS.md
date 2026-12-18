@@ -897,9 +897,9 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   answer (`List`: a work the caller holds a visible copy of anywhere is dropped, a copy being a book whose
   work key names it or one the last classification placed on it by title or position (`upcoming_held`,
   server#678: `Classify`'s per-book `held`, beyond the book's own work; a range held only by several books
-  together is no one book's, and a book placed by its position alone holds nothing on a series that numbers
+  together is no one book's, a book placed by its position alone holds nothing on a series that numbers
   its local series otherwise (a book of a known work filed elsewhere there, or none of the known works it
-  numbers filed at a number at all: `numberedAlike`)), one row per work, a
+  numbers filed at a number at all: `numberedAlike`), and no book holds a work the items list), one row per work, a
   preorder whose date has passed reads as released; preorders soonest first, releases newest first, then
   missing by series name and position; `status` `ok`, `pending` before any success, `stale` after 48 h
   without one). **The job**: the first run an hour after the start (or the last success plus a day), then

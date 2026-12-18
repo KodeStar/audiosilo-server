@@ -268,8 +268,9 @@ func entries(members []catalog.MetaSeriesMember) []entry {
 // already names): its titled work, and every listed work whose span the book's
 // place holds. A copy in one library so holds a work another library's series
 // lacks (catalog.UpcomingOwnedWorks, server#678). A range held only by several
-// books together is no one book's, and a book placed by its position alone
-// holds nothing on a series that numbers the books otherwise (numberedAlike).
+// books together is no one book's, a book placed by its position alone holds
+// nothing on a series that numbers the books otherwise (numberedAlike), and no
+// book holds a work the items list.
 func Classify(series []Series, owned []OwnedBook, now time.Time, window int) (items []catalog.UpcomingItem, held [][]string) {
 	ownedWorks := map[string]bool{}
 	for _, b := range owned {
@@ -302,6 +303,12 @@ func Classify(series []Series, owned []OwnedBook, now time.Time, window int) (it
 				}
 			}
 		}
+	}
+	// A work the items list (a work two series list is the first's) is one the
+	// series lacks, so no book holds it: the place of a later series that holds
+	// it never hides it from the list.
+	for i := range held {
+		held[i] = slices.DeleteFunc(held[i], func(w string) bool { return seen[w] })
 	}
 	return items, held
 }
