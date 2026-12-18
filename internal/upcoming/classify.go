@@ -264,7 +264,8 @@ func entries(members []catalog.MetaSeriesMember) []entry {
 // already names): its titled work, and every listed work whose span the book's
 // place holds. A copy in one library so holds a work another library's series
 // lacks (catalog.UpcomingOwnedWorks, server#678). A range held only by several
-// books together is no one book's.
+// books together is no one book's, and a book placed by its position alone
+// holds nothing on a series that numbers the books otherwise (numberedAlike).
 func Classify(series []Series, owned []OwnedBook, now time.Time, window int) (items []catalog.UpcomingItem, held [][]string) {
 	ownedWorks := map[string]bool{}
 	for _, b := range owned {
@@ -339,10 +340,42 @@ func titledWorks(series []Series, owned []OwnedBook) []string {
 }
 
 // placed is a span an owned book holds on a series, with the book (an index
-// into the owned books).
+// into the owned books) and whether its own position put it there (not a work).
 type placed struct {
 	span
-	book int
+	book       int
+	byPosition bool
+}
+
+// workSpans is each work's span on a series of members (its first numbered one).
+func workSpans(members []catalog.MetaSeriesMember) map[string]span {
+	out := map[string]span{}
+	for _, m := range members {
+		if _, ok := out[m.WorkID]; ok {
+			continue
+		}
+		if sp, ok := parseSpan(m.Position); ok {
+			out[m.WorkID] = sp
+		}
+	}
+	return out
+}
+
+// numberedAlike reports whether a series whose works sit at workSpan numbers
+// the owned books as their local series does: no book of a known work it
+// numbers is filed at another position. One that numbers them otherwise (a
+// second community series of the local series' name counting from another
+// start: Dune is 1 in Herbert's six, 7 in one of the whole universe) is not
+// where a book's position places it, so a book placed there by its position
+// alone holds nothing of it in Classify's held, which other series and
+// libraries then read (its items keep the position rule).
+func numberedAlike(workSpan map[string]span, owned []OwnedBook) bool {
+	for _, b := range owned {
+		if sp, ok := workSpan[b.WorkID]; ok && b.WorkID != "" && b.Position > 0 && !samePos(sp.start, b.Position) {
+			return false
+		}
+	}
+	return true
 }
 
 // classifyOne is Classify on one series: its items, and per owned book the
@@ -350,17 +383,10 @@ type placed struct {
 func classifyOne(s Series, owned []OwnedBook, ownedWorks map[string]bool, titled []string, now time.Time, window int) ([]catalog.UpcomingItem, [][]string) {
 	members := s.Members
 	slots := entries(members)
-	// Each work's span on this series (its first numbered one).
-	workSpan := map[string]span{}
+	workSpan := workSpans(members)
 	listed := map[string]bool{} // every work the series names, numbered or not
 	for _, m := range members {
 		listed[m.WorkID] = true
-		if _, ok := workSpan[m.WorkID]; ok {
-			continue
-		}
-		if sp, ok := parseSpan(m.Position); ok {
-			workSpan[m.WorkID] = sp
-		}
 	}
 	// Where the owned books sit.
 	var places []placed
@@ -368,19 +394,20 @@ func classifyOne(s Series, owned []OwnedBook, ownedWorks map[string]bool, titled
 		sp, numbered := workSpan[b.WorkID]
 		switch {
 		case b.WorkID != "" && numbered:
-			places = append(places, placed{sp, i})
+			places = append(places, placed{sp, i, false})
 		case b.Position > 0 && (b.WorkID == "" || (b.Matched && !listed[b.WorkID])):
-			places = append(places, placed{span{b.Position, max(b.Position, b.PositionEnd)}, i})
+			places = append(places, placed{span{b.Position, max(b.Position, b.PositionEnd)}, i, true})
 		}
 	}
 	// An unnumbered book with no known work and no match is the work its title
 	// names (titledWorks), held here as a known work is.
 	for i, w := range titled {
 		if sp, ok := workSpan[w]; ok && w != "" {
-			places = append(places, placed{sp, i})
+			places = append(places, placed{sp, i, false})
 		}
 	}
 	// What each book's place holds beyond its own work.
+	alike := numberedAlike(workSpan, owned)
 	bookHeld := make([][]string, len(owned))
 	for _, m := range members {
 		sp, ok := workSpan[m.WorkID]
@@ -388,6 +415,9 @@ func classifyOne(s Series, owned []OwnedBook, ownedWorks map[string]bool, titled
 			continue
 		}
 		for _, p := range places {
+			if p.byPosition && !alike {
+				continue
+			}
 			if p.holds(sp) && m.WorkID != owned[p.book].WorkID && !slices.Contains(bookHeld[p.book], m.WorkID) {
 				bookHeld[p.book] = append(bookHeld[p.book], m.WorkID)
 			}

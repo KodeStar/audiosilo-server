@@ -214,3 +214,57 @@ func TestRunnerHeldWrittenForUnchangedItems(t *testing.T) {
 		t.Fatalf("held = %+v, %v; want Wimpy/8 holding w8", held, err)
 	}
 }
+
+// A book placed by its position alone holds nothing on a community series that
+// numbers its local series otherwise (numberedAlike): the local "Dune" is two
+// community series of that name, Herbert's six and one counting the whole
+// universe (where Dune itself is 7), so its untagged book 4 is God Emperor of
+// Dune, not that series' 4 (Paul of Dune), which the local Heroes of Dune
+// still lacks; the same holds for another library's "Dune" placed on them.
+func TestRunnerPositionHoldsNothingOnAnotherNumbering(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.md.series["dune"] = &meta.SeriesRecord{ID: "dune", Name: "Dune", Members: []meta.SeriesMember{
+		{WorkID: "d1", Position: "1", Title: "Dune", ReleaseDate: "1965"},
+		{WorkID: "d2", Position: "2", Title: "Dune Messiah", ReleaseDate: "1969"},
+		{WorkID: "d4", Position: "4", Title: "God Emperor of Dune", ReleaseDate: "1981"},
+	}}
+	f.md.series["dune-all"] = &meta.SeriesRecord{ID: "dune-all", Name: "Dune", Members: []meta.SeriesMember{
+		{WorkID: "paul", Position: "4", Title: "Paul of Dune", ReleaseDate: "2008"},
+		{WorkID: "d1", Position: "7", Title: "Dune", ReleaseDate: "1965"},
+	}}
+	f.md.series["heroes"] = &meta.SeriesRecord{ID: "heroes", Name: "Heroes of Dune", Members: []meta.SeriesMember{
+		{WorkID: "h1", Position: "1", Title: "Paul of Dune", ReleaseDate: "2008"},
+		{WorkID: "paul", Position: "2", Title: "Paul of Dune", ReleaseDate: "2008"},
+		{WorkID: "h3", Position: "3", Title: "The Winds of Dune", ReleaseDate: "2009"},
+	}}
+	f.md.workRefs["d1"] = []meta.SeriesRef{{ID: "dune", Name: "Dune"}, {ID: "dune-all", Name: "Dune"}}
+	for _, w := range []string{"h1", "h3"} {
+		f.md.workRefs[w] = []meta.SeriesRef{{ID: "heroes", Name: "Heroes of Dune"}}
+	}
+	f.book(t, f.lib, "Dune", 1, "D1", "d1")
+	f.plain(t, f.lib, "Dune/God Emperor", "Untitled audiobook", "Dune", 4)
+	f.book(t, f.lib, "Heroes of Dune", 1, "H1", "h1")
+	f.book(t, f.lib, "Heroes of Dune", 3, "H3", "h3")
+	other := f.library(t, "Other")
+	f.plain(t, other, "Dune/4", "Untitled audiobook", "Dune", 4)
+	if err := f.run(t); err != nil {
+		t.Fatal(err)
+	}
+	held, err := f.cat.UpcomingHeldAll(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, h := range held {
+		got = append(got, fmt.Sprintf("%d:%s:%s", h.LibraryID, h.Path, h.WorkID))
+	}
+	want := []string{fmt.Sprintf("%d:Dune/God Emperor:d4", f.lib.ID), fmt.Sprintf("%d:Dune/4:d4", other.ID)}
+	if !slices.Equal(got, want) {
+		t.Fatalf("held = %v, want %v", got, want)
+	}
+	both := []catalog.Scope{{LibraryID: f.lib.ID, AllowAll: true}, {LibraryID: other.ID, AllowAll: true}}
+	if got := f.listed(t, both...); !slices.Contains(got, "paul") {
+		t.Fatalf("listed %v, want paul (Heroes of Dune 2) still missing", got)
+	}
+}

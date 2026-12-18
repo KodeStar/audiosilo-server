@@ -311,6 +311,34 @@ func TestClassifyHeldByTitleOrPosition(t *testing.T) {
 	}
 }
 
+// A book placed by its position alone holds nothing, in Classify's held, on a
+// series that numbers the local books otherwise: on the Cosmere, where the
+// series' Way of Kings (filed as 1) is 11, Stormlight's book 4 is not the
+// Cosmere's 4. A known work still holds its span there.
+func TestClassifyHeldNotByPositionOnAnotherNumbering(t *testing.T) {
+	t.Parallel()
+	sa := Series{ID: "sa", Name: "The Stormlight Archive", Members: []catalog.MetaSeriesMember{
+		{WorkID: "w1", Position: "1", Title: "The Way of Kings", ReleaseDate: "2010"},
+		{WorkID: "w4", Position: "4", Title: "Rhythm of War", ReleaseDate: "2020"},
+	}}
+	cosmere := Series{ID: "cosmere", Name: "Cosmere", Members: []catalog.MetaSeriesMember{
+		{WorkID: "m3", Position: "4", Title: "The Hero of Ages", ReleaseDate: "2008"},
+		{WorkID: "w1", Position: "11", Title: "The Way of Kings", ReleaseDate: "2010"},
+		{WorkID: "w1b", Position: "11", Title: "The Way of Kings (Leatherbound)", ReleaseDate: "2011"},
+	}}
+	owned := []OwnedBook{{WorkID: "w1", Position: 1}, {Position: 4}}
+	_, held := Classify([]Series{sa, cosmere}, owned, now, 90)
+	if !slices.Equal(held[0], []string{"w1b"}) || !slices.Equal(held[1], []string{"w4"}) {
+		t.Fatalf("held = %v, want [[w1b] [w4]]", held)
+	}
+	// With no book whose work the Cosmere numbers, nothing says it numbers them
+	// otherwise: the position holds there too.
+	_, held = Classify([]Series{sa, cosmere}, []OwnedBook{{Position: 4}}, now, 90)
+	if !slices.Equal(held[0], []string{"w4", "m3"}) {
+		t.Fatalf("held = %v, want [[w4 m3]]", held)
+	}
+}
+
 // The series name is cut with or without "The", so "The Primal Hunter 16: A
 // LitRPG Adventure" in the local series "Primal Hunter" holds the member of
 // that title: a recent release, no longer news. A bare number is never
