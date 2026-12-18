@@ -9,9 +9,9 @@ import (
 	"strings"
 )
 
-// Upcoming releases (Track U1, migration 0059): the storage of the background
-// job in internal/upcoming. Every table is derived (rebuildable from the books
-// and the community metadata), path-keyed with no FK to books, and written
+// Upcoming releases (Track U1, migrations 0059 and 0104): the storage of the
+// background job in internal/upcoming. Every table is derived (rebuildable
+// from the books and the community metadata), path-keyed with no FK to books, and written
 // through the user-state path: no content cache reads any of them, but for
 // upcoming_owned's rows, work_id and id_key, which every list book's work id
 // reads (workIDExpr, server#241), so a new or removed row, a changed work or a
@@ -26,6 +26,7 @@ import (
 type UpcomingBook struct {
 	Ref
 	Title       string
+	Author      string
 	SeriesKey   string
 	SeriesName  string
 	Position    float64
@@ -41,7 +42,7 @@ type UpcomingBook struct {
 // it wherever it is filed), in library sort order then path. Podcast libraries
 // are never read.
 func (c *Catalog) UpcomingBooks(ctx context.Context) ([]UpcomingBook, error) {
-	rows, err := c.db.QueryContext(ctx, `SELECT b.library_id, b.rel_path, b.title, b.series, b.series_index,
+	rows, err := c.db.QueryContext(ctx, `SELECT b.library_id, b.rel_path, b.title, b.author, b.series, b.series_index,
 		       b.series_index_end, b.more_series, b.asin, b.isbn,
 		       COALESCE(`+matchWorkIDExpr("b")+`, ''),
 		       COALESCE((SELECT ma.set_at FROM book_matches ma WHERE ma.library_id = b.library_id AND ma.path = b.rel_path), '')
@@ -55,9 +56,9 @@ func (c *Catalog) UpcomingBooks(ctx context.Context) ([]UpcomingBook, error) {
 	var out []UpcomingBook
 	for rows.Next() {
 		var ref Ref
-		var title, series, more, asin, isbn, matched, matchedAt string
+		var title, author, series, more, asin, isbn, matched, matchedAt string
 		var idx, end float64
-		if err := rows.Scan(&ref.LibraryID, &ref.Path, &title, &series, &idx, &end, &more, &asin, &isbn, &matched, &matchedAt); err != nil {
+		if err := rows.Scan(&ref.LibraryID, &ref.Path, &title, &author, &series, &idx, &end, &more, &asin, &isbn, &matched, &matchedAt); err != nil {
 			return nil, err
 		}
 		n := len(out)
@@ -66,12 +67,12 @@ func (c *Catalog) UpcomingBooks(ctx context.Context) ([]UpcomingBook, error) {
 			if strings.TrimSpace(s.Name) == "" || key == "" {
 				continue
 			}
-			out = append(out, UpcomingBook{Ref: ref, Title: title, SeriesKey: key, SeriesName: s.Name,
+			out = append(out, UpcomingBook{Ref: ref, Title: title, Author: author, SeriesKey: key, SeriesName: s.Name,
 				Position: s.Position, PositionEnd: s.PositionEnd, ASIN: asin, ISBN: isbn,
 				MatchWorkID: matched, MatchedAt: matchedAt})
 		}
 		if len(out) == n && (asin != "" || isbn != "") {
-			out = append(out, UpcomingBook{Ref: ref, Title: title, ASIN: asin, ISBN: isbn, MatchWorkID: matched, MatchedAt: matchedAt})
+			out = append(out, UpcomingBook{Ref: ref, Title: title, Author: author, ASIN: asin, ISBN: isbn, MatchWorkID: matched, MatchedAt: matchedAt})
 		}
 	}
 	return out, rows.Err()
@@ -227,7 +228,7 @@ func setMatchedSeriesDue(ctx context.Context, tx *sql.Tx, pick clearPick, except
 }
 
 // DropUpcomingSeries forgets local series (each [library id, key]) the
-// library no longer holds, with their items.
+// library no longer holds, with their items and the works their books held.
 func (c *Catalog) DropUpcomingSeries(ctx context.Context, gone []UpcomingSeries) error {
 	if len(gone) == 0 {
 		return nil
@@ -237,6 +238,7 @@ func (c *Catalog) DropUpcomingSeries(ctx context.Context, gone []UpcomingSeries)
 			for _, del := range []string{
 				`DELETE FROM upcoming_series WHERE library_id = ? AND series_key = ?`,
 				`DELETE FROM upcoming_items WHERE library_id = ? AND series_key = ?`,
+				`DELETE FROM upcoming_held WHERE library_id = ? AND series_key = ?`,
 			} {
 				if _, err := tx.ExecContext(ctx, del, s.LibraryID, s.SeriesKey); err != nil {
 					return err
@@ -515,11 +517,14 @@ func (c *Catalog) MarkUpcomingAnnounced(ctx context.Context, handled, announced 
 }
 
 // UpcomingOwnedWorks reports which of workIDs an indexed book of a books
-// library is: within scopes, or anywhere on the server with all. A book is the
-// work its work key names (workIDExpr, Book.WorkID): its recorded match first,
-// so a book matched in the console with no ASIN or ISBN holds its work
-// (server#375), else the work the job resolved while the book still has the
-// identifiers it was resolved by (id_key), so a retag holds no stale work.
+// library holds: within scopes, or anywhere on the server with all. A book
+// holds the work its work key names (workIDExpr, Book.WorkID): its recorded
+// match first, so a book matched in the console with no ASIN or ISBN holds its
+// work (server#375), else the work the job resolved while the book still has
+// the identifiers it was resolved by (id_key), so a retag holds no stale work.
+// It also holds the works the job's last classification placed it on by its
+// title or position (upcoming_held, server#678), while it is indexed: a work
+// one library holds so is not missing through another the caller sees.
 func (c *Catalog) UpcomingOwnedWorks(ctx context.Context, scopes []Scope, all bool, workIDs []string) (map[string]bool, error) {
 	out := map[string]bool{}
 	if len(workIDs) == 0 || (!all && len(scopes) == 0) {
@@ -530,8 +535,79 @@ func (c *Catalog) UpcomingOwnedWorks(ctx context.Context, scopes []Scope, all bo
 		if err := c.collectWorkIDs(ctx, out, `SELECT DISTINCT `+workIDExpr("b")+from, args); err != nil {
 			return nil, err
 		}
+		// Only the works no book's key already holds are looked up again.
+		rest := slices.DeleteFunc(slices.Clone(chunk), func(w string) bool { return out[w] })
+		if len(rest) == 0 {
+			continue
+		}
+		held, args := heldBooksFrom(scopes, all, rest)
+		if err := c.collectWorkIDs(ctx, out, `SELECT DISTINCT h.work_id`+held, args); err != nil {
+			return nil, err
+		}
 	}
 	return out, nil
+}
+
+// heldBooksFrom is the FROM and WHERE (with their args) of the upcoming_held
+// rows naming one of works whose book is indexed in a books library, within
+// scopes unless all: workBooksFrom's counterpart for the works a book holds by
+// title or position.
+func heldBooksFrom(scopes []Scope, all bool, works []string) (string, []any) {
+	q := ` FROM upcoming_held h INDEXED BY idx_upcoming_held_work
+		  CROSS JOIN books b ON b.library_id = h.library_id AND b.rel_path = h.path
+		  CROSS JOIN libraries l ON l.id = b.library_id
+		 WHERE h.work_id IN (` + placeholders(len(works)) + `) AND l.kind = 'books'`
+	args := anyOf(works)
+	if !all {
+		frag, fargs := scopesFilterSQL("b.library_id", "b.rel_path", scopes)
+		q += ` AND ` + frag
+		args = append(args, fargs...)
+	}
+	return q, args
+}
+
+// UpcomingHold is a work a book of a local series holds by its title or its
+// position there, beyond the work its own key names (upcoming.Classify's
+// held): one upcoming_held row.
+type UpcomingHold struct {
+	LibraryID int64
+	SeriesKey string
+	Path      string
+	WorkID    string
+}
+
+// UpcomingHeldAll returns every stored hold, in library, series, path and
+// work order.
+func (c *Catalog) UpcomingHeldAll(ctx context.Context) ([]UpcomingHold, error) {
+	return queryRows(ctx, c.db, func(r *sql.Rows, h *UpcomingHold) error {
+		return r.Scan(&h.LibraryID, &h.SeriesKey, &h.Path, &h.WorkID)
+	}, `SELECT library_id, series_key, path, work_id FROM upcoming_held
+		 ORDER BY library_id, series_key, path, work_id`)
+}
+
+// ReplaceUpcomingHeld makes holds the holds of the local series of series
+// (each [library id, key]), in one transaction: each one's earlier rows go,
+// and holds (every one of them in one of those series) are written. A local
+// series given with no hold is left with none.
+func (c *Catalog) ReplaceUpcomingHeld(ctx context.Context, series []UpcomingSeries, holds []UpcomingHold) error {
+	if len(series) == 0 {
+		return nil
+	}
+	return c.db.WithUserStateTx(ctx, "ReplaceUpcomingHeld", func(tx *sql.Tx) error {
+		for _, s := range series {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM upcoming_held WHERE library_id = ? AND series_key = ?`,
+				s.LibraryID, s.SeriesKey); err != nil {
+				return err
+			}
+		}
+		for _, h := range holds {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO upcoming_held(library_id, series_key, path, work_id)
+				VALUES(?, ?, ?, ?) ON CONFLICT DO NOTHING`, h.LibraryID, h.SeriesKey, h.Path, h.WorkID); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // collectWorkIDs adds the work ids query q returns to out.

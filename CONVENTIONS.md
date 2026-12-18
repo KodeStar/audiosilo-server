@@ -877,7 +877,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   the feed or kept on disk, never by file name), else `none`.
 - **Upcoming releases (Track U1 and U3, capabilities `upcoming`, `upcoming_calendar`, `upcoming_covers`,
   `internal/upcoming`, `catalog/upcoming.go`, `api/handlers_upcoming.go`, `api/handlers_upcoming_calendar.go`,
-  `auth/feed.go`, `0059`, `0060`)**: a background job works out, for the series a server's books
+  `auth/feed.go`, `0059`, `0060`, `0104`)**: a background job works out, for the series a server's books
   libraries hold, the community's preorders, recent releases and missing volumes, and `GET /me/upcoming`
   (requireAuth, notKid) reads what it stored for one caller. **Layout**: `upcoming/classify.go` is the pure
   `Classify` (slots by the console's `railEntries` rule; a book with a known work holds that work's span,
@@ -894,7 +894,12 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   `releaseIsFuture`), released (within `upcoming.window_days`, counted from the date's first day), missing
   (a whole-number interior gap below the highest held, plus the first whole non-preorder slot after it;
   never a fractional position); a work in two series is the first's); `runner.go` is the job; `list.go` the
-  answer (`List`: a work the caller holds a visible copy of anywhere is dropped, one row per work, a
+  answer (`List`: a work the caller holds a visible copy of anywhere is dropped, a copy being a book whose
+  work key names it or one the last classification placed on it by title or position (`upcoming_held`,
+  server#678: `Classify`'s per-book `held`, beyond the book's own work; a range held only by several books
+  together is no one book's, a book placed by its position alone holds nothing on a series that numbers
+  its local series otherwise (a book of a known work filed elsewhere there, or none of the known works it
+  numbers filed at a number at all: `numberedAlike`), and no book holds a work the items list), one row per work, a
   preorder whose date has passed reads as released; preorders soonest first, releases newest first, then
   missing by series name and position; `status` `ok`, `pending` before any success, `stale` after 48 h
   without one). **The job**: the first run an hour after the start (or the last success plus a day), then
@@ -924,7 +929,8 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   kicked) is step (1) alone (`Options.Resolve`, `resolveOnly`: no series, feed, items, announcement or
   status; server#241, a book's `work_id` rides on the player's lists); the books whose work it found
   new or changed are pending for the next full run's series step, kept in `server_state('upcoming_pending')`
-  (`catalog.UpcomingPending`, path-keyed) so a restart keeps them (server#447). It makes no call while
+  (`catalog.UpcomingPending`, path-keyed) so a restart keeps them (server#447); a full run takes them only
+  once that stored list was read in (a failed read leaves them for a later run: server#522). It makes no call while
   `metadataOn()` is false, and a run in flight stops within a second when switched off (`pool.WhileOn`,
   `errSwitchedOff`: a cancellation, no status recorded, no retry). In mirror mode every call goes to the
   local copy, and the schedule's first run waits for it to load (`Options.Loaded`,
@@ -936,7 +942,16 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   `upcoming_series` (local series -> community series ids, `''` for none found, `classified_at`),
   `meta_series` (a community series' members as last read, `ok`/`gone`), `upcoming_items` (one row per
   work a local series lacks, its kind, title, authors and cover, `first_seen_at`, `announced_at`) and
-  `upcoming_announced` (server-wide, the works `book_released` named, kept 400 days); the run's status is
+  `upcoming_announced` (server-wide, the works `book_released` named, kept 400 days) and `upcoming_held`
+  (one row per local series, book and work it holds by title or position; every run's step (5) rewrites
+  the series whose holds changed and forgets those of a series gone; a local series with no community
+  series of its own read is placed, for its holds alone, on those the same series key is in other
+  libraries whose books share an author with its own and that number none of those books otherwise
+  (`sharedWith`, `sameAuthor`, `numbering`: the key is the name alone, so a same-named series by someone
+  else hides nothing; one no library's books show numbered alike, filed at no number, places by title
+  alone): no items of its own, its holds still count
+  for a caller who also sees the series there;
+  read joined to `books`, so a removed book holds nothing); the run's status is
   `server_state('upcoming')` (`metadata.upcoming_status` in the settings envelope, read only).
   **Check now** in Settings > Metadata sends `POST /api/v1/admin/upcoming/check` (admin only).
   A 202 queues a full check even after a recent success. The scheduler coalesces pending requests

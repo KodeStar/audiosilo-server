@@ -18,6 +18,7 @@ import (
 	"github.com/kodestar/audiosilo-server/internal/auth"
 	"github.com/kodestar/audiosilo-server/internal/bridge"
 	"github.com/kodestar/audiosilo-server/internal/catalog"
+	"github.com/kodestar/audiosilo-server/internal/catalog/catalogtest"
 	"github.com/kodestar/audiosilo-server/internal/metadata"
 	"github.com/kodestar/audiosilo-server/internal/names"
 	"github.com/kodestar/audiosilo-server/internal/notify"
@@ -722,22 +723,13 @@ func TestBridgeEstimateMatchOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, bk := range []catalog.Book{
-		{RelPath: "Mars/1", Series: "Mars", SeriesIndex: 1},
-		{RelPath: "Mars/2", Series: "Mars", SeriesIndex: 2},
-		{RelPath: "Mars/3", Series: "Mars", SeriesIndex: 3},
-	} {
-		bk.LibraryID, bk.Title, bk.AddedAt = lib.ID, bk.RelPath, "2020-01-01"
-		if _, err := b.cat.UpsertBook(ctx, &bk); err != nil {
-			t.Fatal(err)
-		}
+	for _, n := range []float64{1, 3} {
+		catalogtest.MatchOnly(t, b.cat, catalog.Book{LibraryID: lib.ID, RelPath: fmt.Sprintf("Mars/%v", n),
+			Series: "Mars", SeriesIndex: n}, "the-martian")
 	}
-	for _, p := range []string{"Mars/1", "Mars/3"} {
-		if err := b.cat.EditBook(ctx, lib.ID, p, catalog.BookEdit{
-			Match: &catalog.MatchAnchor{WorkID: "the-martian"}, Source: catalog.SourceCommunity,
-		}); err != nil {
-			t.Fatal(err)
-		}
+	if _, err := b.cat.UpsertBook(ctx, &catalog.Book{LibraryID: lib.ID, RelPath: "Mars/2", Title: "Mars/2",
+		Series: "Mars", SeriesIndex: 2, AddedAt: "2020-01-01"}); err != nil {
+		t.Fatal(err)
 	}
 	b.beatWith(t, true, true, sidecarsEstimates)
 	resp, est, body := b.estimate(t, b.adminTok, lib.ID, "Mars/3")

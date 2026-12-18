@@ -25,6 +25,12 @@ func kinds(items []catalog.UpcomingItem) []string {
 	return out
 }
 
+// classified is Classify's items alone.
+func classified(series []Series, owned []OwnedBook, now time.Time, window int) []catalog.UpcomingItem {
+	items, _ := Classify(series, owned, now, window)
+	return items
+}
+
 func check(t *testing.T, got []catalog.UpcomingItem, want ...string) {
 	t.Helper()
 	if g := kinds(got); !slices.Equal(g, want) {
@@ -40,7 +46,7 @@ func TestClassifyInteriorAndNext(t *testing.T) {
 	}}
 	owned := []OwnedBook{{WorkID: "w1"}, {WorkID: "w2"}, {WorkID: "w4"}}
 	// 3 is an interior gap; 5 the next volume after the highest held (4); 6 is not.
-	check(t, Classify([]Series{s}, owned, now, 90), "w3=missing", "w5=missing")
+	check(t, classified([]Series{s}, owned, now, 90), "w3=missing", "w5=missing")
 }
 
 func TestClassifyNextSkipsPreorders(t *testing.T) {
@@ -51,7 +57,7 @@ func TestClassifyNextSkipsPreorders(t *testing.T) {
 		member("4", ""),           // undated: out, as far as anyone knows
 		member("5", "2016"),
 	}}
-	check(t, Classify([]Series{s}, []OwnedBook{{WorkID: "w1"}, {WorkID: "w2"}}, now, 90),
+	check(t, classified([]Series{s}, []OwnedBook{{WorkID: "w1"}, {WorkID: "w2"}}, now, 90),
 		"w3=preorder", "w4=missing")
 }
 
@@ -63,10 +69,10 @@ func TestClassifyRecentReleaseIsTheNext(t *testing.T) {
 		member("4", "2026-12"),    // a month still ahead: a preorder
 		member("5", "2028"),
 	}}
-	check(t, Classify([]Series{s}, []OwnedBook{{WorkID: "w1"}, {WorkID: "w2"}}, now, 90),
+	check(t, classified([]Series{s}, []OwnedBook{{WorkID: "w1"}, {WorkID: "w2"}}, now, 90),
 		"w3=released", "w4=preorder", "w5=preorder")
 	// With a 10-day window the release is old news: then it is the missing next.
-	check(t, Classify([]Series{s}, []OwnedBook{{WorkID: "w1"}, {WorkID: "w2"}}, now, 10),
+	check(t, classified([]Series{s}, []OwnedBook{{WorkID: "w1"}, {WorkID: "w2"}}, now, 10),
 		"w3=missing", "w4=preorder", "w5=preorder")
 }
 
@@ -79,7 +85,7 @@ func TestClassifyReleaseDatePrecision(t *testing.T) {
 		member("4", "2026-10-31"), // tomorrow: a preorder
 		member("5", "2026-13"),    // no such month: unreadable, never a preorder
 	}}
-	got := Classify([]Series{s}, []OwnedBook{{WorkID: "w1"}}, now, 90)
+	got := classified([]Series{s}, []OwnedBook{{WorkID: "w1"}}, now, 90)
 	check(t, got, "w2=missing", "w3=released", "w4=preorder")
 }
 
@@ -91,18 +97,18 @@ func TestClassifyRanges(t *testing.T) {
 		member("5", "2014"),
 	}}
 	// The omnibus (by its work) holds 1, 2 and 3; the next volume is 4.
-	check(t, Classify([]Series{s}, []OwnedBook{{WorkID: "omnibus"}}, now, 90), "w4=missing")
+	check(t, classified([]Series{s}, []OwnedBook{{WorkID: "omnibus"}}, now, 90), "w4=missing")
 	// A book with no known work at the range 1-3 holds them too.
-	check(t, Classify([]Series{s}, []OwnedBook{{Position: 1, PositionEnd: 3}}, now, 90), "w4=missing")
+	check(t, classified([]Series{s}, []OwnedBook{{Position: 1, PositionEnd: 3}}, now, 90), "w4=missing")
 	// Owning 4 alone: 1, 2, 3 are gaps (the range entry is no slot of its own,
 	// as single books lie inside it), and the omnibus is not one.
-	check(t, Classify([]Series{s}, []OwnedBook{{WorkID: "w4"}}, now, 90),
+	check(t, classified([]Series{s}, []OwnedBook{{WorkID: "w4"}}, now, 90),
 		"w1=missing", "w2=missing", "w3=missing", "w5=missing")
 	// On a series numbering only the omnibus, the range is a slot: a gap below 4.
 	only := Series{ID: "o", Members: []catalog.MetaSeriesMember{
 		{WorkID: "omnibus", Position: "1-3", ReleaseDate: "2015"}, member("4", "2013"),
 	}}
-	check(t, Classify([]Series{only}, []OwnedBook{{WorkID: "w4"}}, now, 90), "omnibus=missing")
+	check(t, classified([]Series{only}, []OwnedBook{{WorkID: "w4"}}, now, 90), "omnibus=missing")
 }
 
 // A box set of volumes the series holds one by one is held: neither a release
@@ -115,11 +121,11 @@ func TestClassifyBoxSetOfHeldVolumes(t *testing.T) {
 		{WorkID: "box2", Position: "2-4", Title: "Books 2-4", ReleaseDate: "2027-01"},
 	}}
 	// Held by work, and by position (books whose work isn't known).
-	check(t, Classify([]Series{s}, []OwnedBook{{WorkID: "w1"}, {WorkID: "w2"}, {WorkID: "w3"}}, now, 90),
+	check(t, classified([]Series{s}, []OwnedBook{{WorkID: "w1"}, {WorkID: "w2"}, {WorkID: "w3"}}, now, 90),
 		"w4=missing", "box2=preorder")
-	check(t, Classify([]Series{s}, []OwnedBook{{Position: 1}, {Position: 2}, {Position: 3}, {Position: 4}}, now, 90))
+	check(t, classified([]Series{s}, []OwnedBook{{Position: 1}, {Position: 2}, {Position: 3}, {Position: 4}}, now, 90))
 	// One volume inside it not held: the box set is still news.
-	check(t, Classify([]Series{s}, []OwnedBook{{WorkID: "w1"}, {WorkID: "w3"}}, now, 90),
+	check(t, classified([]Series{s}, []OwnedBook{{WorkID: "w1"}, {WorkID: "w3"}}, now, 90),
 		"w2=missing", "w4=missing", "box=released", "box2=preorder")
 }
 
@@ -131,10 +137,10 @@ func TestClassifyFractionalPositions(t *testing.T) {
 	}}
 	// 2 is a gap, the novella 2.5 never is; 3.5, out last month, is a release;
 	// the next volume is 4, not the novella.
-	check(t, Classify([]Series{s}, []OwnedBook{{WorkID: "w1"}, {WorkID: "w3"}}, now, 90),
+	check(t, classified([]Series{s}, []OwnedBook{{WorkID: "w1"}, {WorkID: "w3"}}, now, 90),
 		"w2=missing", "w3.5=released", "w4=missing")
 	// Owning only the novella 2.5 puts the top at 2.5: 1 and 2 are gaps, 3 the next.
-	check(t, Classify([]Series{s}, []OwnedBook{{WorkID: "w2.5"}}, now, 90),
+	check(t, classified([]Series{s}, []OwnedBook{{WorkID: "w2.5"}}, now, 90),
 		"w1=missing", "w2=missing", "w3=missing", "w3.5=released")
 }
 
@@ -147,9 +153,9 @@ func TestClassifyOwnedByWorkOrPosition(t *testing.T) {
 	// A book whose work is known holds that work's entry (5), not its own
 	// number (2); a book with no known work holds its own number (1).
 	owned := []OwnedBook{{WorkID: "w5", Position: 2}, {Position: 1}}
-	check(t, Classify([]Series{s}, owned, now, 90), "w2=missing", "w3=missing", "w4=missing", "w6=missing")
+	check(t, classified([]Series{s}, owned, now, 90), "w2=missing", "w3=missing", "w4=missing", "w6=missing")
 	// A book known to be another work (not on this series) holds nothing.
-	check(t, Classify([]Series{s}, []OwnedBook{{WorkID: "elsewhere", Position: 3}}, now, 90))
+	check(t, classified([]Series{s}, []OwnedBook{{WorkID: "elsewhere", Position: 3}}, now, 90))
 }
 
 // A book matched in the console to a work the series doesn't list (an
@@ -162,17 +168,17 @@ func TestClassifyMatchedUnlistedHoldsItsPosition(t *testing.T) {
 		member("1", "2010"), member("2", "2026-10-01"), member("3", "2012"), member("4", "2013"),
 	}}
 	held := []OwnedBook{{WorkID: "w1", Position: 1}, {WorkID: "special", Matched: true, Position: 2}, {WorkID: "w4", Position: 4}}
-	check(t, Classify([]Series{s}, held, now, 90), "w3=missing")
+	check(t, classified([]Series{s}, held, now, 90), "w3=missing")
 	held[1].Matched = false
-	check(t, Classify([]Series{s}, held, now, 90), "w2=released", "w3=missing")
+	check(t, classified([]Series{s}, held, now, 90), "w2=released", "w3=missing")
 	// A match the series lists holds that work's entry, not its own number.
 	listed := []OwnedBook{{WorkID: "w1", Position: 1}, {WorkID: "w3", Matched: true, Position: 2}, {WorkID: "w4", Position: 4}}
-	check(t, Classify([]Series{s}, listed, now, 90), "w2=released")
+	check(t, classified([]Series{s}, listed, now, 90), "w2=released")
 	// A match the series lists unnumbered (a novella) is listed too: it holds
 	// no slot, so the volume at its own number stays listed.
 	s.Members = append(s.Members, catalog.MetaSeriesMember{WorkID: "novella", Title: "Novella", ReleaseDate: "2011"})
 	unnumbered := []OwnedBook{{WorkID: "w1", Position: 1}, {WorkID: "novella", Matched: true, Position: 2}, {WorkID: "w4", Position: 4}}
-	check(t, Classify([]Series{s}, unnumbered, now, 90), "w2=released", "w3=missing")
+	check(t, classified([]Series{s}, unnumbered, now, 90), "w2=released", "w3=missing")
 }
 
 func TestClassifySeveralSeries(t *testing.T) {
@@ -181,7 +187,7 @@ func TestClassifySeveralSeries(t *testing.T) {
 	b := Series{ID: "b", Members: []catalog.MetaSeriesMember{
 		{WorkID: "w3", Position: "1", ReleaseDate: "2026-12-01"}, {WorkID: "x2", Position: "2", ReleaseDate: "2026-11-02"},
 	}}
-	got := Classify([]Series{a, b}, []OwnedBook{{WorkID: "w1"}}, now, 90)
+	got := classified([]Series{a, b}, []OwnedBook{{WorkID: "w1"}}, now, 90)
 	check(t, got, "w2=missing", "w3=preorder", "x2=preorder")
 	if got[1].SeriesID != "a" {
 		t.Fatalf("a work in two series is the first's: %+v", got[1])
@@ -192,7 +198,7 @@ func TestClassifyNothingHeld(t *testing.T) {
 	t.Parallel()
 	s := Series{ID: "s", Members: []catalog.MetaSeriesMember{member("1", "2010"), member("2", "2026-11-20")}}
 	// No book placed on the series: no gaps, no next, but a preorder is still one.
-	check(t, Classify([]Series{s}, []OwnedBook{{WorkID: "other"}}, now, 90), "w2=preorder")
+	check(t, classified([]Series{s}, []OwnedBook{{WorkID: "other"}}, now, 90), "w2=preorder")
 }
 
 func TestReleaseDateRules(t *testing.T) {
@@ -238,28 +244,128 @@ func TestClassifyTitleHoldsUnnumberedBook(t *testing.T) {
 	seven := OwnedBook{WorkID: "w7"}
 	hardLuck := OwnedBook{Title: "Diary of a Wimpy Kid: Hard Luck (Book 8)", Series: "Diary of a Wimpy Kid"}
 	// Without a title the book holds nothing: 8 is the next volume.
-	check(t, Classify([]Series{s}, []OwnedBook{seven, {Series: "Diary of a Wimpy Kid"}}, now, 90), "w8=missing")
+	check(t, classified([]Series{s}, []OwnedBook{seven, {Series: "Diary of a Wimpy Kid"}}, now, 90), "w8=missing")
 	// With it, 8 is held and 9 is the next.
-	check(t, Classify([]Series{s}, []OwnedBook{seven, hardLuck}, now, 90), "w9=missing")
+	check(t, classified([]Series{s}, []OwnedBook{seven, hardLuck}, now, 90), "w9=missing")
 	// Alone it holds 8, so 7 below it is a gap.
-	check(t, Classify([]Series{s}, []OwnedBook{hardLuck}, now, 90), "w7=missing", "w9=missing")
+	check(t, classified([]Series{s}, []OwnedBook{hardLuck}, now, 90), "w7=missing", "w9=missing")
 
 	// A matched book is placed by its match, never by its title.
 	matched := hardLuck
 	matched.WorkID, matched.Matched = "elsewhere", true
-	check(t, Classify([]Series{s}, []OwnedBook{seven, matched}, now, 90), "w8=missing")
+	check(t, classified([]Series{s}, []OwnedBook{seven, matched}, now, 90), "w8=missing")
 	// A numbered book keeps the position rule: its number, not its title.
 	numbered := hardLuck
 	numbered.Position = 10
-	check(t, Classify([]Series{s}, []OwnedBook{seven, numbered}, now, 90), "w8=missing", "w9=missing")
+	check(t, classified([]Series{s}, []OwnedBook{seven, numbered}, now, 90), "w8=missing", "w9=missing")
 
 	// The series name after the title (edge QA, server#665): "Hard Luck -
 	// Diary of a Wimpy Kid, Book 8" holds 8 as the prefixed title does.
 	suffixed := OwnedBook{Title: "Hard Luck - Diary of a Wimpy Kid, Book 8", Series: "Diary of a Wimpy Kid"}
-	check(t, Classify([]Series{s}, []OwnedBook{seven, suffixed}, now, 90), "w9=missing")
+	check(t, classified([]Series{s}, []OwnedBook{seven, suffixed}, now, 90), "w9=missing")
 	// Its "Book 8" still binds it to 8: as Book 9 it holds nothing.
 	suffixed.Title = "Hard Luck - Diary of a Wimpy Kid, Book 9"
-	check(t, Classify([]Series{s}, []OwnedBook{seven, suffixed}, now, 90), "w8=missing")
+	check(t, classified([]Series{s}, []OwnedBook{seven, suffixed}, now, 90), "w8=missing")
+}
+
+// Classify's held (server#678): per book, the works its title or its place
+// holds beyond its own work, which a copy in another library is then held by.
+// A book with a known work holds the other members its span covers, never its
+// own work again; a book that names nothing holds nothing; and a range held
+// only by several books together is no one book's.
+func TestClassifyHeldByTitleOrPosition(t *testing.T) {
+	t.Parallel()
+	s := Series{ID: "wimpy", Name: "Diary of a Wimpy Kid", Members: []catalog.MetaSeriesMember{
+		{WorkID: "w7", Position: "7", Title: "The Third Wheel", ReleaseDate: "2012"},
+		{WorkID: "w7b", Position: "7", Title: "The Third Wheel (Special Edition)", ReleaseDate: "2013"},
+		{WorkID: "w8", Position: "8", Title: "Hard Luck", ReleaseDate: "2013"},
+		{WorkID: "w9", Position: "9", Title: "The Long Haul", ReleaseDate: "2014"},
+		{WorkID: "w10", Position: "10", Title: "Old School", ReleaseDate: "2015"},
+		{WorkID: "box", Position: "8-10", Title: "Box Set", ReleaseDate: "2016"},
+	}}
+	owned := []OwnedBook{
+		{WorkID: "w7", Position: 7}, // known: holds the edition beside it, not itself
+		{Title: "Diary of a Wimpy Kid: Hard Luck (Book 8)", Series: "Diary of a Wimpy Kid"}, // by title
+		{Position: 9}, // by position
+		{WorkID: "elsewhere", Matched: true, Position: 10},        // matched to a work the series doesn't list
+		{Title: "Something Else", Series: "Diary of a Wimpy Kid"}, // names nothing
+	}
+	items, held := Classify([]Series{s}, owned, now, 90)
+	// 8, 9 and 10 held one book each, so the box set is held by them together.
+	if got := kinds(items); len(got) != 0 {
+		t.Fatalf("items = %v, want none", got)
+	}
+	want := [][]string{{"w7b"}, {"w8"}, {"w9"}, {"w10"}, nil}
+	if len(held) != len(want) {
+		t.Fatalf("held = %v, want %v", held, want)
+	}
+	for i := range want {
+		if !slices.Equal(held[i], want[i]) {
+			t.Fatalf("held[%d] = %v, want %v (all %v)", i, held[i], want[i], held)
+		}
+	}
+	// A book whose range covers the box set holds it and the volumes inside.
+	_, held = Classify([]Series{s}, []OwnedBook{{Position: 8, PositionEnd: 10}}, now, 90)
+	if want := []string{"w8", "w9", "w10", "box"}; !slices.Equal(held[0], want) {
+		t.Fatalf("range held = %v, want %v", held[0], want)
+	}
+}
+
+// A book placed by its position alone holds nothing, in Classify's held, on a
+// series that numbers the local books otherwise: on the Cosmere, where the
+// series' Way of Kings (filed as 1) is 11, Stormlight's book 4 is not the
+// Cosmere's 4. A known work still holds its span there.
+func TestClassifyHeldNotByPositionOnAnotherNumbering(t *testing.T) {
+	t.Parallel()
+	sa := Series{ID: "sa", Name: "The Stormlight Archive", Members: []catalog.MetaSeriesMember{
+		{WorkID: "w1", Position: "1", Title: "The Way of Kings", ReleaseDate: "2010"},
+		{WorkID: "w4", Position: "4", Title: "Rhythm of War", ReleaseDate: "2020"},
+	}}
+	cosmere := Series{ID: "cosmere", Name: "Cosmere", Members: []catalog.MetaSeriesMember{
+		{WorkID: "m3", Position: "4", Title: "The Hero of Ages", ReleaseDate: "2008"},
+		{WorkID: "w1", Position: "11", Title: "The Way of Kings", ReleaseDate: "2010"},
+		{WorkID: "w1b", Position: "11", Title: "The Way of Kings (Leatherbound)", ReleaseDate: "2011"},
+	}}
+	owned := []OwnedBook{{WorkID: "w1", Position: 1}, {Position: 4}}
+	_, held := Classify([]Series{sa, cosmere}, owned, now, 90)
+	if !slices.Equal(held[0], []string{"w1b"}) || !slices.Equal(held[1], []string{"w4"}) {
+		t.Fatalf("held = %v, want [[w1b] [w4]]", held)
+	}
+	// With no book whose work the Cosmere numbers, nothing says it numbers them
+	// otherwise: the position holds there too.
+	_, held = Classify([]Series{sa, cosmere}, []OwnedBook{{Position: 4}}, now, 90)
+	if !slices.Equal(held[0], []string{"w4", "m3"}) {
+		t.Fatalf("held = %v, want [[w4 m3]]", held)
+	}
+	// A known book filed with no number says nothing of how a series that
+	// numbers it counts: the Cosmere's 4 is not held by book 4's position, nor
+	// the Stormlight's.
+	_, held = Classify([]Series{sa, cosmere}, []OwnedBook{{WorkID: "w1"}, {Position: 4}}, now, 90)
+	if !slices.Equal(held[0], []string{"w1b"}) || len(held[1]) != 0 {
+		t.Fatalf("held = %v, want [[w1b] []]", held)
+	}
+}
+
+// A work the items list, by the first series listing it, is held by no book,
+// though a later series' numbering places a book on it: the list never hides
+// what the series lacks.
+func TestClassifyHeldNeverAnItem(t *testing.T) {
+	t.Parallel()
+	first := Series{ID: "s1", Name: "Saga", Members: []catalog.MetaSeriesMember{
+		{WorkID: "a1", Position: "1", Title: "One", ReleaseDate: "2001"},
+		{WorkID: "w", Position: "2", Title: "Two", ReleaseDate: "2002"},
+	}}
+	later := Series{ID: "s2", Name: "Saga", Members: []catalog.MetaSeriesMember{
+		{WorkID: "a1", Position: "1", Title: "One", ReleaseDate: "2001"},
+		{WorkID: "w", Position: "5", Title: "Two", ReleaseDate: "2002"},
+	}}
+	items, held := Classify([]Series{first, later}, []OwnedBook{{WorkID: "a1", Position: 1}, {Position: 5}}, now, 90)
+	if got := kinds(items); !slices.Contains(got, "w=missing") {
+		t.Fatalf("items = %v, want w missing", got)
+	}
+	if len(held[1]) != 0 {
+		t.Fatalf("held = %v, want the book at 5 holding nothing the items list", held)
+	}
 }
 
 // The series name is cut with or without "The", so "The Primal Hunter 16: A
@@ -273,14 +379,14 @@ func TestClassifyTitleMatchesItsVolumeOnly(t *testing.T) {
 		{WorkID: "p16", Position: "16", Title: "The Primal Hunter 16: A LitRPG Adventure", ReleaseDate: "2026-10-20"},
 	}}
 	fifteen := OwnedBook{WorkID: "p15"}
-	check(t, Classify([]Series{s}, []OwnedBook{fifteen}, now, 90), "p16=released")
+	check(t, classified([]Series{s}, []OwnedBook{fifteen}, now, 90), "p16=released")
 	sixteen := OwnedBook{Title: "The Primal Hunter 16: A LitRPG Adventure", Series: "Primal Hunter"}
-	check(t, Classify([]Series{s}, []OwnedBook{fifteen, sixteen}, now, 90))
+	check(t, classified([]Series{s}, []OwnedBook{fifteen, sixteen}, now, 90))
 	// The local series spelled without "The", the title with it.
 	short := OwnedBook{Title: "Primal Hunter 16 - A LitRPG Adventure", Series: "Primal Hunter"}
-	check(t, Classify([]Series{s}, []OwnedBook{fifteen, short}, now, 90))
+	check(t, classified([]Series{s}, []OwnedBook{fifteen, short}, now, 90))
 	wrong := OwnedBook{Title: "Primal Hunter 15", Series: "Primal Hunter"}
-	check(t, Classify([]Series{s}, []OwnedBook{{WorkID: "other"}, wrong}, now, 90), "p16=released")
+	check(t, classified([]Series{s}, []OwnedBook{{WorkID: "other"}, wrong}, now, 90), "p16=released")
 }
 
 // A titled book is one work in every series: a second series listing the work
@@ -302,7 +408,7 @@ func TestClassifyTitleOneWorkAcrossSeries(t *testing.T) {
 	four := OwnedBook{Title: "The Stormlight Archive: Rhythm of War", Series: "Stormlight"}
 	// w4 is held in Cosmere too (14), so 15 is the next volume there; x, the
 	// member the title also names in Cosmere, is not the book.
-	check(t, Classify([]Series{sa, cosmere}, []OwnedBook{one, four}, now, 90), "x=missing")
+	check(t, classified([]Series{sa, cosmere}, []OwnedBook{one, four}, now, 90), "x=missing")
 }
 
 // A book whose title carries "Book <n>" holds only a member at position n (or
@@ -319,7 +425,7 @@ func TestClassifyTitleBookNumber(t *testing.T) {
 		{WorkID: "w5", Position: "5", Title: "Azarinth Healer: Book Five", ReleaseDate: "2026-10-01"},
 	}}
 	// No member is book 5 by title: the book holds nothing (not 1).
-	check(t, Classify([]Series{s}, []OwnedBook{five}, now, 90), "w5=released")
+	check(t, classified([]Series{s}, []OwnedBook{five}, now, 90), "w5=released")
 
 	// An unnumbered member of the loose title comes first; the exact one wins.
 	exact := Series{ID: "ah", Name: "Azarinth Healer", Members: []catalog.MetaSeriesMember{
@@ -328,19 +434,19 @@ func TestClassifyTitleBookNumber(t *testing.T) {
 		{WorkID: "w5", Position: "5", Title: "Azarinth Healer: A LitRPG Adventure (Book 5)", ReleaseDate: "2026-10-01"},
 	}}
 	four := OwnedBook{WorkID: "w4"}
-	check(t, Classify([]Series{exact}, []OwnedBook{four, five}, now, 90), "u=released")
+	check(t, classified([]Series{exact}, []OwnedBook{four, five}, now, 90), "u=released")
 	// Without the exact member, the unnumbered loose one is the book.
 	exact.Members = exact.Members[:2]
-	check(t, Classify([]Series{exact}, []OwnedBook{four, five}, now, 90))
+	check(t, classified([]Series{exact}, []OwnedBook{four, five}, now, 90))
 
 	// A loose title in the first series loses to an exact one in a later one.
 	loose := Series{ID: "lr", Name: "LitRPG Adventures", Members: []catalog.MetaSeriesMember{
 		{WorkID: "x", Title: "A LitRPG Adventure", ReleaseDate: "2026-10-03"},
 	}}
 	// With no exact one anywhere, the loose one is the book.
-	check(t, Classify([]Series{loose, s}, []OwnedBook{five}, now, 90), "w5=released")
+	check(t, classified([]Series{loose, s}, []OwnedBook{five}, now, 90), "w5=released")
 	s.Members[2].Title = five.Title
-	check(t, Classify([]Series{loose, s}, []OwnedBook{five}, now, 90), "x=released", "w1=missing", "w2=missing")
+	check(t, classified([]Series{loose, s}, []OwnedBook{five}, now, 90), "x=released", "w1=missing", "w2=missing")
 }
 
 func TestTitleMatch(t *testing.T) {

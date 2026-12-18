@@ -391,6 +391,8 @@ stays in `shared_with` and may be sent back; capabilities `queue`, `collections`
 
 `0103` (v2.8.0 B1) adds `kosync_places` (an e-reader token's sync cache per book: KOReader's words, `wrote_version`, `seen_version`; deleted with its token, a trigger on its revoke), the partial index of live `reader` tokens per user; see KOReader sync in CONVENTIONS.md.
 
+`0104` (server#678) adds `upcoming_held` (the works a book holds by title or position in a local series, beyond its own work key, as the upcoming job last classified it; derived, path-keyed, no FK to `books`, cascaded with the library, user-state writes); see Upcoming releases in CONVENTIONS.md.
+
 Book identity carries `author`/`series`/`title` plus optional `asin`/`isbn` so a
 future metadata site can attach enrichment without reshaping the schema. The
 `books` metadata columns are the effective values (scan, then an Audiobookshelf
