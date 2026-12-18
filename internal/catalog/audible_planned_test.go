@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -36,15 +37,29 @@ func TestAudiblePlanned(t *testing.T) {
 	ti := avail("B000000001", "Rivers")
 	ti.Planned = planned(f, "Ben Aaronovitch/Rivers of London/2 - Moon over Soho/Moon over Soho.m4b")
 	f.poll(t, "p1", ti)
-	if got := f.title(t, "B000000001").Planned; got == nil || *got != *ti.Planned {
+	if got := f.title(t, "B000000001").Planned; got == nil || !reflect.DeepEqual(got, ti.Planned) {
 		t.Fatalf("planned = %+v, want %+v", got, ti.Planned)
 	}
 	// Replaced by the next poll's plan.
 	ti.Planned = &AudiblePlan{LibraryID: f.lib.ID, Path: "A/Moon.m4b", File: "Moon.m4b", Kind: AudiblePlanStandalone,
 		State: AudiblePlanExists, Conflict: "file", Template: "{Author}/{Title}"}
 	f.poll(t, "p2", ti)
-	if got := f.title(t, "B000000001").Planned; got == nil || *got != *ti.Planned {
+	if got := f.title(t, "B000000001").Planned; got == nil || !reflect.DeepEqual(got, ti.Planned) {
 		t.Fatalf("replaced = %+v, want %+v", got, ti.Planned)
+	}
+	// The series folders elsewhere are kept with it (bridge#67), and go with
+	// the next poll's plan that names none.
+	ti.Planned = planned(f, "Real Name/Rivers of London/RL02 - Moon over Soho/Moon over Soho.m4b")
+	ti.Planned.Kind, ti.Planned.Siblings, ti.Planned.State = AudiblePlanSeriesNew, 0, AudiblePlanNew
+	ti.Planned.SeriesElsewhere = []string{"Ben Aaronovitch/Rivers of London", "Pen Name/Rivers of London"}
+	f.poll(t, "p2b", ti)
+	if got := f.title(t, "B000000001").Planned; !reflect.DeepEqual(got, ti.Planned) {
+		t.Fatalf("with series elsewhere = %+v, want %+v", got, ti.Planned)
+	}
+	ti.Planned = planned(f, "Real Name/Rivers of London/RL02 - Moon over Soho/Moon over Soho.m4b")
+	f.poll(t, "p2c", ti)
+	if got := f.title(t, "B000000001").Planned; got == nil || got.SeriesElsewhere != nil {
+		t.Fatalf("a plan naming none kept %+v", got)
 	}
 	// A poll that plans none drops it.
 	ti.Planned = nil
@@ -129,7 +144,7 @@ func TestRejectedMatchKeepsBackupPlan(t *testing.T) {
 	other.ContestedPath = book.Path
 	f.poll(t, "p2", ti, other)
 	if got := f.title(t, ti.ASIN); !got.Rejected || got.Match == nil || *got.Match != book ||
-		got.Planned == nil || *got.Planned != *ti.Planned || !got.CanBackup {
+		!reflect.DeepEqual(got.Planned, ti.Planned) || !got.CanBackup {
 		t.Fatalf("after the poll: %+v", got)
 	}
 	if got := f.title(t, other.ASIN); got.Contested == nil || len(got.Contested.With) != 0 {
@@ -164,7 +179,7 @@ func TestRejectedImportMatchKeepsBackupPlan(t *testing.T) {
 	f.poll(t, "p2", ti)
 	book.How = AudibleMatchImport
 	if got := f.title(t, ti.ASIN); !got.Rejected || got.Match == nil || *got.Match != book ||
-		got.Planned == nil || *got.Planned != *ti.Planned {
+		!reflect.DeepEqual(got.Planned, ti.Planned) {
 		t.Fatalf("after the poll: %+v", got)
 	}
 }
@@ -276,6 +291,13 @@ func TestAudiblePlannedChecked(t *testing.T) {
 		{"template at the bound", func(p *AudiblePlan) { p.Template = strings.Repeat("a", bridge.MaxAudibleTemplate) }, "", true},
 		{"contested", func(*AudiblePlan) {}, "A/S/1 - B", true},
 		{"contested root book", func(*AudiblePlan) {}, ".", true},
+		{"series elsewhere at the cap", func(p *AudiblePlan) {
+			p.SeriesElsewhere = []string{"A/S", "B/S", "C/S", "D/S", "E/Saga/S"}
+		}, "", true},
+		{"series elsewhere on a failed plan", func(p *AudiblePlan) {
+			p.State, p.Path, p.File, p.Kind, p.Conflict = AudiblePlanError, "", "", "", "no author"
+			p.SeriesElsewhere = []string{"A/S"}
+		}, "", true},
 		{"no library", func(p *AudiblePlan) { p.LibraryID = 0 }, "", false},
 		{"unknown kind", func(p *AudiblePlan) { p.Kind = "elsewhere" }, "", false},
 		{"no kind", func(p *AudiblePlan) { p.Kind = "" }, "", false},
@@ -289,6 +311,16 @@ func TestAudiblePlannedChecked(t *testing.T) {
 		{"too many siblings", func(p *AudiblePlan) { p.Siblings = maxAudibleSiblings + 1 }, "", false},
 		{"long template", func(p *AudiblePlan) { p.Template = strings.Repeat("a", bridge.MaxAudibleTemplate+1) }, "", false},
 		{"unknown conflict", func(p *AudiblePlan) { p.State, p.Conflict = AudiblePlanExists, "something" }, "", false},
+		{"series elsewhere past the cap", func(p *AudiblePlan) {
+			p.SeriesElsewhere = []string{"A/S", "B/S", "C/S", "D/S", "E/S", "F/S"}
+		}, "", false},
+		{"empty series elsewhere", func(p *AudiblePlan) { p.SeriesElsewhere = []string{""} }, "", false},
+		{"dot-dot series elsewhere", func(p *AudiblePlan) { p.SeriesElsewhere = []string{"A/S", "A/../../S"} }, "", false},
+		{"absolute series elsewhere", func(p *AudiblePlan) { p.SeriesElsewhere = []string{"/A/S"} }, "", false},
+		{"unclean series elsewhere", func(p *AudiblePlan) { p.SeriesElsewhere = []string{"A//S/"} }, "", false},
+		{"long series elsewhere", func(p *AudiblePlan) {
+			p.SeriesElsewhere = []string{strings.Repeat("a/", MaxPathBytes/2) + "S"}
+		}, "", false},
 		{"dot-dot contest", func(*AudiblePlan) {}, "A/../B", false},
 		{"absolute contest", func(*AudiblePlan) {}, "/A/B", false},
 	} {
