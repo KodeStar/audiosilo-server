@@ -302,6 +302,10 @@ export function useBackups() {
     settle(await api.patchAudibleTitle(x.account, x.asin, { dest_path: dest }));
   };
 
+  /** "Put it there" (bridge#67): the destination in one click, a refusal as a toast. */
+  const putThere = (x: AudibleTitle, dest: string) =>
+    patchTitle(x, { dest_path: dest }, t('audible.planned.elsewhereFailed'), settle);
+
   /** Throws for the confirm to show. */
   const backUpAll = async (account: AudibleAccount) => {
     const { queued, skipped = 0 } = await api.backupAllAudible(account.id);
@@ -324,5 +328,5 @@ export function useBackups() {
     void qc.invalidateQueries({ queryKey: keys.audibleAccounts });
   };
 
-  return { backUp, setRejected, setNoSync, setDest, backUpAll, saveAccount, isBusy };
+  return { backUp, setRejected, setNoSync, setDest, putThere, backUpAll, saveAccount, isBusy };
 }
