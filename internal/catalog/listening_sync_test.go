@@ -649,9 +649,33 @@ func TestRemapEnd(t *testing.T) {
 		{"not the book's file", mid, "gone.mp3", 30, 999, ""},
 	} {
 		got, unsized := remapEnd(tc.book, 999, &tc.file, &tc.pos)
-		if got != tc.want || unsized != tc.wantUnsized {
-			t.Errorf("%s: %v %q, want %v %q", tc.name, got, unsized, tc.want, tc.wantUnsized)
+		name := ""
+		if unsized != nil {
+			name = unsized.Path
 		}
+		if got != tc.want || name != tc.wantUnsized {
+			t.Errorf("%s: %v %q, want %v %q", tc.name, got, name, tc.want, tc.wantUnsized)
+		}
+	}
+}
+
+// server#720: a span from a sized file into an unsized one counts the seconds
+// played in both, though its end is placed at the unsized file's start.
+func TestSyncIntoUnsizedFile(t *testing.T) {
+	t.Parallel()
+	f := newSyncFixture(t)
+	const total = 180.0
+	one, unsized, three := "Author/Book/01.mp3", "Author/Book/02.mp3", "Author/Book/03.mp3"
+	f.upsertSized(t, total, SyncFile{Path: one, Duration: 60}, SyncFile{Path: unsized}, SyncFile{Path: three, Duration: 120})
+
+	// 50 s into the first file, then 30 s into the unsized one: 40 s played.
+	wantResult(t, f.syncOne(t, "phone", f.inFile("resume", total, base(0), one, 50, 50, unsized, 30, 90)),
+		statusApplied, "")
+	if p := f.progress(t); p.Position != 60 || p.Finished {
+		t.Fatalf("into the unsized file: %+v, want 60", p)
+	}
+	if got := f.listenedSum(t); math.Abs(got-40) > 0.5 {
+		t.Fatalf("listened %v, want the 40 s played across both files", got)
 	}
 }
 

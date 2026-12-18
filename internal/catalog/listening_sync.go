@@ -336,7 +336,8 @@ type syncPrepared struct {
 	shift    time.Duration
 	from, to float64 // whole-book seconds after the remap
 	// played is how far the span moved, for its listening (recordListening):
-	// to - from, or within one unsized file the seconds it moved in it.
+	// to - from, or for a span ending in an unsized file, to the seconds it
+	// reached in that file (remapEnd).
 	played float64
 	speed  float64
 }
@@ -446,7 +447,7 @@ func (c *Catalog) SyncListening(ctx context.Context, b SyncBatch) (*SyncAnswer, 
 			continue
 		}
 		if ev.Kind == EventListen {
-			var fromUnsized, toUnsized string
+			var fromUnsized, toUnsized *SyncFile
 			p.from, fromUnsized = remapEnd(target.Book, ev.FromPos, ev.FromFile, ev.FromFilePos)
 			p.to, toUnsized = remapEnd(target.Book, ev.ToPos, ev.ToFile, ev.ToFilePos)
 			// An Audible place past the book's end: far past it, the title is
@@ -458,12 +459,17 @@ func (c *Catalog) SyncListening(ctx context.Context, b SyncBatch) (*SyncAnswer, 
 				}
 				p.from, p.to = min(p.from, book.Duration), book.Duration
 			}
-			// A span inside one unsized file: its clamped places say little
-			// of how far it moved, so its listening is the seconds it moved
-			// in the file (a non-empty name means both file pointers are set).
+			// A span ending in an unsized file: its clamped end says nothing
+			// of the seconds played in that file, so its listening runs to the
+			// seconds it reached there from where it began, in the same file
+			// the seconds it moved in it (an unsized end has its file pointers).
 			p.played = p.to - p.from
-			if fromUnsized != "" && fromUnsized == toUnsized {
-				p.played = *ev.ToFilePos - *ev.FromFilePos
+			if toUnsized != nil {
+				from := p.from
+				if fromUnsized == toUnsized {
+					from = fromUnsized.Offset + *ev.FromFilePos
+				}
+				p.played = toUnsized.Offset + *ev.ToFilePos - from
 			}
 		}
 		seen[ev.ID] = true
@@ -566,12 +572,12 @@ func prepareSyncEvent(ev SyncEvent) (syncPrepared, bool) {
 // ends where it starts, at the next file's start, or for the last file at the
 // book's length (server#720: such a place ran past the book's end); in a book
 // of no known length (none of its files sized) there is nothing to clamp to,
-// so it is the file's offset plus the seconds in it, as before. unsized names
-// that file, so the caller can still count the
-// seconds played inside it (syncPrepared.played). The place is never a finish.
-func remapEnd(book *SyncBook, whole float64, file *string, pos *float64) (place float64, unsized string) {
+// so it is the file's offset plus the seconds in it, as before. unsized is
+// that clamped file, so the caller can still count the seconds played inside
+// it (syncPrepared.played). The place is never a finish.
+func remapEnd(book *SyncBook, whole float64, file *string, pos *float64) (place float64, unsized *SyncFile) {
 	if book == nil || file == nil || pos == nil {
-		return whole, ""
+		return whole, nil
 	}
 	clean := CleanRelPath(*file)
 	for i, f := range book.Files {
@@ -579,18 +585,18 @@ func remapEnd(book *SyncBook, whole float64, file *string, pos *float64) (place 
 			continue
 		}
 		if f.Duration > 0 {
-			return f.Offset + math.Min(*pos, f.Duration), ""
+			return f.Offset + math.Min(*pos, f.Duration), nil
 		}
 		if book.Duration <= 0 {
-			return f.Offset + *pos, "" // no length to clamp to
+			return f.Offset + *pos, nil // no length to clamp to
 		}
 		end := f.Offset
 		if i == len(book.Files)-1 {
 			end = max(end, book.Duration)
 		}
-		return math.Min(f.Offset+*pos, end), f.Path
+		return math.Min(f.Offset+*pos, end), &book.Files[i]
 	}
-	return whole, ""
+	return whole, nil
 }
 
 // syncRun is one batch's transaction.

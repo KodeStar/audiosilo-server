@@ -5684,8 +5684,9 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   its length), `too_old` (older than
   90 days), the fingerprint (only for the exact book path, 10 s), the file remap (fe#188: a `*_file` of the book
   is its offset now + the seconds in it, clamped to its length; one the index holds at length 0 (unsized by the
-  probe) clamped to the next file's start, the last file to the book's length when known, never a finish, its
-  span's listening the seconds it moved in that file, server#720; else the sent seconds); then each event in
+  probe) clamped to the next file's start, the last file to the book's length (a book of no known length: not
+  clamped), never a finish, a span ending in it counting the seconds it reached in that file as listening,
+  server#720; else the sent seconds); then each event in
   corrected-time order: an id already stored for the user is `duplicate` (a replay whose answer was lost: when it
   is the newest link of the device's chain on the row, `span_at` at the row's version equal to its stored `ended_at`
   (a span applied inside the overlap, which keeps the chain's later end: up to 2 s after it; a finish or unfinish:
