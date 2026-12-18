@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/kodestar/audiosilo-server/internal/catalog"
+	"github.com/kodestar/audiosilo-server/internal/catalog/catalogtest"
 	"github.com/kodestar/audiosilo-server/internal/meta"
 )
 
@@ -14,16 +15,8 @@ import (
 // ("" for none), and records its console match to work.
 func (f *fixture) matchOnly(t *testing.T, lib *catalog.Library, path, series string, pos float64, work string) {
 	t.Helper()
-	ctx := context.Background()
-	if _, err := f.cat.UpsertBook(ctx, &catalog.Book{LibraryID: lib.ID, RelPath: path, Title: path, Author: "A",
-		Series: series, SeriesIndex: pos, AddedAt: "2020-01-01"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.cat.EditBook(ctx, lib.ID, path, catalog.BookEdit{
-		Match: &catalog.MatchAnchor{WorkID: work}, Source: catalog.SourceCommunity,
-	}); err != nil {
-		t.Fatal(err)
-	}
+	catalogtest.MatchOnly(t, f.cat, catalog.Book{LibraryID: lib.ID, RelPath: path, Author: "A",
+		Series: series, SeriesIndex: pos}, work)
 }
 
 // A book matched in the console with no ASIN or ISBN is the work it was
