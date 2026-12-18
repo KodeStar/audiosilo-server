@@ -335,7 +335,10 @@ type syncPrepared struct {
 	// batch's, or none for a furthest-only event not in SenderDated.
 	shift    time.Duration
 	from, to float64 // whole-book seconds after the remap
-	speed    float64
+	// played is how far the span moved, for its listening (recordListening):
+	// to - from, or within one unsized file the seconds it moved in it.
+	played float64
+	speed  float64
 }
 
 // length is the span's book length: the device's, else the indexed book's
@@ -443,8 +446,16 @@ func (c *Catalog) SyncListening(ctx context.Context, b SyncBatch) (*SyncAnswer, 
 			continue
 		}
 		if ev.Kind == EventListen {
-			p.from = remapEnd(target.Book, ev.FromPos, ev.FromFile, ev.FromFilePos)
-			p.to = remapEnd(target.Book, ev.ToPos, ev.ToFile, ev.ToFilePos)
+			var fromUnsized, toUnsized string
+			p.from, fromUnsized = remapEnd(target.Book, ev.FromPos, ev.FromFile, ev.FromFilePos)
+			p.to, toUnsized = remapEnd(target.Book, ev.ToPos, ev.ToFile, ev.ToFilePos)
+			p.played = p.to - p.from
+			// A span inside one unsized file: its clamped places say little
+			// of how far it moved, so its listening is the seconds it moved
+			// in the file.
+			if fromUnsized != "" && fromUnsized == toUnsized {
+				p.played = *ev.ToFilePos - *ev.FromFilePos
+			}
 			// An Audible place past the book's end: far past it, the title is
 			// matched to another book; just past it, it is the end.
 			if book := target.Book; b.FurthestOnly && book != nil && book.Duration > 0 && p.to > book.Duration {
@@ -453,6 +464,7 @@ func (c *Catalog) SyncListening(ctx context.Context, b SyncBatch) (*SyncAnswer, 
 					continue
 				}
 				p.from, p.to = min(p.from, book.Duration), book.Duration
+				p.played = p.to - p.from
 			}
 		}
 		seen[ev.ID] = true
@@ -550,23 +562,34 @@ func prepareSyncEvent(ev SyncEvent) (syncPrepared, bool) {
 
 // remapEnd is one end of a span on the book's current timeline (fe#188): a
 // file place whose file is one of the book's is that file's offset now plus the
-// seconds in it (at most its length); anything else is the sent whole-book
-// seconds.
-func remapEnd(book *SyncBook, whole float64, file *string, pos *float64) float64 {
+// seconds in it, at most the file's end; anything else is the sent whole-book
+// seconds. A file the index holds at length 0 (the probe could not size it)
+// ends where it starts, at the next file's start, or for the last file at the
+// book's length when that is known (server#720: such a place ran past the
+// book's end); unsized names that file, so the caller can still count the
+// seconds played inside it (syncPrepared.played). The place is never a finish.
+func remapEnd(book *SyncBook, whole float64, file *string, pos *float64) (place float64, unsized string) {
 	if book == nil || file == nil || pos == nil {
-		return whole
+		return whole, ""
 	}
 	clean := CleanRelPath(*file)
-	for _, f := range book.Files {
-		if f.Path == clean {
-			in := *pos
-			if f.Duration > 0 {
-				in = math.Min(in, f.Duration)
-			}
-			return f.Offset + in
+	for i, f := range book.Files {
+		if f.Path != clean {
+			continue
 		}
+		if f.Duration > 0 {
+			return f.Offset + math.Min(*pos, f.Duration), ""
+		}
+		end := f.Offset
+		if i == len(book.Files)-1 {
+			if book.Duration <= 0 {
+				return f.Offset + *pos, "" // no length to clamp to
+			}
+			end = max(end, book.Duration)
+		}
+		return math.Min(f.Offset+*pos, end), f.Path
 	}
-	return whole
+	return whole, ""
 }
 
 // syncRun is one batch's transaction.
@@ -1433,7 +1456,7 @@ func (s *syncRun) finishChange(ctx context.Context, p syncPrepared, stored *sync
 // finish came just after it, finishedAfter) and the user's history, at the
 // span's corrected times.
 func (s *syncRun) recordListening(ctx context.Context, p syncPrepared, finished bool) error {
-	listened := listenedBetween(p.ended.Sub(p.started), p.to-p.from, p.speed)
+	listened := listenedBetween(p.ended.Sub(p.started), p.played, p.speed)
 	if err := s.recordSpan(ctx, p, listened, finished); err != nil {
 		return err
 	}

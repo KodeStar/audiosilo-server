@@ -530,6 +530,138 @@ func TestSyncFingerprintAndFilePlaces(t *testing.T) {
 	}
 }
 
+// upsertSized (re)indexes the fixture's book at length total with these files
+// (path and length, in order), for places in a file of length 0.
+func (f *syncFixture) upsertSized(t *testing.T, total float64, files ...SyncFile) {
+	t.Helper()
+	b := &Book{LibraryID: f.lib, RelPath: f.book.Path, IsFolder: true, Title: "The Book", Duration: total,
+		Codec: "mp3", Size: 1000, AddedAt: "2026-09-20T00:00:00Z"}
+	for i, file := range files {
+		b.Files = append(b.Files, BookFile{RelPath: file.Path, Seq: i, Duration: file.Duration, Format: "mp3"})
+	}
+	if _, err := f.c.UpsertBook(f.ctx, b); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// inFile is a listen on a book of length total whose two ends are file places
+// (file, seconds in it), whole the whole-book seconds the device sent with them.
+func (f *syncFixture) inFile(start string, total float64, base *int64,
+	fromFile string, fromPos, fromWhole float64, toFile string, toPos, toWhole float64) SyncEvent {
+	ev := f.listen(start, fromWhole, toWhole, 0, base)
+	ev.Duration = total
+	ev.FromFile, ev.FromFilePos, ev.ToFile, ev.ToFilePos = &fromFile, &fromPos, &toFile, &toPos
+	return ev
+}
+
+func (f *syncFixture) listenedSum(t *testing.T) float64 {
+	t.Helper()
+	var v float64
+	if err := f.c.db.QueryRowContext(f.ctx, `SELECT COALESCE(SUM(listened), 0) FROM listening_sessions`).Scan(&v); err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
+// server#720: a place in a file the index holds at length 0 is stored at the
+// next file's start (never past the book's length, never a finish), the place
+// as sent kept as the row's last span and its seconds still counted as
+// listening; the next file opened as a jump applies; a resume landing in it far
+// behind the row is refused as resume_behind (sent as 209 s it would have
+// moved the row on, past the book's end).
+func TestSyncUnsizedFileBetween(t *testing.T) {
+	t.Parallel()
+	f := newSyncFixture(t)
+	const total = 180.0
+	one, unsized, three := "Author/Book/01.mp3", "Author/Book/02.mp3", "Author/Book/03.mp3"
+	f.upsertSized(t, total, SyncFile{Path: one, Duration: 60}, SyncFile{Path: unsized}, SyncFile{Path: three, Duration: 120})
+
+	ev := f.inFile("resume", total, base(0), unsized, 100, 160, unsized, 149, 209)
+	wantResult(t, f.syncOne(t, "phone", ev), statusApplied, "")
+	p := f.progress(t)
+	if p.Position != 60 || p.Finished || p.LastSpan == nil || p.LastSpan.ToPos != 209 {
+		t.Fatalf("unsized middle file: %+v (last span %+v), want 60 unfinished, last span 209", p, p.LastSpan)
+	}
+	if got := f.listenedSum(t); math.Abs(got-49) > 0.5 {
+		t.Fatalf("listened %v, want the 49 s played in the file", got)
+	}
+
+	// The player ends the span there and opens the next file as a jump.
+	wantResult(t, f.syncOne(t, "phone", f.inFile("jump", total, base(p.Version), three, 0, 60, three, 100, 160)),
+		statusApplied, "")
+	if p = f.progress(t); p.Position != 160 || p.Finished {
+		t.Fatalf("jump into the next file: %+v, want 160", p)
+	}
+
+	// Refused: a resume in the unsized file is 100 s behind the row, offered
+	// at the next file's start.
+	ev = f.inFile("resume", total, base(p.Version), unsized, 0, 60, unsized, 149, 209)
+	res := f.syncOne(t, "phone", ev)
+	wantResult(t, res, statusNotApplied, reasonResumeBehind)
+	if res.OtherPlace == nil || res.OtherPlace.Position != 60 {
+		t.Fatalf("offered place %+v, want 60", res.OtherPlace)
+	}
+	if p = f.progress(t); p.Position != 160 {
+		t.Fatalf("a refused resume moved the row: %v", p.Position)
+	}
+}
+
+// server#720: a place in an unsized last file runs to the book's length when
+// the index knows a longer one than its files, and stops there unfinished.
+func TestSyncUnsizedLastFile(t *testing.T) {
+	t.Parallel()
+	f := newSyncFixture(t)
+	const total = 100.0
+	one, unsized := "Author/Book/01.mp3", "Author/Book/02.mp3"
+	f.upsertSized(t, total, SyncFile{Path: one, Duration: 60}, SyncFile{Path: unsized})
+
+	wantResult(t, f.syncOne(t, "phone", f.inFile("resume", total, base(0), unsized, 10, 70, unsized, 30, 90)),
+		statusApplied, "")
+	p := f.progress(t)
+	if p.Position != 90 {
+		t.Fatalf("inside the book's length: %v, want 90", p.Position)
+	}
+	wantResult(t, f.syncOne(t, "phone", f.inFile("continue", total, base(p.Version), unsized, 30, 90, unsized, 149, 209)),
+		statusApplied, "")
+	if p = f.progress(t); p.Position != total || p.Finished {
+		t.Fatalf("past the book's length: %+v, want %v unfinished", p, total)
+	}
+}
+
+// remapEnd's file places: a sized file clamps to its own end, an unsized one
+// to the next file's start or the book's known length, never moving a place
+// before the file's start; a file not in the book is the sent seconds.
+func TestRemapEnd(t *testing.T) {
+	t.Parallel()
+	files := []SyncFile{{Path: "a.mp3", Duration: 60}, {Path: "z.mp3", Offset: 60}, {Path: "c.mp3", Offset: 60, Duration: 40}}
+	last := []SyncFile{{Path: "a.mp3", Duration: 60}, {Path: "z.mp3", Offset: 60}}
+	for _, tc := range []struct {
+		name        string
+		book        *SyncBook
+		file        string
+		pos         float64
+		want        float64
+		wantUnsized string
+	}{
+		{"no book", nil, "a.mp3", 5, 999, ""},
+		{"sized", &SyncBook{Duration: 100, Files: files}, "a.mp3", 30, 30, ""},
+		{"sized past its end", &SyncBook{Duration: 100, Files: files}, "a.mp3", 90, 60, ""},
+		{"unsized in the middle", &SyncBook{Duration: 100, Files: files}, "z.mp3", 149, 60, "z.mp3"},
+		{"unsized at its start", &SyncBook{Duration: 100, Files: files}, "z.mp3", 0, 60, "z.mp3"},
+		{"unsized last, longer book", &SyncBook{Duration: 100, Files: last}, "z.mp3", 30, 90, "z.mp3"},
+		{"unsized last, past the book", &SyncBook{Duration: 100, Files: last}, "z.mp3", 149, 100, "z.mp3"},
+		{"unsized last, book its files' length", &SyncBook{Duration: 60, Files: last}, "z.mp3", 30, 60, "z.mp3"},
+		{"unsized last, book shorter than its files", &SyncBook{Duration: 50, Files: last}, "z.mp3", 30, 60, "z.mp3"},
+		{"unsized last, no book length", &SyncBook{Files: last}, "z.mp3", 30, 90, ""},
+		{"not the book's file", &SyncBook{Duration: 100, Files: files}, "gone.mp3", 30, 999, ""},
+	} {
+		got, unsized := remapEnd(tc.book, 999, &tc.file, &tc.pos)
+		if got != tc.want || unsized != tc.wantUnsized {
+			t.Errorf("%s: %v %q, want %v %q", tc.name, got, unsized, tc.want, tc.wantUnsized)
+		}
+	}
+}
+
 // Failure 10: an event 89 days old applies, 91 days is too old; the prune keeps
 // 120 days.
 func TestSyncAgeAndPrune(t *testing.T) {
