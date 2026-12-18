@@ -1116,6 +1116,14 @@ func datePrefix(v string) string {
 // series of it classified before, is not written again (server#279): its
 // baseline is then empty (each item is a member of a series it was classified
 // against), so the write would change nothing.
+//
+// It also keeps upcoming_held, what each book holds by its title or position
+// (Classify's held, server#678), for every local series, rewriting only those
+// whose holds changed (and forgetting those of a series no longer held). A
+// local series with no community series of its own read (none of its books
+// has a known work) is placed, for its holds alone, on those the same series
+// is in the other libraries: no items of its own, but its "Hard Luck (Book 8)"
+// holds volume 8 for a caller who sees the series elsewhere too.
 func (r *Runner) classify(ctx context.Context, locals []*localSeries, works map[catalog.Ref]string,
 	rows []catalog.UpcomingSeries, stored map[string]catalog.MetaSeriesRecord, now time.Time) error {
 	all, err := r.cat.UpcomingItemsAll(ctx)
@@ -1127,52 +1135,132 @@ func (r *Runner) classify(ctx context.Context, locals []*localSeries, works map[
 		k := seriesKey{it.LibraryID, it.SeriesKey}
 		previous[k] = append(previous[k], it)
 	}
+	heldRows, err := r.cat.UpcomingHeldAll(ctx)
+	if err != nil {
+		return err
+	}
+	prevHeld := map[seriesKey][]catalog.UpcomingHold{}
+	for _, h := range heldRows {
+		k := seriesKey{h.LibraryID, h.SeriesKey}
+		prevHeld[k] = append(prevHeld[k], h)
+	}
 	by := byLocal(rows)
-	window := r.opt.Window()
-	for _, l := range locals {
-		k := seriesKey{l.libraryID, l.key}
-		var series []Series
-		var unclassified []string
-		watched := map[string]bool{}
-		for _, row := range by[k] {
+	type ownSeries struct {
+		series       []Series
+		unclassified []string
+		watched      map[string]bool
+	}
+	own := make([]ownSeries, len(locals))
+	shared := map[string][]Series{} // by series key: every library's own, once each
+	for i, l := range locals {
+		o := ownSeries{watched: map[string]bool{}}
+		for _, row := range by[seriesKey{l.libraryID, l.key}] {
 			rec, ok := stored[row.SeriesID]
 			if !ok || len(rec.Members) == 0 {
 				continue
 			}
-			series = append(series, Series{ID: row.SeriesID, Name: rec.Name, Members: rec.Members})
+			s := Series{ID: row.SeriesID, Name: rec.Name, Members: rec.Members}
+			o.series = append(o.series, s)
+			if !slices.ContainsFunc(shared[l.key], func(x Series) bool { return x.ID == s.ID }) {
+				shared[l.key] = append(shared[l.key], s)
+			}
 			if !row.Classified {
-				unclassified = append(unclassified, row.SeriesID)
+				o.unclassified = append(o.unclassified, row.SeriesID)
 				continue
 			}
 			for _, m := range rec.Members {
-				watched[m.WorkID] = true
+				o.watched[m.WorkID] = true
 			}
 		}
+		own[i] = o
+	}
+	window := r.opt.Window()
+	var heldChanged []catalog.UpcomingSeries
+	var holds []catalog.UpcomingHold
+	live := map[seriesKey]bool{}
+	for i, l := range locals {
+		k := seriesKey{l.libraryID, l.key}
+		live[k] = true
+		o := own[i]
+		series := o.series
 		if len(series) == 0 {
-			continue // no community series read for it (yet): earlier items stay
+			series = shared[l.key] // its holds alone; earlier items stay
 		}
 		owned := make([]OwnedBook, len(l.books))
-		for i, b := range l.books {
-			owned[i] = OwnedBook{WorkID: works[b.Ref], Matched: b.MatchWorkID != "", Position: b.Position,
+		for j, b := range l.books {
+			owned[j] = OwnedBook{WorkID: works[b.Ref], Matched: b.MatchWorkID != "", Position: b.Position,
 				PositionEnd: b.PositionEnd, Title: b.Title, Series: b.SeriesName}
 		}
-		items := Classify(series, owned, now, window)
-		if len(unclassified) == 0 && sameItems(items, previous[k]) {
+		var items []catalog.UpcomingItem
+		var held [][]string
+		if len(series) > 0 {
+			items, held = Classify(series, owned, now, window)
+		}
+		if fresh := holdsOf(l, held); !sameHolds(fresh, prevHeld[k]) {
+			heldChanged = append(heldChanged, catalog.UpcomingSeries{LibraryID: l.libraryID, SeriesKey: l.key})
+			holds = append(holds, fresh...)
+		}
+		if len(o.series) == 0 {
+			continue // no community series read for it (yet): earlier items stay
+		}
+		if len(o.unclassified) == 0 && sameItems(items, previous[k]) {
 			continue
 		}
 		baseline := map[string]bool{}
 		for _, it := range items {
-			if !watched[it.WorkID] {
+			if !o.watched[it.WorkID] {
 				baseline[it.WorkID] = true
 			}
 		}
 		// Only the series not yet classified need marking (classified_at is
 		// kept from the first time).
-		if err := r.cat.ReplaceUpcomingItems(ctx, l.libraryID, l.key, items, baseline, unclassified, stamp(now)); err != nil {
+		if err := r.cat.ReplaceUpcomingItems(ctx, l.libraryID, l.key, items, baseline, o.unclassified, stamp(now)); err != nil {
 			return fmt.Errorf("saving a series' items: %w", err)
 		}
 	}
+	for k := range prevHeld {
+		if !live[k] {
+			heldChanged = append(heldChanged, catalog.UpcomingSeries{LibraryID: k.lib, SeriesKey: k.key})
+		}
+	}
+	if err := r.cat.ReplaceUpcomingHeld(ctx, heldChanged, holds); err != nil {
+		return fmt.Errorf("saving what the books hold: %w", err)
+	}
 	return nil
+}
+
+// holdsOf is a local series' holds as stored: held is Classify's, by book
+// (l.books' order), each (path, work) once.
+func holdsOf(l *localSeries, held [][]string) []catalog.UpcomingHold {
+	var out []catalog.UpcomingHold
+	seen := map[[2]string]bool{}
+	for i, works := range held {
+		path := l.books[i].Path
+		for _, w := range works {
+			if !seen[[2]string{path, w}] {
+				seen[[2]string{path, w}] = true
+				out = append(out, catalog.UpcomingHold{LibraryID: l.libraryID, SeriesKey: l.key, Path: path, WorkID: w})
+			}
+		}
+	}
+	return out
+}
+
+// sameHolds reports whether fresh (each once) are the stored holds prev.
+func sameHolds(fresh, prev []catalog.UpcomingHold) bool {
+	if len(fresh) != len(prev) {
+		return false
+	}
+	set := make(map[[2]string]bool, len(prev))
+	for _, h := range prev {
+		set[[2]string{h.Path, h.WorkID}] = true
+	}
+	for _, h := range fresh {
+		if !set[[2]string{h.Path, h.WorkID}] {
+			return false
+		}
+	}
+	return true
 }
 
 // sameItems reports whether items, a fresh classification, are the stored

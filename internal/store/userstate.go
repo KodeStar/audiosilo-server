@@ -105,6 +105,9 @@ var userStateTables = map[string]tableRule{
 	"meta_series":        {rows: true},
 	"upcoming_items":     {rows: true},
 	"upcoming_announced": {rows: true},
+	// The works a book holds by title or position (migration 0104): read only
+	// by catalog.UpcomingOwnedWorks, for GET /me/upcoming and the job.
+	"upcoming_held": {rows: true},
 	// The daily report of unknown Audible ASINs (internal/coverage, migration
 	// 0068): the job's own memory of what it looked up and sent. The Health
 	// summary's unknown_asin kind (catalog.IssueUnknownASIN, in the list cache)

@@ -1,0 +1,167 @@
+package upcoming
+
+import (
+	"context"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/kodestar/audiosilo-server/internal/catalog"
+	"github.com/kodestar/audiosilo-server/internal/meta"
+)
+
+// wimpy is a community series "Diary of a Wimpy Kid" (id "wimpy") of works w7
+// (2012), w8 "Hard Luck" (dated date) and w9 (2014), every work listing it.
+func (f *fixture) wimpy(date string) {
+	rec := &meta.SeriesRecord{ID: "wimpy", Name: "Diary of a Wimpy Kid", Members: []meta.SeriesMember{
+		{WorkID: "w7", Position: "7", Title: "The Third Wheel", ReleaseDate: "2012"},
+		{WorkID: "w8", Position: "8", Title: "Hard Luck", ReleaseDate: date},
+		{WorkID: "w9", Position: "9", Title: "The Long Haul", ReleaseDate: "2014"},
+	}}
+	for _, m := range rec.Members {
+		f.md.workRefs[m.WorkID] = []meta.SeriesRef{{ID: "wimpy", Name: "Diary of a Wimpy Kid"}}
+	}
+	f.md.series["wimpy"] = rec
+}
+
+// plain indexes a book of series with title and position pos (0 for none),
+// with no identifier and no match: one only its title or position can place.
+func (f *fixture) plain(t *testing.T, lib *catalog.Library, path, title, series string, pos float64) {
+	t.Helper()
+	if _, err := f.cat.UpsertBook(context.Background(), &catalog.Book{LibraryID: lib.ID, RelPath: path, Title: title,
+		Author: "A", Series: series, SeriesIndex: pos, AddedAt: "2020-01-01"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// listed is the works List gives a caller within scopes.
+func (f *fixture) listed(t *testing.T, scopes ...catalog.Scope) []string {
+	t.Helper()
+	ans, err := List(context.Background(), f.cat, scopes, func(id string) string { return id }, 90, f.clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, it := range ans.Items {
+		out = append(out, it.Work.ID)
+	}
+	return out
+}
+
+// A work one library holds by title or by position alone is not missing
+// through the same series in another library the caller sees (server#678):
+// library A files "Hard Luck (Book 8)" with no identifier, no match (and in
+// the second case only a series number), so its series resolves to nothing of
+// its own; B holds 7 and 9, so lacks 8. A caller seeing both has 8; one
+// seeing B alone still lacks it; one seeing A alone has no items.
+func TestListHeldElsewhereByTitleOrPosition(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, title string
+		pos         float64
+	}{
+		{"title", "Diary of a Wimpy Kid: Hard Luck (Book 8)", 0},
+		{"position", "Untitled audiobook", 8},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			f.wimpy("2013")
+			a := f.lib
+			b := f.library(t, "B")
+			f.plain(t, a, "Wimpy/8", tc.title, "Diary of a Wimpy Kid", tc.pos)
+			f.book(t, b, "Diary of a Wimpy Kid", 7, "A7", "w7")
+			f.book(t, b, "Diary of a Wimpy Kid", 9, "A9", "w9")
+			if err := f.run(t); err != nil {
+				t.Fatal(err)
+			}
+			inA := catalog.Scope{LibraryID: a.ID, AllowAll: true}
+			inB := catalog.Scope{LibraryID: b.ID, AllowAll: true}
+			// Allowed: the copy in A is in scope, so 8 is not missing.
+			if got := f.listed(t, inA, inB); len(got) != 0 {
+				t.Fatalf("seeing both libraries: listed %v, want none", got)
+			}
+			// Not held: B alone lacks 8.
+			if got := f.listed(t, inB); !slices.Equal(got, []string{"w8"}) {
+				t.Fatalf("seeing B alone: listed %v, want w8", got)
+			}
+			// A's series has no community series of its own: no items there.
+			if got := f.listed(t, inA); len(got) != 0 {
+				t.Fatalf("seeing A alone: listed %v, want none", got)
+			}
+			// A path grant in A that leaves the book out holds nothing.
+			other := catalog.Scope{LibraryID: a.ID, Paths: []string{"Elsewhere"}}
+			if got := f.listed(t, other, inB); !slices.Equal(got, []string{"w8"}) {
+				t.Fatalf("A's book out of the grant: listed %v, want w8", got)
+			}
+			// The book removed holds nothing at once, and the next run forgets it.
+			if err := f.cat.DeleteBookAt(context.Background(), a.ID, "Wimpy/8"); err != nil {
+				t.Fatal(err)
+			}
+			if got := f.listed(t, inA, inB); !slices.Equal(got, []string{"w8"}) {
+				t.Fatalf("after the copy went: listed %v, want w8", got)
+			}
+			if err := f.run(t); err != nil {
+				t.Fatal(err)
+			}
+			if held, err := f.cat.UpcomingHeldAll(context.Background()); err != nil || len(held) != 0 {
+				t.Fatalf("held after the copy went = %+v, %v; want none", held, err)
+			}
+		})
+	}
+}
+
+// A release the server holds by title in another library is marked without a
+// word (server#678); without that copy it is announced.
+func TestRunnerTitleHeldReleaseNotAnnounced(t *testing.T) {
+	t.Parallel()
+	for _, copyHeld := range []bool{true, false} {
+		f := newFixture(t)
+		f.wimpy("2026-11-12") // a preorder on the first run
+		f.book(t, f.lib, "Diary of a Wimpy Kid", 7, "A7", "w7")
+		if err := f.run(t); err != nil {
+			t.Fatal(err)
+		}
+		if copyHeld {
+			f.plain(t, f.library(t, "Other"), "Wimpy/Hard Luck", "Hard Luck - Diary of a Wimpy Kid, Book 8",
+				"Diary of a Wimpy Kid", 0)
+		}
+		f.clock = time.Date(2026, 11, 13, 9, 0, 0, 0, time.UTC)
+		if err := f.run(t); err != nil {
+			t.Fatal(err)
+		}
+		if got := f.announcedIDs(); copyHeld != (len(got) == 0) {
+			t.Fatalf("copy held %v: announced %v", copyHeld, got)
+		}
+		if !copyHeld && !slices.Equal(f.announcedIDs(), []string{"w8"}) {
+			t.Fatalf("announced %v, want w8", f.announcedIDs())
+		}
+	}
+}
+
+// A run keeps upcoming_held for a database the job filled before the table
+// existed: the first run after the upgrade writes the holds of a series whose
+// items come out as stored, and a later unchanged run writes nothing.
+func TestRunnerHeldWrittenForUnchangedItems(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	f.wimpy("2013")
+	f.book(t, f.lib, "Diary of a Wimpy Kid", 7, "A7", "w7")
+	f.plain(t, f.lib, "Wimpy/8", "Diary of a Wimpy Kid: Hard Luck (Book 8)", "Diary of a Wimpy Kid", 0)
+	if err := f.run(t); err != nil {
+		t.Fatal(err)
+	}
+	// The table as an upgraded database has it: empty.
+	if _, err := f.db.ExecContext(ctx, `DELETE FROM upcoming_held`); err != nil {
+		t.Fatal(err)
+	}
+	f.clock = f.clock.Add(time.Hour)
+	if err := f.r.RunOnce(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	held, err := f.cat.UpcomingHeldAll(ctx)
+	if err != nil || len(held) != 1 || held[0].Path != "Wimpy/8" || held[0].WorkID != "w8" {
+		t.Fatalf("held = %+v, %v; want Wimpy/8 holding w8", held, err)
+	}
+}

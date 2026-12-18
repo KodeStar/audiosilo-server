@@ -1594,19 +1594,29 @@ func TestRunnerUnchangedRunWritesNoItems(t *testing.T) {
 	f := newFixture(t)
 	f.expanse("2011", "2012", "2026-12-01")
 	f.book(t, f.lib, "The Expanse", 1, "A1", "e1")
+	// A book held by position: its hold is stored once, then not again.
+	if _, err := f.cat.UpsertBook(context.Background(), &catalog.Book{LibraryID: f.lib.ID, RelPath: "The Expanse/two",
+		Title: "two", Author: "A", Series: "The Expanse", SeriesIndex: 2, AddedAt: "2020-01-01"}); err != nil {
+		t.Fatal(err)
+	}
 	if err := f.run(t); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := f.items(t), []string{"e2=missing", "e3=preorder"}; !slices.Equal(got, want) {
+	if got, want := f.items(t), []string{"e3=preorder"}; !slices.Equal(got, want) {
 		t.Fatalf("items = %v, want %v", got, want)
 	}
-	// Any write to the items or to the series' classified mark now fails the
-	// run.
+	if held, err := f.cat.UpcomingHeldAll(context.Background()); err != nil || len(held) != 1 || held[0].WorkID != "e2" {
+		t.Fatalf("held = %+v, %v; want e2", held, err)
+	}
+	// Any write to the items, the holds or the series' classified mark now
+	// fails the run.
 	ctx := context.Background()
 	refuse := map[string]string{
 		"items_in":  `AFTER INSERT ON upcoming_items`,
 		"items_up":  `AFTER UPDATE ON upcoming_items`,
 		"items_del": `AFTER DELETE ON upcoming_items`,
+		"held_in":   `AFTER INSERT ON upcoming_held`,
+		"held_del":  `AFTER DELETE ON upcoming_held`,
 		"series_up": `AFTER UPDATE OF classified_at ON upcoming_series`,
 	}
 	for name, on := range refuse {

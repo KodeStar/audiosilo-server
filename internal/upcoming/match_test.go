@@ -260,7 +260,8 @@ func TestRunnerSeriesResolvedAgainOnARematchToItsOwnWork(t *testing.T) {
 // A book matched in the console to a work its community series doesn't list
 // holds its own position in that series: the volume is not missing, and a
 // recent release there is not announced; the match still decides its work,
-// so the series' own work for that volume is not a copy the server holds.
+// so the book is its match's work, holding the series' own work for that
+// volume by position alone (server#678).
 func TestRunnerMatchedUnlistedWorkHoldsItsSlot(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -274,8 +275,12 @@ func TestRunnerMatchedUnlistedWorkHoldsItsSlot(t *testing.T) {
 	if got := f.items(t); len(got) != 0 {
 		t.Fatalf("items = %v, want none: the matched book holds slot 2", got)
 	}
-	if !f.holds(t, "special") || f.holds(t, "e2") {
-		t.Fatal("the matched book is its match's work, never the series' e2")
+	b, err := f.cat.GetBookByPath(context.Background(), f.lib.ID, "The Expanse/2 special")
+	if err != nil || b.WorkID != "special" {
+		t.Fatalf("the matched book is its match's work: %+v, %v", b, err)
+	}
+	if !f.holds(t, "special") || !f.holds(t, "e2") {
+		t.Fatal("the server holds the matched work, and e2 by the book's position")
 	}
 
 	// A release at a slot so held is not announced: e2 a preorder, the book
