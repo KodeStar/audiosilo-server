@@ -944,7 +944,9 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   (one row per local series, book and work it holds by title or position; every run's step (5) rewrites
   the series whose holds changed and forgets those of a series gone; a local series with no community
   series of its own read is placed, for its holds alone, on those the same series key is in other
-  libraries: no items of its own, its holds still count for a caller who also sees the series there;
+  libraries whose books share an author with its own (`sharedWith`, `sameAuthor`: the key is the name
+  alone, so a same-named series by someone else hides nothing): no items of its own, its holds still count
+  for a caller who also sees the series there;
   read joined to `books`, so a removed book holds nothing); the run's status is
   `server_state('upcoming')` (`metadata.upcoming_status` in the settings envelope, read only).
   **Check now** in Settings > Metadata sends `POST /api/v1/admin/upcoming/check` (admin only).

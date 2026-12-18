@@ -26,6 +26,7 @@ import (
 type UpcomingBook struct {
 	Ref
 	Title       string
+	Author      string
 	SeriesKey   string
 	SeriesName  string
 	Position    float64
@@ -41,7 +42,7 @@ type UpcomingBook struct {
 // it wherever it is filed), in library sort order then path. Podcast libraries
 // are never read.
 func (c *Catalog) UpcomingBooks(ctx context.Context) ([]UpcomingBook, error) {
-	rows, err := c.db.QueryContext(ctx, `SELECT b.library_id, b.rel_path, b.title, b.series, b.series_index,
+	rows, err := c.db.QueryContext(ctx, `SELECT b.library_id, b.rel_path, b.title, b.author, b.series, b.series_index,
 		       b.series_index_end, b.more_series, b.asin, b.isbn,
 		       COALESCE(`+matchWorkIDExpr("b")+`, ''),
 		       COALESCE((SELECT ma.set_at FROM book_matches ma WHERE ma.library_id = b.library_id AND ma.path = b.rel_path), '')
@@ -55,9 +56,9 @@ func (c *Catalog) UpcomingBooks(ctx context.Context) ([]UpcomingBook, error) {
 	var out []UpcomingBook
 	for rows.Next() {
 		var ref Ref
-		var title, series, more, asin, isbn, matched, matchedAt string
+		var title, author, series, more, asin, isbn, matched, matchedAt string
 		var idx, end float64
-		if err := rows.Scan(&ref.LibraryID, &ref.Path, &title, &series, &idx, &end, &more, &asin, &isbn, &matched, &matchedAt); err != nil {
+		if err := rows.Scan(&ref.LibraryID, &ref.Path, &title, &author, &series, &idx, &end, &more, &asin, &isbn, &matched, &matchedAt); err != nil {
 			return nil, err
 		}
 		n := len(out)
@@ -66,12 +67,12 @@ func (c *Catalog) UpcomingBooks(ctx context.Context) ([]UpcomingBook, error) {
 			if strings.TrimSpace(s.Name) == "" || key == "" {
 				continue
 			}
-			out = append(out, UpcomingBook{Ref: ref, Title: title, SeriesKey: key, SeriesName: s.Name,
+			out = append(out, UpcomingBook{Ref: ref, Title: title, Author: author, SeriesKey: key, SeriesName: s.Name,
 				Position: s.Position, PositionEnd: s.PositionEnd, ASIN: asin, ISBN: isbn,
 				MatchWorkID: matched, MatchedAt: matchedAt})
 		}
 		if len(out) == n && (asin != "" || isbn != "") {
-			out = append(out, UpcomingBook{Ref: ref, Title: title, ASIN: asin, ISBN: isbn, MatchWorkID: matched, MatchedAt: matchedAt})
+			out = append(out, UpcomingBook{Ref: ref, Title: title, Author: author, ASIN: asin, ISBN: isbn, MatchWorkID: matched, MatchedAt: matchedAt})
 		}
 	}
 	return out, rows.Err()

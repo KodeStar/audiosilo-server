@@ -2,6 +2,7 @@ package upcoming
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -28,8 +29,14 @@ func (f *fixture) wimpy(date string) {
 // with no identifier and no match: one only its title or position can place.
 func (f *fixture) plain(t *testing.T, lib *catalog.Library, path, title, series string, pos float64) {
 	t.Helper()
+	f.plainBy(t, lib, path, title, series, pos, "A")
+}
+
+// plainBy is plain with the book's author credit.
+func (f *fixture) plainBy(t *testing.T, lib *catalog.Library, path, title, series string, pos float64, author string) {
+	t.Helper()
 	if _, err := f.cat.UpsertBook(context.Background(), &catalog.Book{LibraryID: lib.ID, RelPath: path, Title: title,
-		Author: "A", Series: series, SeriesIndex: pos, AddedAt: "2020-01-01"}); err != nil {
+		Author: author, Series: series, SeriesIndex: pos, AddedAt: "2020-01-01"}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -106,6 +113,47 @@ func TestListHeldElsewhereByTitleOrPosition(t *testing.T) {
 			}
 			if held, err := f.cat.UpcomingHeldAll(context.Background()); err != nil || len(held) != 0 {
 				t.Fatalf("held after the copy went = %+v, %v; want none", held, err)
+			}
+		})
+	}
+}
+
+// A local series placed on another library's community series by its name
+// alone holds there only by an author the two share: a same-named series by
+// someone else hides no release, a credit written another way still holds.
+func TestListHeldElsewhereNeedsAnAuthorInCommon(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, author, other string
+		want                []string
+	}{
+		{"another author", "A", "Someone Else", []string{"w8"}},
+		{"same author, other credit", "Kinney, Jeff", "Jeff Kinney", nil},
+		{"co-written credit", "Jeff Kinney", "Jeff Kinney & Some One", nil},
+		{"no author", "A", "", []string{"w8"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			f.wimpy("2013")
+			a := f.lib
+			b := f.library(t, "B")
+			f.plainBy(t, a, "Wimpy/8", "Untitled audiobook", "Diary of a Wimpy Kid", 8, tc.other)
+			for _, n := range []float64{7, 9} {
+				asin := fmt.Sprintf("A%v", n)
+				if _, err := f.cat.UpsertBook(context.Background(), &catalog.Book{LibraryID: b.ID,
+					RelPath: fmt.Sprintf("Wimpy/%v", n), Title: fmt.Sprintf("Wimpy %v", n), Author: tc.author,
+					Series: "Diary of a Wimpy Kid", SeriesIndex: n, ASIN: asin, AddedAt: "2020-01-01"}); err != nil {
+					t.Fatal(err)
+				}
+				f.md.works[asin] = fmt.Sprintf("w%v", n)
+			}
+			if err := f.run(t); err != nil {
+				t.Fatal(err)
+			}
+			both := []catalog.Scope{{LibraryID: a.ID, AllowAll: true}, {LibraryID: b.ID, AllowAll: true}}
+			if got := f.listed(t, both...); !slices.Equal(got, tc.want) {
+				t.Fatalf("listed %v, want %v", got, tc.want)
 			}
 		})
 	}
