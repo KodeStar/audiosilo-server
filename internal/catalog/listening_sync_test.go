@@ -38,17 +38,15 @@ func newSyncFixture(t *testing.T) *syncFixture {
 	return f
 }
 
-// upsertBook (re)indexes the fixture's book with its files in this order.
+// upsertBook (re)indexes the fixture's book with its files in this order, of
+// equal length.
 func (f *syncFixture) upsertBook(t *testing.T, files ...string) {
 	t.Helper()
-	b := &Book{LibraryID: f.lib, RelPath: f.book.Path, IsFolder: true, Title: "The Book", Duration: syncBookLen,
-		Codec: "mp3", Size: 1000, AddedAt: "2026-09-20T00:00:00Z"}
+	sized := make([]SyncFile, len(files))
 	for i, p := range files {
-		b.Files = append(b.Files, BookFile{RelPath: p, Seq: i, Duration: syncBookLen / float64(len(files)), Format: "mp3"})
+		sized[i] = SyncFile{Path: p, Duration: syncBookLen / float64(len(files))}
 	}
-	if _, err := f.c.UpsertBook(f.ctx, b); err != nil {
-		t.Fatal(err)
-	}
+	f.upsertSized(t, syncBookLen, sized...)
 }
 
 // target is the book's sync target, as the handler resolves an exact book path.
@@ -359,14 +357,7 @@ func TestSyncReplayAndFailedBatch(t *testing.T) {
 	for _, r := range f.sync(t, b).Results {
 		wantResult(t, r, statusApplied, "")
 	}
-	listened := func() float64 {
-		var v float64
-		if err := f.c.db.QueryRowContext(f.ctx, `SELECT COALESCE(SUM(listened), 0) FROM listening_sessions`).Scan(&v); err != nil {
-			t.Fatal(err)
-		}
-		return v
-	}
-	before, hist := listened(), f.count(t, `SELECT COUNT(*) FROM listening_history`)
+	before, hist := f.listenedSum(t), f.count(t, `SELECT COUNT(*) FROM listening_history`)
 	if math.Abs(before-1200) > 0.01 || hist != 1 {
 		t.Fatalf("first post: listened %v, %d history rows", before, hist)
 	}
@@ -374,7 +365,7 @@ func TestSyncReplayAndFailedBatch(t *testing.T) {
 	for _, r := range f.sync(t, b).Results {
 		wantResult(t, r, statusDuplicate, "")
 	}
-	if listened() != before || f.count(t, `SELECT COUNT(*) FROM listening_history`) != hist ||
+	if f.listenedSum(t) != before || f.count(t, `SELECT COUNT(*) FROM listening_history`) != hist ||
 		f.progress(t).Version != pBefore.Version {
 		t.Fatal("a replay counted again")
 	}
@@ -554,6 +545,7 @@ func (f *syncFixture) inFile(start string, total float64, base *int64,
 	return ev
 }
 
+// listenedSum is the seconds listened over every stored session.
 func (f *syncFixture) listenedSum(t *testing.T) float64 {
 	t.Helper()
 	var v float64
@@ -634,7 +626,7 @@ func TestSyncUnsizedLastFile(t *testing.T) {
 func TestRemapEnd(t *testing.T) {
 	t.Parallel()
 	files := []SyncFile{{Path: "a.mp3", Duration: 60}, {Path: "z.mp3", Offset: 60}, {Path: "c.mp3", Offset: 60, Duration: 40}}
-	last := []SyncFile{{Path: "a.mp3", Duration: 60}, {Path: "z.mp3", Offset: 60}}
+	mid, last := &SyncBook{Duration: 100, Files: files}, files[:2]
 	for _, tc := range []struct {
 		name        string
 		book        *SyncBook
@@ -644,16 +636,16 @@ func TestRemapEnd(t *testing.T) {
 		wantUnsized string
 	}{
 		{"no book", nil, "a.mp3", 5, 999, ""},
-		{"sized", &SyncBook{Duration: 100, Files: files}, "a.mp3", 30, 30, ""},
-		{"sized past its end", &SyncBook{Duration: 100, Files: files}, "a.mp3", 90, 60, ""},
-		{"unsized in the middle", &SyncBook{Duration: 100, Files: files}, "z.mp3", 149, 60, "z.mp3"},
-		{"unsized at its start", &SyncBook{Duration: 100, Files: files}, "z.mp3", 0, 60, "z.mp3"},
+		{"sized", mid, "a.mp3", 30, 30, ""},
+		{"sized past its end", mid, "a.mp3", 90, 60, ""},
+		{"unsized in the middle", mid, "z.mp3", 149, 60, "z.mp3"},
+		{"unsized at its start", mid, "z.mp3", 0, 60, "z.mp3"},
 		{"unsized last, longer book", &SyncBook{Duration: 100, Files: last}, "z.mp3", 30, 90, "z.mp3"},
 		{"unsized last, past the book", &SyncBook{Duration: 100, Files: last}, "z.mp3", 149, 100, "z.mp3"},
 		{"unsized last, book its files' length", &SyncBook{Duration: 60, Files: last}, "z.mp3", 30, 60, "z.mp3"},
 		{"unsized last, book shorter than its files", &SyncBook{Duration: 50, Files: last}, "z.mp3", 30, 60, "z.mp3"},
 		{"unsized last, no book length", &SyncBook{Files: last}, "z.mp3", 30, 90, ""},
-		{"not the book's file", &SyncBook{Duration: 100, Files: files}, "gone.mp3", 30, 999, ""},
+		{"not the book's file", mid, "gone.mp3", 30, 999, ""},
 	} {
 		got, unsized := remapEnd(tc.book, 999, &tc.file, &tc.pos)
 		if got != tc.want || unsized != tc.wantUnsized {

@@ -449,13 +449,6 @@ func (c *Catalog) SyncListening(ctx context.Context, b SyncBatch) (*SyncAnswer, 
 			var fromUnsized, toUnsized string
 			p.from, fromUnsized = remapEnd(target.Book, ev.FromPos, ev.FromFile, ev.FromFilePos)
 			p.to, toUnsized = remapEnd(target.Book, ev.ToPos, ev.ToFile, ev.ToFilePos)
-			p.played = p.to - p.from
-			// A span inside one unsized file: its clamped places say little
-			// of how far it moved, so its listening is the seconds it moved
-			// in the file.
-			if fromUnsized != "" && fromUnsized == toUnsized {
-				p.played = *ev.ToFilePos - *ev.FromFilePos
-			}
 			// An Audible place past the book's end: far past it, the title is
 			// matched to another book; just past it, it is the end.
 			if book := target.Book; b.FurthestOnly && book != nil && book.Duration > 0 && p.to > book.Duration {
@@ -464,7 +457,13 @@ func (c *Catalog) SyncListening(ctx context.Context, b SyncBatch) (*SyncAnswer, 
 					continue
 				}
 				p.from, p.to = min(p.from, book.Duration), book.Duration
-				p.played = p.to - p.from
+			}
+			// A span inside one unsized file: its clamped places say little
+			// of how far it moved, so its listening is the seconds it moved
+			// in the file (a non-empty name means both file pointers are set).
+			p.played = p.to - p.from
+			if fromUnsized != "" && fromUnsized == toUnsized {
+				p.played = *ev.ToFilePos - *ev.FromFilePos
 			}
 		}
 		seen[ev.ID] = true
