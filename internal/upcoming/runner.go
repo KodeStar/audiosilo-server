@@ -927,8 +927,9 @@ func appendNew(s []string, v string) []string {
 // news (a full run) or because they were never read (any run), and drops the
 // series no local series names any more and those gone past their grace. rows
 // are the resolved series and stored the community series as read before;
-// stored is kept as written (a read saved, a series dropped), so the run reads
-// neither again. It returns how many reads failed.
+// stored is kept as written (a read saved, a dropped series left there with no
+// members), so the run reads neither again: a resolved series it lacks is one
+// never read, whose read failed. It returns how many reads failed.
 func (r *Runner) fetchSeries(ctx context.Context, rows []catalog.UpcomingSeries, stored map[string]catalog.MetaSeriesRecord, full bool, now time.Time) (int, error) {
 	ids := distinct(rows, func(row catalog.UpcomingSeries) string { return row.SeriesID })
 	slices.Sort(ids)
@@ -996,7 +997,7 @@ func (r *Runner) fetchSeries(ctx context.Context, rows []catalog.UpcomingSeries,
 		goneAt, _ := parseStamp(rec.GoneAt)
 		if _, named := slices.BinarySearch(ids, id); !named || (rec.Gone && now.Sub(goneAt) >= goneGrace) {
 			drop = append(drop, id)
-			delete(stored, id)
+			stored[id] = catalog.MetaSeriesRecord{ID: id, Gone: true}
 		}
 	}
 	slices.Sort(drop)
@@ -1148,6 +1149,7 @@ func (r *Runner) classify(ctx context.Context, locals []*localSeries, works map[
 	by := byLocal(rows)
 	type ownSeries struct {
 		series       []Series
+		unread       bool // one more was never read (fetchSeries)
 		unclassified []string
 		watched      map[string]bool
 		owned        []OwnedBook
@@ -1163,6 +1165,7 @@ func (r *Runner) classify(ctx context.Context, locals []*localSeries, works map[
 		for _, row := range by[seriesKey{l.libraryID, l.key}] {
 			rec, ok := stored[row.SeriesID]
 			if !ok || len(rec.Members) == 0 {
+				o.unread = o.unread || (!ok && row.SeriesID != "")
 				continue
 			}
 			s := Series{ID: row.SeriesID, Name: rec.Name, Members: rec.Members}
@@ -1201,7 +1204,7 @@ func (r *Runner) classify(ctx context.Context, locals []*localSeries, works map[
 		live[k] = true
 		o := own[i]
 		items, held := Classify(o.series, o.owned, now, window)
-		if borrowed := sharedWith(o.series, o.owned, shared[l.key]); len(borrowed) > 0 {
+		if borrowed := sharedWith(o.series, o.unread, o.owned, shared[l.key]); len(borrowed) > 0 {
 			held = heldElsewhere(o.series, items, held, borrowed, o.owned, now, window)
 		}
 		if fresh := holdsOf(l, held); !sameHolds(fresh, prevHeld[k]) {

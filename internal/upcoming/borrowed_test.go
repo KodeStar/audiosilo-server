@@ -2,10 +2,13 @@ package upcoming
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/kodestar/audiosilo-server/internal/catalog"
+	"github.com/kodestar/audiosilo-server/internal/catalog/catalogtest"
 	"github.com/kodestar/audiosilo-server/internal/meta"
 )
 
@@ -74,17 +77,28 @@ func TestListHeldElsewhereBesideAnOwnSeries(t *testing.T) {
 		{what: "by the title's number", title: "Untitled (Book 8)"},
 		{what: "by title, its own series having another 8", title: "Hard Luck (Book 8)",
 			other: []meta.SeriesMember{{WorkID: "o8", Position: "8", Title: "Another Eighth", ReleaseDate: "2013"}}},
+		{what: "by title, its own series having a work of it too", title: "Hard Luck",
+			other: []meta.SeriesMember{{WorkID: "o2", Position: "2", Title: "Hard Luck", ReleaseDate: "2013"}}},
+		// No volume 8 there, only one book of three: the owner does have an 8.
+		{what: "by position, its own series having an omnibus over it", title: "Untitled audiobook", pos: 8,
+			other: []meta.SeriesMember{{WorkID: "o79", Position: "7-9", Title: "Three in One", ReleaseDate: "2013"}}},
 		{what: "by position, filed as B files it", title: "Untitled audiobook", pos: 8, known: 7},
 
 		{what: "its own series has another 8", title: "Untitled audiobook", pos: 8, want: []string{"w8"},
+			other: []meta.SeriesMember{{WorkID: "o8", Position: "8", Title: "Another Eighth", ReleaseDate: "2013"}}},
+		{what: "its own series has another 8, its title read only with no number", title: "Hard Luck", pos: 8, want: []string{"w8"},
 			other: []meta.SeriesMember{{WorkID: "o8", Position: "8", Title: "Another Eighth", ReleaseDate: "2013"}}},
 		{what: "its own series lists its match elsewhere", pos: 8, match: "o8", want: []string{"w8"},
 			other: []meta.SeriesMember{{WorkID: "o8", Position: "2", Title: "Another", ReleaseDate: "2013"}}},
 		{what: "another author", title: "Hard Luck", author: "Someone Else", want: []string{"w8"}},
 		{what: "A counts otherwise", title: "Untitled audiobook", pos: 8, known: 6, want: []string{"w8"}},
 		{what: "B counts otherwise", title: "Hard Luck", nine: 10, want: []string{"w8"}},
+		{what: "its own series has its title, at no number", title: "Another Eighth (Book 8)", want: []string{"w8"},
+			other: []meta.SeriesMember{{WorkID: "o8", Title: "Another Eighth", ReleaseDate: "2013"}}},
+		{what: "its own series counts otherwise than B's", title: "Untitled audiobook", pos: 8, want: []string{"w8"},
+			other: []meta.SeriesMember{{WorkID: "w9", Position: "2", Title: "The Long Haul", ReleaseDate: "2014"}}},
 		// Its own series puts w8 at 2, a gap there, so it is A's to find too.
-		{what: "its own items list the work", title: "Untitled audiobook", pos: 8, want: []string{"w8"},
+		{what: "its own items list the work", title: "Hard Luck", want: []string{"w8"},
 			other: []meta.SeriesMember{{WorkID: "w8", Position: "2", Title: "Second", ReleaseDate: "2013"}}},
 	} {
 		t.Run(tc.what, func(t *testing.T) {
@@ -152,6 +166,7 @@ func TestHeldElsewhereMixedAuthors(t *testing.T) {
 		{WorkID: "s5", Position: "5", Title: "Shared", Authors: people("Tim Zahn", "Someone New"), ReleaseDate: "1997"},
 		{WorkID: "s6", Position: "6", Title: "Sixth", Authors: people("Timothy Zahn"), ReleaseDate: "1998"},
 		{WorkID: "s7", Position: "7", Title: "Tales", Authors: people("Various"), ReleaseDate: "1998"},
+		{WorkID: "s0", Title: "Unnumbered", Authors: people("Michael A. Stackpole"), ReleaseDate: "1999"},
 	}}
 	for _, w := range []string{"s1", "s2"} {
 		f.md.workRefs[w] = []meta.SeriesRef{{ID: "sw", Name: name}}
@@ -182,6 +197,10 @@ func TestHeldElsewhereMixedAuthors(t *testing.T) {
 	}
 	// Matched to a work the series doesn't list, by no author of it.
 	f.matchOnly(t, a, "matched3", name, 3, "unlisted")
+	// Matched to a work the series lists at no number, filed under another author
+	// of it: that work, so none at its number.
+	catalogtest.MatchOnly(t, f.cat, catalog.Book{LibraryID: a.ID, RelPath: "matched5", Author: "Timothy Zahn",
+		Series: name, SeriesIndex: 3}, "s0")
 	holds := func(want ...string) {
 		t.Helper()
 		if err := f.run(t); err != nil {
@@ -204,4 +223,122 @@ func TestHeldElsewhereMixedAuthors(t *testing.T) {
 	// counts otherwise, so no position says which work a book is.
 	f.book(t, a, name, 7, "K4", "s4")
 	holds()
+}
+
+// What one author's book holds is the same whatever another author's is filed
+// as: here the second's 3 would fill the gap that keeps w from the first's 5.
+func TestHeldElsewhereOneAuthorAtATime(t *testing.T) {
+	t.Parallel()
+	by := []catalog.MetaSeriesPerson{{Name: "Timothy Zahn"}}
+	var borrowed []borrowedSeries
+	for id, pos := range map[string]string{"p": "3", "q": "5"} {
+		borrowed = append(borrowed, borrowedSeries{Series: Series{ID: id, Name: "Star Wars", Members: []catalog.MetaSeriesMember{
+			{WorkID: "w", Position: pos, Title: "The Last Command", Authors: by, ReleaseDate: "1993"}}},
+			members: [][]person{creditPeople(by[0].Name)}, credits: make([][]person, 1)})
+	}
+	zahn := OwnedBook{Title: "Untitled audiobook", Position: 5, Author: "Timothy Zahn"}
+	other := OwnedBook{Title: "Untitled audiobook", Position: 3, Author: "Michael A. Stackpole"}
+	for _, owned := range [][]OwnedBook{{zahn}, {zahn, other}} {
+		held := heldElsewhere(nil, nil, make([][]string, len(owned)), borrowed, owned, time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), 90)
+		for i := range held {
+			if len(held[i]) > 0 {
+				t.Errorf("%d books: book %d holds %v, want nothing", len(owned), i, held[i])
+			}
+		}
+	}
+}
+
+// A book holds nothing by its number while a community series its own library
+// resolved it to could not be read: that one may have a work there (server#725).
+// A release then announced as held would never be announced again.
+func TestHeldElsewhereOwnSeriesUnread(t *testing.T) {
+	t.Parallel()
+	const name = "Diary of a Wimpy Kid"
+	f := newFixture(t)
+	f.wimpy("2013")
+	for id, works := range map[string][]meta.SeriesMember{
+		"other": {{WorkID: "o1", Position: "1", Title: "First", ReleaseDate: "2010"}},
+		"third": {{WorkID: "o1", Position: "1", Title: "First", ReleaseDate: "2010"},
+			{WorkID: "o8", Position: "8", Title: "Another Eighth", ReleaseDate: "2013"}},
+	} {
+		f.md.series[id] = &meta.SeriesRecord{ID: id, Name: name, Members: works}
+	}
+	f.md.workRefs["o1"] = []meta.SeriesRef{{ID: "other", Name: name}, {ID: "third", Name: name}}
+	f.md.seriesErr["third"] = errors.New("unreachable")
+	a, b := f.lib, f.library(t, "B")
+	f.book(t, a, name, 1, "O1", "o1")
+	f.plain(t, a, "Wimpy/8", "Untitled audiobook", name, 8)
+	f.plain(t, a, "Wimpy/Nine", "The Long Haul", name, 0)
+	f.book(t, b, name, 7, "A7", "w7")
+	if err := f.run(t); err == nil {
+		t.Fatal("a run with an unread series succeeded")
+	}
+	if f.holds(t, "w8") {
+		t.Error("by its number: w8 held while the series is unread")
+	}
+	if !f.holds(t, "w9") {
+		t.Error("by its title: w9 not held while the series is unread")
+	}
+	delete(f.md.seriesErr, "third")
+	if err := f.run(t); err != nil {
+		t.Fatal(err)
+	}
+	if f.holds(t, "w8") {
+		t.Error("once read, with a work at 8: w8 held")
+	}
+	// One the service no longer has is kept a while, then dropped: not unread.
+	delete(f.md.series, "third")
+	f.clock = f.clock.Add(seriesAge)
+	if err := f.run(t); err != nil {
+		t.Fatal(err)
+	}
+	if f.holds(t, "w8") {
+		t.Error("gone, its works still kept: w8 held")
+	}
+	f.clock = f.clock.Add(goneGrace)
+	if err := f.run(t); err != nil {
+		t.Fatal(err)
+	}
+	if !f.holds(t, "w8") {
+		t.Error("dropped: w8 not held")
+	}
+}
+
+// One book is one volume: where two other libraries' series of its name have
+// different works at its number, it holds neither by it (server#725), but still
+// the one they agree on, and the one its title names.
+func TestHeldElsewhereTwoSeriesAtOnePlace(t *testing.T) {
+	t.Parallel()
+	const name = "Diary of a Wimpy Kid"
+	f := newFixture(t)
+	f.wimpy("2013")
+	f.md.series["again"] = &meta.SeriesRecord{ID: "again", Name: name, Members: []meta.SeriesMember{
+		{WorkID: "x6", Position: "6", Title: "Sixth", ReleaseDate: "2011"},
+		{WorkID: "x8", Position: "8", Title: "Eighth", ReleaseDate: "2013"},
+		{WorkID: "w9", Position: "9", Title: "The Long Haul", ReleaseDate: "2014"},
+	}}
+	f.md.workRefs["x6"] = []meta.SeriesRef{{ID: "again", Name: name}}
+	f.md.series["other"] = &meta.SeriesRecord{ID: "other", Name: name, Members: []meta.SeriesMember{
+		{WorkID: "o1", Position: "1", Title: "First", ReleaseDate: "2010"}}}
+	f.md.workRefs["o1"] = []meta.SeriesRef{{ID: "other", Name: name}}
+	a := f.lib
+	f.book(t, a, name, 1, "O1", "o1")
+	f.plain(t, a, "Wimpy/8", "Untitled audiobook", name, 8)
+	f.plain(t, a, "Wimpy/9", "Untitled audiobook", name, 9)
+	f.book(t, f.library(t, "B"), name, 7, "A7", "w7")
+	f.book(t, f.library(t, "C"), name, 6, "X6", "x6")
+	check := func(want map[string]bool) {
+		t.Helper()
+		if err := f.run(t); err != nil {
+			t.Fatal(err)
+		}
+		for w, held := range want {
+			if got := f.holds(t, w); got != held {
+				t.Errorf("%s held = %v, want %v", w, got, held)
+			}
+		}
+	}
+	check(map[string]bool{"w8": false, "x8": false, "w9": true})
+	f.plain(t, a, "Wimpy/8", "Hard Luck", name, 0)
+	check(map[string]bool{"w8": true, "x8": false, "w9": true})
 }

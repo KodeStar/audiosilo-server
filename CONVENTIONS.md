@@ -965,15 +965,20 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   the series whose holds changed and forgets those of a series gone; every local series is also placed,
   for its holds alone, on the community series the same series key is in other libraries and not its own
   (`borrowed.go`, server#725), bar one another library's books are filed otherwise on (`sharedWith`,
-  `numbering`; one that those books, or the series' own, don't show numbering them alike places by title
-  alone).
-  The key is the name alone, so any doubt leaves the work listed: a book holds there only works by a
-  person its own credit names (`borrowedSeries.by`: by the members' authors, or, for one the community
-  credits with none of them, by the other libraries' books; `creditPeople` splits the credits, so "Jeff
-  Kinney" never meets "Jeff Smith & Bob Kinney"), a book its own community series place (its work listed,
-  or a work at its position) holds there at most the work its title names, and none holds a work the local
-  series' items list. One with no community series of its own has no items, its holds still count for a
-  caller who also sees the series there;
+  `numbering`; one that those books, or the series' own, don't show numbering them alike, or that has a work
+  at another place than the series' own community series does (`countsApart`), places by title alone, as all
+  do while one of the series' own could not be read).
+  The key is the name alone, so any doubt leaves the work listed: a book holds there only works by a person
+  its own credit names (`borrowedSeries.by`: by the members' authors, or, for one the community credits with
+  none of them, the works of whoever it credits where another library's book of that work names that person;
+  `creditPeople` splits the credits, so "Jeff Kinney" never meets "Jeff Smith & Bob Kinney", and reads a
+  placeholder, "Various Authors", as nobody except on a work the community itself credits that way), a book
+  its own community series place (its work listed, or a work of its title or at its position), whose work the
+  borrowed series lists, or which two of them place at different works (`placedApart`), holds there at most
+  the work its title names (nothing when it is filed at a number: `titledWorks` reads no such title), and none
+  holds a work the local series' items list. A range over its position ("7-9" for a book 8) is no work at it.
+  One with no community series of its own has no items, its holds still count for a caller who also sees the
+  series there;
   read joined to `books`, so a removed book holds nothing); the run's status is
   `server_state('upcoming')` (`metadata.upcoming_status` in the settings envelope, read only).
   **Check now** in Settings > Metadata sends `POST /api/v1/admin/upcoming/check` (admin only).

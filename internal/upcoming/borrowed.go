@@ -32,16 +32,23 @@ type sharedSeries struct {
 // own, each by the works of their authors there (borrowedSeries.by). One another
 // library's books are filed otherwise on (evidence) is not among them, so one of
 // two series of that name counting from another start places none; one that those
-// books don't show numbering them alike, or that owned's don't, places books by
-// title alone (Series.unproven).
-func sharedWith(own []Series, owned []OwnedBook, shared []sharedSeries) []borrowedSeries {
+// books don't show numbering them alike, or that owned's don't (or, where it
+// numbers none of owned's, that has a work at another place than own does),
+// places books by title alone (Series.unproven); so does every one while a
+// series of own's could not be read (unread), which may have a work at any place.
+func sharedWith(own []Series, unread bool, owned []OwnedBook, shared []sharedSeries) []borrowedSeries {
 	var out []borrowedSeries
 	for _, sh := range shared {
+		// own's series are placed already, and here would take the title of a
+		// work both they and a borrowed one list (titledWorks gives one work).
 		if sh.counts.otherwise || slices.ContainsFunc(own, func(s Series) bool { return s.ID == sh.ID }) {
 			continue
 		}
 		b := borrowedSeries{Series: sh.Series, members: make([][]person, len(sh.Members)), credits: make([][]person, len(sh.Members))}
-		b.unproven = !sh.counts.alike() || !numberedAlike(workSpans(sh.Members), owned)
+		at := workSpans(sh.Members)
+		counts := numbering(at, owned)
+		b.unproven = unread || !sh.counts.alike() || !counts.alike() || (!counts.numbers &&
+			slices.ContainsFunc(own, func(s Series) bool { return countsApart(workSpans(s.Members), at) }))
 		for i, m := range sh.Members {
 			for _, a := range m.Authors {
 				b.members[i] = append(b.members[i], creditPeople(a.Name)...)
@@ -55,6 +62,17 @@ func sharedWith(own []Series, owned []OwnedBook, shared []sharedSeries) []borrow
 		out = append(out, b)
 	}
 	return out
+}
+
+// countsApart reports whether two series, their works at a and b, have a work
+// at different places.
+func countsApart(a, b map[string]span) bool {
+	for w, sp := range a {
+		if other, ok := b[w]; ok && w != "" && !samePos(sp.start, other.start) {
+			return true
+		}
+	}
+	return false
 }
 
 // borrowedSeries is a community series a local series is placed on for its
@@ -105,33 +123,47 @@ func (b borrowedSeries) by(people []person) Series {
 // as Classify says, with these limits (server#725):
 //
 //   - a book holds only works by an author of its own (borrowedSeries.by);
-//   - a book its own series place (one lists its work, or has a work at its
-//     place) is that volume, so on a borrowed one it holds at most the work its
-//     title names (titledWorks), none by its position;
+//   - a book its own series place (one lists its work, or has a work of its
+//     title or at its place) is that volume, so on a borrowed one it holds at
+//     most the work its title names, none by its position. titledWorks reads no
+//     title of a book filed at a number, so such a book holds nothing there. A
+//     range over its place ("7-9" for a book 8) is not a work at it;
+//   - nor does a book hold by its position when a borrowed series lists its
+//     work, whoever that is by, or two of them place it at different works
+//     (placedApart);
 //   - no book holds a work the items list.
 func heldElsewhere(own []Series, items []catalog.UpcomingItem, held [][]string, borrowed []borrowedSeries,
 	owned []OwnedBook, now time.Time, window int) [][]string {
-	owned = slices.Clone(owned)
+	known := map[string]bool{} // the works any of those series lists, whoever they are by
+	var taken []span           // where own has a work
 	for _, s := range own {
-		at := workSpans(s.Members)
-		for i := range owned {
-			b := &owned[i]
-			if b.settled {
-				continue
-			}
-			place, placed := b.place()
-			b.settled = slices.ContainsFunc(s.Members, func(m catalog.MetaSeriesMember) bool {
-				sp, numbered := at[m.WorkID]
-				return m.WorkID != "" && (m.WorkID == b.WorkID || (placed && numbered && place.holds(sp)))
-			})
+		for _, m := range s.Members {
+			known[m.WorkID] = true
 		}
+		for w, sp := range workSpans(s.Members) {
+			if w != "" {
+				taken = append(taken, sp)
+			}
+		}
+	}
+	for _, b := range borrowed {
+		for _, m := range b.Members {
+			known[m.WorkID] = true
+		}
+	}
+	owned = slices.Clone(owned)
+	for i := range owned {
+		b := &owned[i]
+		place, placed := b.place()
+		b.settled = len(held[i]) > 0 || (b.WorkID != "" && known[b.WorkID]) ||
+			(placed && slices.ContainsFunc(taken, place.holds))
 	}
 	listed := map[string]bool{}
 	for _, it := range items {
 		listed[it.WorkID] = true
 	}
-	// One author's books at a time, on that author's works; the other books
-	// only as the known works they are.
+	// One author's books at a time, on that author's works, as if the others were
+	// not there (what every book shows of the numbering is in sharedWith's unproven).
 	for _, author := range distinct(owned, func(b OwnedBook) string { return b.Author }) {
 		people := creditPeople(author)
 		var series []Series
@@ -145,7 +177,9 @@ func heldElsewhere(own []Series, items []catalog.UpcomingItem, held [][]string, 
 		}
 		books := slices.Clone(owned)
 		for i, b := range owned {
-			if b.Author != author && b.WorkID == "" {
+			if b.Author == author {
+				books[i].settled = b.settled || placedApart(series, b)
+			} else {
 				books[i] = OwnedBook{}
 			}
 		}
@@ -162,6 +196,47 @@ func heldElsewhere(own []Series, items []catalog.UpcomingItem, held [][]string, 
 		}
 	}
 	return held
+}
+
+// placedApart reports whether two of series that place books by position have
+// works at b's place and none in common: b is one volume, so its number doesn't
+// say which.
+func placedApart(series []Series, b OwnedBook) bool {
+	place, ok := b.place()
+	if !ok {
+		return false
+	}
+	var before []map[string]bool // each earlier series' works there
+	for _, s := range series {
+		if s.unproven {
+			continue
+		}
+		here := map[string]bool{}
+		for w, sp := range workSpans(s.Members) {
+			if place.holds(sp) {
+				here[w] = true
+			}
+		}
+		if len(here) == 0 {
+			continue
+		}
+		for _, works := range before {
+			if !shareKey(works, here) {
+				return true
+			}
+		}
+		before = append(before, here)
+	}
+	return false
+}
+
+func shareKey(a, b map[string]bool) bool {
+	for k := range a {
+		if b[k] {
+			return true
+		}
+	}
+	return false
 }
 
 // person is one name of an author credit: its key (names.PersonKey) and its

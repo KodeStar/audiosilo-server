@@ -50,8 +50,9 @@ import (
 // local series' name as the book spells it (the title fallback, titleMatch, and
 // the title's own number, place). Several is a book in more than one series.
 // Author is its author credit, for the series borrowed from other libraries
-// alone (heldElsewhere), and settled a book its own community series place, so
-// no borrowed one does by its position.
+// alone (heldElsewhere), and settled a book its own community series place, or
+// whose place among the borrowed ones is known or unclear, so none of those
+// places it by its position.
 type OwnedBook struct {
 	WorkID      string
 	Matched     bool
