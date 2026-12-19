@@ -5,11 +5,13 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"image/jpeg"
 	"image/png"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -347,12 +349,18 @@ func TestAdminCoversSlowCoverPending(t *testing.T) {
 	})
 }
 
-// panicArt is art in a format whose decoder panics.
-const panicArt = "PANIC-ART"
+// panicArt is art in a format whose decoder panics, panicHeaderArt in one that
+// panics on its header already.
+const (
+	panicArt       = "PANIC-ART"
+	panicHeaderArt = "PANIC-HEADER-ART"
+)
 
 func init() {
-	image.RegisterFormat("panic-art", panicArt, func(io.Reader) (image.Image, error) { panic("decoder") },
+	decode := func(io.Reader) (image.Image, error) { panic("decoder") }
+	image.RegisterFormat("panic-art", panicArt, decode,
 		func(io.Reader) (image.Config, error) { return image.Config{Width: 400, Height: 400}, nil })
+	image.RegisterFormat("panic-header-art", panicHeaderArt, decode, func(io.Reader) (image.Config, error) { panic("header") })
 }
 
 // A cover whose decoder panics is a cover that can't be decoded, in both of the
@@ -394,5 +402,23 @@ func TestCoverDecoderPanicIsNoArt(t *testing.T) {
 		`{"urls":["`+m.host+`/panic","`+m.host+`/small.jpg"],"size":160}`)
 	if resp.StatusCode != http.StatusOK || !strings.HasPrefix(body, `{"covers":["","data:image/jpeg;base64,`) {
 		t.Fatalf("community covers = %d %.80s, want \"\" then a thumbnail", resp.StatusCode, body)
+	}
+}
+
+// A community cover being kept whose header panics its decoder is refused as no
+// image, and the panic is logged with its stack: nothing else would tell of it.
+func TestKeepableCoverLogsAHeaderPanic(t *testing.T) {
+	t.Parallel()
+	var logs bytes.Buffer
+	a := &API{log: slog.New(slog.NewTextHandler(&logs, nil))}
+	if _, err := a.keepableCover(t.Context(), []byte(panicHeaderArt), "https://covers.example.org/a"); !errors.Is(err, catalog.ErrUnsupportedImage) {
+		t.Fatalf("keepableCover = %v, want ErrUnsupportedImage", err)
+	}
+	if out := logs.String(); !strings.Contains(out, "level=ERROR") || !strings.Contains(out, "panicked: header") || !strings.Contains(out, "stack=") {
+		t.Fatalf("logged %q, want the decoder's panic with its stack", out)
+	}
+	logs.Reset()
+	if _, err := a.keepableCover(t.Context(), []byte("<html>"), "https://covers.example.org/b"); !errors.Is(err, catalog.ErrUnsupportedImage) || logs.Len() != 0 {
+		t.Fatalf("keepableCover(a page) = %v, logged %q; want ErrUnsupportedImage and nothing at info", err, logs.String())
 	}
 }

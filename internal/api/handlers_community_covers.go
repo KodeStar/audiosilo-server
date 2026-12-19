@@ -355,6 +355,9 @@ func (a *API) saveMatchCover(ctx context.Context, libraryID int64, path, rawURL 
 // otherwise come back as the same too-large bytes.
 func (a *API) keepableCover(ctx context.Context, data []byte, rawURL string) ([]byte, error) {
 	cfg, _, err := media.DecodeImageConfig(data)
+	if err != nil {
+		a.logUndecodable("community cover header failed", err, "url", rawURL)
+	}
 	switch {
 	case err != nil || cfg.Width <= 0 || cfg.Height <= 0:
 		return nil, catalog.ErrUnsupportedImage

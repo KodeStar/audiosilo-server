@@ -10,6 +10,7 @@ import (
 	"image/color"
 	"image/jpeg"
 	"image/png"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -854,6 +855,36 @@ func TestArtwork(t *testing.T) {
 	c.Add(16 * time.Minute)
 	if _, e := s.Artwork(ctx, "u", ids["big.png"]); e == nil || e.Code != "artwork_not_found" {
 		t.Fatalf("expired = %v", e)
+	}
+}
+
+// panicArt is an image in a format whose decoder panics.
+const panicArt = "PANIC-ARTWORK"
+
+func init() {
+	image.RegisterFormat("panic-artwork", panicArt, func(io.Reader) (image.Image, error) { panic("decoder") },
+		func(io.Reader) (image.Config, error) { return image.Config{Width: 400, Height: 400}, nil })
+}
+
+// Artwork whose decoder panics is unavailable like any that isn't an image, and
+// the panic is logged with its stack but never the image's URL.
+func TestArtworkDecoderPanicLogged(t *testing.T) {
+	t.Parallel()
+	f := newFake(t)
+	c := &clock{t: time.Unix(1700000000, 0)}
+	s, ids := artService(t, f, c, "panic.png")
+	logs := &logSink{}
+	s.opts.Log = slog.New(slog.NewTextHandler(logs, nil))
+	f.setRoute(func(w http.ResponseWriter, _ *http.Request) bool { _, _ = w.Write([]byte(panicArt)); return true })
+	if _, e := s.Artwork(t.Context(), "u", ids["panic.png"]); e == nil || e.Code != "artwork_unavailable" {
+		t.Fatalf("artwork = %v, want artwork_unavailable", e)
+	}
+	out := logs.String()
+	if !strings.Contains(out, "level=ERROR") || !strings.Contains(out, "panicked: decoder") || !strings.Contains(out, "stack=") {
+		t.Fatalf("logged %q, want the decoder's panic with its stack", out)
+	}
+	if strings.Contains(out, "panic.png") {
+		t.Fatalf("the log names the image's URL: %q", out)
 	}
 }
 
