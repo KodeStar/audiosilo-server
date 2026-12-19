@@ -75,9 +75,10 @@ var (
 	partStart = regexp.MustCompile(`(?:[)\]}` + separators + `]|-` + titleSpace + `)` + titleSpace + `*$`)
 	// otherPart is words after the series' name beginning a title that may be
 	// another series': a bracket left open before the "Book <n>" ("Star Wars:
-	// Dark Force Rising (The Thrawn Trilogy, Book 2)"), or a second part. A comma
+	// Dark Force Rising (The Thrawn Trilogy, Book 2)"), whatever closed ones it
+	// holds ("(Drenai [publication order], Book 1)"), or a second part. A comma
 	// starts none: a book's own title may hold one.
-	otherPart = regexp.MustCompile(`(?s)[(\[{][^)\]}]*$|` + wordChar + `.*(?:[:;|–—]|-` + titleSpace + `).*` + wordChar)
+	otherPart = regexp.MustCompile(`(?s)[(\[{](?:[^()\[\]{}]|[(\[{][^()\[\]{}]*[)\]}])*$|` + wordChar + `.*(?:[:;|–—]|-` + titleSpace + `).*` + wordChar)
 	// otherCount is a second count in a title (a split release's "1 of 5" and a
 	// later run's "Era 2" too), or a word for several volumes in one: the title's
 	// "Book <n>" then isn't plainly the place of one volume.

@@ -88,6 +88,11 @@ func TestTitlePosition(t *testing.T) {
 		{"The Scions of Shannara: The Heritage of Shannara, Book 1", "Shannara", 0},
 		{"Dune: House Atreides (Prelude to Dune, Book 1)", "Dune", 0},
 		{"Prelude to Dune Book 1", "Dune", 0},
+		// Its name may hold brackets of its own, the book's series' too.
+		{"Drenai [chronological order]: Legend (Drenai [publication order], Book 1)", "Drenai [chronological order]", 0},
+		{"Gauntlet Wars (Star Force Universe (Jyr), Book 87)", "Gauntlet Wars", 0},
+		{"Drenai [publication order]: Legend (Drenai [publication order], Book 1)", "Drenai [publication order]", 1},
+		{"Drenai: Legend [Unabridged] (Book 1)", "Drenai", 1},
 		// Decomposed accents (NFD, as macOS folder names).
 		{"Cafe\u0301book 2", "Café", 0},
 		{"Cafe\u0301 Book 2", "Café", 2},
