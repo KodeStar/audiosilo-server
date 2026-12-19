@@ -140,6 +140,10 @@ const (
 // communityRetryAfter ago: not fetched again yet.
 var errCoverFailedRecently = errors.New("community cover failed recently; not fetched again yet")
 
+// errCoverFillPanicked is what the asks waiting on a thumbnail get when making
+// it panicked (communityFlights.lead).
+var errCoverFillPanicked = errors.New("making the cover thumbnail panicked")
+
 // communityFlights is communityThumbnail's bookkeeping: the fetches in flight, by
 // thumbnail key, that later asks for the same one wait on rather than fetch again,
 // and the URLs whose fetch failed recently. The zero value is ready to use.
@@ -220,9 +224,7 @@ func (f *communityFlights) do(ctx context.Context, key, rawURL string, retryFail
 			return nil, err
 		}
 		if lead {
-			c.jpg, c.err = fill()
-			f.finish(key, rawURL, c, ctx.Err() != nil)
-			return c.jpg, c.err
+			return f.lead(ctx, key, rawURL, c, fill)
 		}
 		select {
 		case <-c.done:
@@ -237,6 +239,17 @@ func (f *communityFlights) do(ctx context.Context, key, rawURL string, retryFail
 		}
 		// The request that led gave up before its fill did: ask again under ours.
 	}
+}
+
+// lead is fill's thumbnail, run as c's leader for key. The call is finished
+// however fill ends: a panic in it (an image decoder's) is recovered by the
+// HTTP server, and a call it left in flight would hold every later ask for key
+// until its own request ended. Its waiters get errCoverFillPanicked.
+func (f *communityFlights) lead(ctx context.Context, key, rawURL string, c *communityCall, fill func() ([]byte, error)) ([]byte, error) {
+	c.err = errCoverFillPanicked // until fill returns
+	defer func() { f.finish(key, rawURL, c, ctx.Err() != nil) }()
+	c.jpg, c.err = fill()
+	return c.jpg, c.err
 }
 
 // rememberFailure records rawURL as failed until communityRetryAfter from now;

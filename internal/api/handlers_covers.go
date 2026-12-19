@@ -423,8 +423,8 @@ func (a *API) decodeThumbnail(ctx context.Context, thumb func([]byte, int) ([]by
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
+	defer func() { <-a.thumbSem }() // a decoder's panic gives the slot back too
 	jpg, err := thumb(raw, size)
-	<-a.thumbSem
 	if err != nil {
 		a.log.Debug("cover thumbnail failed", append([]any{"err", err}, logArgs...)...)
 		return nil, nil

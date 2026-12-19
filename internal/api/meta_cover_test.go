@@ -435,3 +435,58 @@ func TestCommunityThumbnailAbandonedLeader(t *testing.T) {
 		})
 	}
 }
+
+// A fill that panics (an image decoder's; the HTTP server recovers it) ends its
+// call: the ask waiting on it gets an error, and the next one fills again,
+// rather than both waiting for as long as their requests last.
+func TestCommunityFlightsPanickedFill(t *testing.T) {
+	t.Parallel()
+	ctx, stop := context.WithTimeout(t.Context(), testwait.Scaled(10*time.Second))
+	defer stop()
+	var f communityFlights
+	none := func(string) ([]byte, bool) { return nil, false }
+	ask := func(fill func() ([]byte, error)) ([]byte, error) { return f.do(ctx, "k", "", true, none, fill) }
+	made := func() ([]byte, error) { return []byte("jpg"), nil }
+
+	release := make(chan struct{})
+	panicked := make(chan any, 1)
+	go func() {
+		defer func() { panicked <- recover() }()
+		_, _ = ask(func() ([]byte, error) { <-release; panic("decoder") })
+	}()
+	waitForWaiters(t, &f, "k", 0)
+	waited := make(chan error, 1)
+	go func() {
+		_, err := ask(made)
+		waited <- err
+	}()
+	waitForWaiters(t, &f, "k", 1)
+	close(release)
+	if p := <-panicked; p != "decoder" {
+		t.Fatalf("the leader recovered %v, want its fill's panic passed on", p)
+	}
+	if err := <-waited; !errors.Is(err, errCoverFillPanicked) {
+		t.Fatalf("waiter = %v, want errCoverFillPanicked", err)
+	}
+	if jpg, err := ask(made); err != nil || string(jpg) != "jpg" {
+		t.Fatalf("next ask = %q, %v; want it filled", jpg, err)
+	}
+}
+
+// A decode that panics gives its thumbSem slot back: maxConcurrentThumbnails of
+// them would otherwise leave no thumbnail ever decoded again.
+func TestDecodeThumbnailPanicFreesItsSlot(t *testing.T) {
+	t.Parallel()
+	a := &API{thumbSem: make(chan struct{}, 1)}
+	func() {
+		defer func() {
+			if p := recover(); p != "decoder" {
+				t.Errorf("recovered %v, want the decoder's panic passed on", p)
+			}
+		}()
+		_, _ = a.decodeThumbnail(t.Context(), func([]byte, int) ([]byte, error) { panic("decoder") }, nil, 160)
+	}()
+	if n := len(a.thumbSem); n != 0 {
+		t.Fatalf("%d decode slots still held after the panic, want none", n)
+	}
+}
