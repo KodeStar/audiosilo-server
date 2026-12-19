@@ -15,7 +15,7 @@ import {
 } from '@/test/fixtures';
 import { renderApp } from '@/test/render-app';
 import { patchEcho, signedInRoutes } from '@/test/routes';
-import { REPORT_WATCH_MS, type SettingsPage } from './settings-model';
+import { RUN_WATCH_MS, type SettingsPage } from './settings-model';
 
 // Server > Settings: topics, forms that send only what changed, refusals on
 // their field, locked and restart settings, and the switches that save at once.
@@ -884,7 +884,7 @@ describe('settings', () => {
       fireEvent.click(button());
       await act(() => vi.advanceTimersByTimeAsync(1000));
       expect(run()).toHaveTextContent(/^Checking\.\.\.$/);
-      await act(() => vi.advanceTimersByTimeAsync(REPORT_WATCH_MS - 5000));
+      await act(() => vi.advanceTimersByTimeAsync(RUN_WATCH_MS - 5000));
       expect(run()).toHaveTextContent(/^Checking\.\.\.$/);
       held();
       await act(() => vi.advanceTimersByTimeAsync(5000));

@@ -155,37 +155,17 @@ describe('libraries', () => {
     expect(within(dialog).queryByRole('switch')).toBeNull();
   });
 
-  it('places a localized root overlap error at the folder field', async () => {
-    mockFetch(
-      routes({
-        'POST /admin/libraries': {
-          status: 409,
-          body: { code: 'root_overlaps', error: 'raw root overlap' },
-        },
-      }),
-    );
-    renderApp('/library/libraries');
-    const user = userEvent.setup();
-    await user.click(await screen.findByRole('button', { name: 'Add library' }));
-    const dialog = await screen.findByRole('dialog', { name: 'Add a library' });
-    await user.type(within(dialog).getByLabelText('Name'), 'Pods');
-    await user.type(within(dialog).getByLabelText('Folder'), '/mnt/podcasts');
-    await user.click(within(dialog).getByRole('button', { name: 'Add library and scan' }));
-    expect(
-      await within(dialog).findByText(
-        'This folder overlaps a podcast library. Choose separate folders.',
-      ),
-    ).toBeInTheDocument();
-    expect(within(dialog).getByLabelText('Folder')).toHaveAttribute('aria-invalid', 'true');
-  });
-
-  it.each(['add', 'edit'] as const)(
-    'says why a podcast library cannot use a folder of audiobooks, on %s',
-    async (mode) => {
-      const refusal: MockRoute = {
-        status: 409,
-        body: { code: 'folder_has_books', error: 'raw folder refusal' },
-      };
+  const OVERLAPS = 'This folder overlaps a podcast library. Choose separate folders.';
+  const HAS_BOOKS =
+    'This folder already has audiobooks or other audio files in it. Choose an empty folder, or one that only holds podcasts saved by the Bridge.';
+  it.each([
+    ['add', 'root_overlaps', OVERLAPS],
+    ['add', 'folder_has_books', HAS_BOOKS],
+    ['edit', 'folder_has_books', HAS_BOOKS],
+  ] as const)(
+    'says why a podcast library cannot use a folder, on %s (%s)',
+    async (mode, code, text) => {
+      const refusal: MockRoute = { status: 409, body: { code, error: 'raw folder refusal' } };
       const calls = mockFetch(
         routes({
           'GET /admin/libraries': { body: { libraries: libraries([{ kind: 'podcasts' }]) } },
@@ -214,11 +194,7 @@ describe('libraries', () => {
         }),
       );
       // Under the field, the dialog still open with what was typed.
-      expect(
-        await within(dialog).findByText(
-          'This folder already has audiobooks or other audio files in it. Choose an empty folder, or one that only holds podcasts saved by the Bridge.',
-        ),
-      ).toBeInTheDocument();
+      expect(await within(dialog).findByText(text)).toBeInTheDocument();
       const folder = within(dialog).getByLabelText('Folder');
       expect(folder).toHaveAttribute('aria-invalid', 'true');
       expect(folder).toHaveValue('/mnt/audiobooks');

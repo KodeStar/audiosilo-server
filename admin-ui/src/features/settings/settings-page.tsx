@@ -74,7 +74,7 @@ import {
   SETTINGS_PAGES,
   visiblePages,
   type CertStatus,
-  type ReportWatch,
+  type RunWatch,
   type SettingsPage,
 } from './settings-model';
 import { useUpcomingCheck } from './use-upcoming-check';
@@ -447,7 +447,7 @@ function MetadataTopic({ settings }: { settings: AdminSettings }) {
   // A switch-on saved here: its run (at once, unless one ran within the day)
   // is watched for a few minutes; otherwise only a report that never ran is
   // polled (pollsReport, server#335).
-  const [watch, setWatch] = useState<ReportWatch | null>(null);
+  const [watch, setWatch] = useState<RunWatch | null>(null);
   const watchRun = () => setWatch({ at: Date.now(), lastRun: m.report_status?.last_run_at });
   useSettings((s) => pollsReport(s.metadata, watch, Date.now()));
   const upcoming = useUpcomingCheck(m);
@@ -768,9 +768,10 @@ function UpcomingRunText({ status, checking }: { status?: UpcomingStatus; checki
   const { t, i18n } = useTranslation();
   const lang = i18n.resolvedLanguage ?? 'en';
   const text = checking ? t('common.checking') : upcomingRunText(t, status, lang);
+  const failed = !checking && status?.last_error && !isLastRunOK(status);
   return (
     <span className="mt-1 block" data-testid="upcoming-run">
-      {!checking && status?.last_error && !isLastRunOK(status) ? (
+      {failed ? (
         <StatusText tone="bad" colored>
           {text}
         </StatusText>
