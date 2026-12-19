@@ -44,6 +44,7 @@ type narrationEnv struct {
 	*bridgeEnv
 	root   string
 	epub   []byte
+	sam    int64
 	samTok string
 }
 
@@ -60,7 +61,7 @@ func newNarrationEnv(t *testing.T) *narrationEnv {
 	if err := b.cat.GrantWholeLibrary(context.Background(), sam, b.lib.ID); err != nil {
 		t.Fatal(err)
 	}
-	n := &narrationEnv{bridgeEnv: b, root: root, epub: epub, samTok: samTok}
+	n := &narrationEnv{bridgeEnv: b, root: root, epub: epub, sam: sam, samTok: samTok}
 	n.beatNarration(t, true)
 	return n
 }

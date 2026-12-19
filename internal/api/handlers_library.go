@@ -33,19 +33,19 @@ func callerForUser(u *auth.User) catalog.Caller {
 }
 
 // callerOf applies this request's credential to its user, including the stored
-// client on headerless media requests. Cast credentials never see podcasts.
+// client and content kinds on headerless media requests. Cast credentials never
+// see podcasts.
 func callerOf(ctx context.Context) catalog.Caller {
 	who := callerForUser(userFrom(ctx))
 	who.Podcasts = seesPodcasts(ctx)
 	return who
 }
 
-// seesPodcasts is the old-client gate for this request's credential: whether
-// what it is shown may include podcast libraries, its own or (in the console's
-// views of a user) another person's.
+// seesPodcasts is the old-client gate (auth.Credential.Sees) for this request's
+// credential: whether what it is shown may include podcast libraries, its own or
+// (in the console's views of a user) another person's.
 func seesPodcasts(ctx context.Context) bool {
-	cred := credentialFrom(ctx)
-	return cred.Kind != auth.KindCast && auth.SeesPodcasts(cred.Client)
+	return credentialFrom(ctx).Sees(auth.ContentPodcasts)
 }
 
 // handleListLibraries lists libraries the caller can reach (via any share, or

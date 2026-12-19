@@ -52,26 +52,12 @@ func credentialFrom(ctx context.Context) auth.Credential {
 
 // withCredential returns ctx carrying the authenticated user and the credential
 // that proved it (userFrom, credentialFrom), and whether that credential sees a
-// book's EPUB made from its narration (catalog.WithNarrationEbooks,
-// seesNarrationEbooks), which every catalog read of a book applies.
+// book's EPUB made from its narration (catalog.WithNarrationEbooks, the
+// old-client gate auth.Credential.Sees), which every catalog read of a book
+// applies.
 func withCredential(ctx context.Context, u *auth.User, cred auth.Credential) context.Context {
-	ctx = catalog.WithNarrationEbooks(ctx, seesNarrationEbooks(cred))
+	ctx = catalog.WithNarrationEbooks(ctx, cred.Sees(auth.ContentNarrationEbooks))
 	return context.WithValue(context.WithValue(ctx, userKey, u), credentialKey, cred)
-}
-
-// seesNarrationEbooks is the narration EPUB's old-client gate for a credential
-// (Bridge Phase 3d): the Bridge sees one (its jobs read the book's ebook), and so
-// does an e-reader token (KOReader is a new client, and opening a book's ebook
-// is all it does: v2.8.0 B1 decision 7), a cast receiver never does, anything
-// else by its client (auth.SeesNarrationEbooks).
-func seesNarrationEbooks(cred auth.Credential) bool {
-	switch cred.Kind {
-	case auth.KindBridge, auth.KindReader:
-		return true
-	case auth.KindCast:
-		return false
-	}
-	return auth.SeesNarrationEbooks(cred.Client)
 }
 
 // writeJSON writes v as JSON with the given status.

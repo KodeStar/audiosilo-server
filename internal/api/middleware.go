@@ -168,10 +168,11 @@ func (a *API) secureHeaders(next http.Handler) http.Handler {
 }
 
 // corsAllowHeaders are the request headers a cross-origin client may send:
-// the bearer token, a JSON or OPML body, the client id (auth.ClientHeader) and
-// Range, for a script's fetch of a stream with the Authorization header (the
-// player's episode probe; an <audio> element's seeks are no-cors and need none).
-const corsAllowHeaders = "Authorization, Content-Type, " + auth.ClientHeader + ", Range"
+// the bearer token, a JSON or OPML body, the client id (auth.ClientHeader), the
+// content kinds it can show (auth.AcceptsHeader) and Range, for a script's fetch
+// of a stream with the Authorization header (the player's episode probe; an
+// <audio> element's seeks are no-cors and need none).
+const corsAllowHeaders = "Authorization, Content-Type, " + auth.ClientHeader + ", " + auth.AcceptsHeader + ", Range"
 
 // corsExposeHeaders are the response headers a cross-origin script may read:
 // Retry-After, which every 429 sends (the rate limits, the sign-in lockouts,
@@ -715,12 +716,17 @@ func (a *API) refuseToken(w http.ResponseWriter, r *http.Request, failure string
 	writeError(w, http.StatusServiceUnavailable, "could not check the token, try again")
 }
 
-// requestPresence is what a request says about its device: its address and app
-// (X-AudioSilo-Client), recorded on the token for the admin console's devices and
-// sessions.
+// requestPresence is what a request says about its device: its address, its app
+// (X-AudioSilo-Client) and the gated content kinds it can show
+// (X-AudioSilo-Accepts, nil when it didn't say), recorded on the token for the
+// admin console's devices and sessions, and for the requests that can't send a
+// header (a stream's ?token=).
 func requestPresence(r *http.Request) auth.Presence {
 	p := auth.Presence{IP: clientIP(r)}
 	p.Client, _ = auth.ParseClient(r.Header.Get(auth.ClientHeader))
+	if accepts, ok := auth.ParseAccepts(r.Header.Values(auth.AcceptsHeader)); ok {
+		p.Accepts = &accepts
+	}
 	return p
 }
 

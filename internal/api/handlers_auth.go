@@ -59,6 +59,9 @@ func (a *API) handleServerInfo(w http.ResponseWriter, r *http.Request) {
 		// The rendition kinds GET /stream?rendition= serves (Track W2), [] while
 		// capabilities.renditions is false.
 		"renditions": a.renditionKinds(),
+		// The gated content kinds a client may list in X-AudioSilo-Accepts
+		// (auth.ContentKinds, server#736).
+		"accepts": auth.ContentKinds,
 		"demo": map[string]bool{
 			"enabled": a.config().Demo.Enabled, // clients show a "Try the demo" affordance
 		},
