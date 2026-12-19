@@ -584,7 +584,7 @@ func TestTitleMatch(t *testing.T) {
 		{"Cafe\u0301book 2", "Café", "", nil, titleNone},
 		{"Caf\u00e9 Book 2", "Cafe\u0301", "2", nil, titleLoose},
 	} {
-		if got := titleMatch(tc.book, tc.member, tc.pos, tc.prefixes); got != tc.want {
+		if got := titleMatch(meta.ReadSeriesTitle(tc.book, tc.prefixes), tc.member, tc.pos, tc.prefixes); got != tc.want {
 			t.Errorf("titleMatch(%q, %q, %q) = %v, want %v", tc.book, tc.member, tc.pos, got, tc.want)
 		}
 	}

@@ -73,8 +73,10 @@ func (c *Catalog) UpcomingBooks(ctx context.Context) ([]UpcomingBook, error) {
 				Position: s.Position, PositionEnd: s.PositionEnd, ASIN: asin, ISBN: isbn,
 				MatchWorkID: matched, MatchedAt: matchedAt})
 		}
-		for i := n; len(out)-n > 1 && i < len(out); i++ {
-			out[i].Several = true
+		if rows := out[n:]; len(rows) > 1 {
+			for i := range rows {
+				rows[i].Several = true
+			}
 		}
 		if len(out) == n && (asin != "" || isbn != "") {
 			out = append(out, UpcomingBook{Ref: ref, Title: title, Author: author, ASIN: asin, ISBN: isbn, MatchWorkID: matched, MatchedAt: matchedAt})

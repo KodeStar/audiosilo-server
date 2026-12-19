@@ -29,18 +29,19 @@ import (
 // in the console to a work the series doesn't list (an edition the community
 // files apart): that volume is the admin's, never missing nor a release to
 // announce, while the match still decides which work the book is. A matched
-// work the series lists unnumbered is listed, so holds no slot. A book with neither a known work, a console match nor a position of
-// its own (a book added since the upgrade, before anything matched it) is the
-// first member its title names (titledWorks, server#665: an exact title before
-// a loose one, never a member at another number than the title's own), held as
-// a known work is, and holds its title's position only when it names none: this
-// fallback is Upcoming's and the series page's, not PlaceLocal's. A range (a
-// box set) is held too when every volume inside it is, one book each. Entries
-// are the console's railEntries: one per position, the first member there, and
-// a range entry ("1-3", an omnibus) only on a rail that numbers none of the
-// books inside it. Only whole-number positions (and such ranges) can be missing,
-// as the player's localGaps counts them: a novella at 2.5 is never a gap,
-// though it is a preorder or a release like any member.
+// work the series lists unnumbered is listed, so holds no slot. A book with
+// neither a known work, a console match nor a position of its own (a book added
+// since the upgrade, before anything matched it) is the first member its title
+// names (titledWorks, server#665: an exact title before a loose one, never a
+// member at another number than the title's own), held as a known work is, and
+// holds its title's position only when it names none: this fallback is
+// Upcoming's and the series page's, not PlaceLocal's. A range (a box set) is
+// held too when every volume inside it is, one book each. Entries are the
+// console's railEntries: one per position, the first member there, and a range
+// entry ("1-3", an omnibus) only on a rail that numbers none of the books
+// inside it. Only whole-number positions (and such ranges) can be missing, as
+// the player's localGaps counts them: a novella at 2.5 is never a gap, though
+// it is a preorder or a release like any member.
 
 // OwnedBook is one book of a local series: its community work ("" when not
 // known), whether that is its recorded console match's (Matched), its
@@ -83,8 +84,8 @@ const (
 	titleExact // the same key
 )
 
-// titleMatch is how a local book's title names a series member at position
-// pos: exact when their keys are equal; loose when their rests are equal and
+// titleMatch is how a local book's title, read as b, names a series member at
+// position pos: exact when their keys are equal; loose when their rests are equal and
 // not empty, and, when the book's title carries "Book <n>", the member sits at
 // position n (or has none) and its own title carries no other number. So
 // "Diary of a Wimpy Kid: Hard Luck (Book 8)" and "Hard Luck - Diary of a Wimpy
@@ -94,8 +95,8 @@ const (
 // names "Primal Hunter 16". The player's series page applies the same rule
 // (audiosilo-frontend src/components/series/series-model.ts,
 // sameSeriesTitle).
-func titleMatch(book, member, pos string, prefixes []string) int {
-	b, m := meta.ReadSeriesTitle(book, prefixes), meta.ReadSeriesTitle(member, prefixes)
+func titleMatch(b meta.SeriesTitle, member, pos string, prefixes []string) int {
+	m := meta.ReadSeriesTitle(member, prefixes)
 	switch {
 	case b.Key == "" || m.Key == "":
 		return titleNone
@@ -247,24 +248,23 @@ func titledWorks(series []Series, owned []OwnedBook) []string {
 			continue
 		}
 		at, stated := b.place()
-		taken := stated && slices.ContainsFunc(series, func(s Series) bool {
-			return slices.ContainsFunc(s.Members, func(m catalog.MetaSeriesMember) bool {
-				sp, ok := parseSpan(m.Position)
-				return ok && sp.at(at.start)
-			})
-		})
+		there := func(m catalog.MetaSeriesMember) bool {
+			sp, ok := parseSpan(m.Position)
+			return ok && sp.at(at.start)
+		}
+		taken := stated && slices.ContainsFunc(series, func(s Series) bool { return slices.ContainsFunc(s.Members, there) })
 		work := "" // the exact member's, else the first loose one's
 	book:
 		for _, s := range series {
 			prefixes := meta.SeriesPrefixes(s.Name, b.Series)
+			title := meta.ReadSeriesTitle(b.Title, prefixes)
 			for _, m := range s.Members {
-				if m.WorkID == "" {
+				_, numbered := parseSpan(m.Position)
+				switch {
+				case m.WorkID == "", taken && !there(m), stated && !taken && numbered:
 					continue
 				}
-				if sp, numbered := parseSpan(m.Position); stated && (numbered != taken || (numbered && !sp.at(at.start))) {
-					continue
-				}
-				switch titleMatch(b.Title, m.Title, m.Position, prefixes) {
+				switch titleMatch(title, m.Title, m.Position, prefixes) {
 				case titleExact:
 					work = m.WorkID
 					break book
@@ -350,24 +350,19 @@ func classifyOne(s Series, owned []OwnedBook, ownedWorks map[string]bool, titled
 	for _, m := range members {
 		listed[m.WorkID] = true
 	}
-	// Where the owned books sit.
+	// Where the owned books sit: each at its work, known or else the one its
+	// title names (titledWorks), or at its position.
 	var places []placed
 	for i, b := range owned {
-		sp, numbered := workSpan[b.WorkID]
+		work := cmp.Or(b.WorkID, titled[i])
+		sp, numbered := workSpan[work]
 		switch {
-		case b.WorkID != "" && numbered:
+		case work != "" && numbered:
 			places = append(places, placed{sp, i, false})
-		case titled[i] == "" && (b.WorkID == "" || (b.Matched && !listed[b.WorkID])):
+		case work == "" || (b.Matched && !listed[work]):
 			if at, ok := b.place(); ok {
 				places = append(places, placed{at, i, true})
 			}
-		}
-	}
-	// A book with no known work, no match and no position of its own is the
-	// work its title names (titledWorks), held here as a known work is.
-	for i, w := range titled {
-		if sp, ok := workSpan[w]; ok && w != "" {
-			places = append(places, placed{sp, i, false})
 		}
 	}
 	// What each book's place holds beyond its own work.

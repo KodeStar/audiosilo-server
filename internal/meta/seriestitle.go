@@ -16,6 +16,9 @@ import (
 // same rules (audiosilo-frontend src/components/series/series-model.ts), with
 // the same test vectors in the same order (TestTitlePosition here, upcoming's
 // TestTitleMatch): change the two together.
+//
+// The scan has its own, stored rule, for a title that begins with the series'
+// name (metadata.PositionInTitle): a book it numbers has an index by now.
 
 // BookPosition is a book's effective position in a series (0 for none): its own
 // index there, which always wins, else the "Book <n>" its title states
@@ -43,9 +46,12 @@ func NumberWord(w string) int { return slices.Index(numberWords, w) + 1 }
 
 // Character classes both repos' patterns are built from. titleSpace is
 // unicode.IsSpace spelled out: RE2's \s is ASCII only and JavaScript's isn't.
+// separators is the inside of a class: what sets a title's parts apart (a
+// hyphen too, but only before a space, so it is written out where it counts).
 const (
 	notWord    = `[^\p{L}\p{M}\p{N}]`
 	titleSpace = `[\t-\r\x{85}\p{Z}]`
+	separators = `,:;|(\[{–—`
 )
 
 var (
@@ -58,11 +64,11 @@ var (
 	// set off by what comes before it (the first group: the title's start, a
 	// separator, or only space), of three digits at most, and with nothing but
 	// brackets and separators after it ("Book 1 &" is none).
-	placeNumber = regexp.MustCompile(`(?i)(^|[,:;|(\[{–—]` + titleSpace + `*|-` + titleSpace + `+|` + titleSpace + `+)` +
+	placeNumber = regexp.MustCompile(`(?i)(^|[` + separators + `]` + titleSpace + `*|-` + titleSpace + `+|` + titleSpace + `+)` +
 		`book(?:` + titleSpace + `*#?` + titleSpace + `*([0-9]{1,3})|` + titleSpace + `+` + spelled + `)` +
-		`(?:` + titleSpace + `|[)\]},.;:|(\[{–—-])*$`)
+		`(?:` + titleSpace + `|[)\]}.` + separators + `-])*$`)
 	// titlePart ends one part of a title and starts another.
-	titlePart = regexp.MustCompile(`[,:;|(\[{–—]|-` + titleSpace)
+	titlePart = regexp.MustCompile(`[` + separators + `]|-` + titleSpace)
 	// otherCount is a second count in a title, or a word for several volumes in
 	// one: the title's "Book <n>" then isn't plainly the place of one volume.
 	otherCount = regexp.MustCompile(`(?i)(?:^|` + notWord + `)(?:(?:books?|vols?|volumes?|parts?)` + notWord + `*(?:[0-9]+|` + spelled + `)|omnibus|box(?:ed)?` + notWord + `*set)(?:` + notWord + `|$)`)
@@ -119,14 +125,14 @@ func seriesPrefix(title string, prefixes []string) int {
 }
 
 // seriesSuffix is where the longest series name (one of prefixes) that ends
-// title as whole words, after at least one other word, starts; -1 for none:
+// title as whole words, after at least one other word, starts; 0 for none:
 // "Diary of a Wimpy Kid" in "Hard Luck - Diary of a Wimpy Kid," or "The
 // Meltdown: Diary of a Wimpy Kid", whatever joins them (" - ", ": ", ", ", a
 // space). A name inside a word ("Wing" in "Redwing") or mid-title is never one.
 func seriesSuffix(title string, prefixes []string) int {
 	key := match.SeriesKey(title)
 	if !slices.ContainsFunc(prefixes, func(p string) bool { return len(key) > len(p) && strings.HasSuffix(key, p) }) {
-		return -1 // the usual title: no key per word of it
+		return 0 // the usual title: no key per word of it
 	}
 	seen, prev := false, false // a word seen before; the previous rune a word's
 	for i, r := range title {
@@ -137,7 +143,7 @@ func seriesSuffix(title string, prefixes []string) int {
 		seen = seen || word
 		prev = word
 	}
-	return -1
+	return 0
 }
 
 // findBook is re's submatches in title, re ending it ("Hard Luck (Book 8)") or
@@ -153,18 +159,19 @@ func findBook(re *regexp.Regexp, title string, prefixes []string) []int {
 	return nil
 }
 
-// bookCount is the number in title's submatch m of the digits group at d, or
-// of the spelled one after it; 0 when neither reads as a number above 0 (or it
-// is past what the player's numbers hold exactly).
-func bookCount(title string, m []int, d int) int {
-	if m[2*d] < 0 {
-		return NumberWord(strings.ToLower(title[m[2*d+2]:m[2*d+3]]))
+// bookCount is the number in findBook's match m of title: its last two groups,
+// the digits or else the spelled number; 0 when neither reads as a number
+// above 0 (or it is past what the player's numbers hold exactly).
+func bookCount(title string, m []int) int {
+	n := m[len(m)-4:]
+	if n[0] < 0 {
+		return NumberWord(strings.ToLower(title[n[2]:n[3]]))
 	}
-	n, err := strconv.Atoi(title[m[2*d]:m[2*d+1]])
-	if err != nil || n > 1<<53-1 {
+	count, err := strconv.Atoi(title[n[0]:n[1]])
+	if err != nil || count > 1<<53-1 {
 		return 0
 	}
-	return n
+	return count
 }
 
 // TitlePosition is the place in the series named series that title states as
@@ -199,7 +206,7 @@ func TitlePosition(title, series string) int {
 			return 0
 		}
 	}
-	return bookCount(title, m, 2)
+	return bookCount(title, m)
 }
 
 // SeriesTitle is a title as it names one book of a series: its key
@@ -223,7 +230,7 @@ func ReadSeriesTitle(title string, prefixes []string) SeriesTitle {
 	start, end := seriesPrefix(title, prefixes), len(title)
 	head := title // the title before its "Book <n>"
 	if m := findBook(bookNumber, title, prefixes); m != nil {
-		if n := bookCount(title, m, 1); n > 0 {
+		if n := bookCount(title, m); n > 0 {
 			t.Book = n
 			head = title[:m[0]]
 			if m[0] >= start { // else the "Book" is the series name's own

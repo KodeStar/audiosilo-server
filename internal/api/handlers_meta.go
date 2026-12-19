@@ -347,10 +347,12 @@ func (a *API) localRails(ctx context.Context, requested *catalog.Book, env *meta
 	// (meta.BookPosition), as upcoming holds it.
 	for i := range books {
 		b := &books[i]
-		if all := b.AllSeries(); len(positions[b.ID]) == 0 && len(all) == 1 {
-			if n := meta.BookPosition(all[0].Position, b.Title, all[0].Name, false); n > 0 {
-				positions[b.ID] = []catalog.SeriesPosition{{Key: cmp.Or(b.SeriesKey, match.SeriesKey(all[0].Name)), Start: n}}
-			}
+		all := b.AllSeries()
+		if len(positions[b.ID]) > 0 || len(all) == 0 {
+			continue
+		}
+		if n := meta.BookPosition(all[0].Position, b.Title, all[0].Name, len(all) > 1); n > 0 {
+			positions[b.ID] = []catalog.SeriesPosition{{Key: cmp.Or(b.SeriesKey, match.SeriesKey(all[0].Name)), Start: n}}
 		}
 	}
 	// A book matched in the console holds its own position on a rail that
