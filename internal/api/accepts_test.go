@@ -41,8 +41,9 @@ func TestServerAccepts(t *testing.T) {
 
 // TestAcceptsNarrationEbooks: another app sees Cradle's EPUB made from the
 // narration once it lists the kind, then on requests that say nothing (the
-// token's stored list), until it lists something else; another session of the
-// same person gets nothing from it, and the list cache never hands one the
+// token's stored list), until it lists something else; an old web player tab on
+// the token gets nothing from a new one's list; another session of the same
+// person gets nothing from it, and the list cache never hands one the
 // other's answer.
 func TestAcceptsNarrationEbooks(t *testing.T) {
 	t.Parallel()
@@ -78,6 +79,17 @@ func TestAcceptsNarrationEbooks(t *testing.T) {
 	sees("the kind again", n.samTok, acceptsHeaders("podcasts,narration-ebooks"), true)
 	sees("an empty list", n.samTok, acceptsHeaders(""), false)
 	sees("no headers, the cleared list", n.samTok, nil, false)
+
+	// An old tab of the web player beside an updated one, on one token: each goes
+	// by its own build, and a media request by the last one's.
+	oldTab := map[string]string{auth.ClientHeader: "AudioSilo/2.7.1 (web)"}
+	newTab := map[string]string{auth.ClientHeader: clientNew, auth.AcceptsHeader: "podcasts,narration-ebooks"}
+	for range 2 {
+		sees("the new tab", n.samTok, newTab, true)
+		sees("no headers after the new tab", n.samTok, nil, true)
+		sees("the old tab", n.samTok, oldTab, false)
+		sees("no headers after the old tab", n.samTok, nil, false)
+	}
 
 	// The console's devices list shows what an app lists.
 	if resp, _ := n.doHeaders(t, "GET", "/api/v1/me", plain, "", acceptsHeaders("narration-ebooks")); resp.StatusCode != http.StatusOK {

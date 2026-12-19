@@ -42,6 +42,11 @@ func ParseClient(v string) (ClientInfo, bool) {
 	return ClientInfo{App: app, Version: m[2], Platform: strings.ToLower(strings.TrimSpace(m[3]))}, true
 }
 
+// sameBuild reports whether c and o are the same app at the same version,
+// whatever the platform: the one a token's stored content kinds (Accepts) hold
+// for. touchRowSQL is the same rule at the write.
+func (c ClientInfo) sameBuild(o ClientInfo) bool { return c.App == o.App && c.Version == o.Version }
+
 // Presence is what one authenticated request says about the device behind its
 // token: the client address (already resolved through the trusted proxies), the
 // app, when the request carried a valid ClientHeader (zero otherwise), and the

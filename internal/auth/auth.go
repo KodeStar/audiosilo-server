@@ -558,13 +558,15 @@ const touchInterval = time.Minute
 // app). It bumps the token's last_seen and records what the request says about
 // the device (Presence): its address, and its app and content kinds when the
 // request named them, so a request without the headers (a browser's <audio>
-// fetching a stream) never erases what an earlier request reported. It skips
-// that write when the token's last_seen is under touchInterval old and the
-// request reports nothing the row doesn't already hold (needsTouch). Middleware
-// uses it to accept a session OR an api key on the same route while never
-// accepting a pairing token there, and uses the returned kind to bar an api key from routes that mint a
-// fresh durable credential (see denyAPIKey). It never accepts a cast token, whose
-// check needs the path the request reads: that is ResolveCastRequest.
+// fetching a stream) never erases what an earlier request reported; one that
+// names another app or version and lists no kinds clears the list, which was the
+// other's. It skips that write when the token's last_seen is under touchInterval
+// old and the request reports nothing the row doesn't already hold (needsTouch).
+// Middleware uses it to accept a session OR an api key on the same route while
+// never accepting a pairing token there, and uses the returned kind to bar an
+// api key from routes that mint a fresh durable credential (see denyAPIKey). It
+// never accepts a cast token, whose check needs the path the request reads: that
+// is ResolveCastRequest.
 func (s *Service) ResolveRequest(ctx context.Context, secret string, p Presence, kinds ...string) (*User, Credential, error) {
 	return s.resolve(ctx, secret, p, nil, kinds)
 }
@@ -594,6 +596,9 @@ func (s *Service) resolve(ctx context.Context, secret string, p Presence, media 
 		Accepts: row.accepts, Book: row.grant.path, Editor: row.grant.editor}
 	if p.Client.App != "" {
 		cred.Client = p.Client
+		if !p.Client.sameBuild(row.client) {
+			cred.Accepts = "" // the stored list is another app's, or another version's
+		}
 	}
 	if p.Accepts != nil {
 		cred.Accepts = *p.Accepts
@@ -638,16 +643,18 @@ func (s *Service) resolve(ctx context.Context, secret string, p Presence, media 
 // request had one (?2) and the app only when the request named one (?3-?5),
 // decided in SQL rather than from the value read before it, so a request
 // without the header racing one with it (covers loading beside an API call)
-// never writes back the stale app; the content kinds the same way, when the
-// request listed any or none (?12, NULL when it didn't say); and a cast token's
-// sliding expiry (?7, "" for none: castExpiry), which never shortens it and
-// never revives one already past (?8, now as s.ts() writes it; expires_at is
-// RFC3339 UTC, so it compares as text). A token signed out since its read is
-// left as it is. The address is written only while the account's member kind is
-// still the one the request was read under (?9, NULL for no household member) in the household it was
-// read under (?11, the owner's id; NULL for none): a grown-up switched to a
-// kid between a request's read and its touch has their addresses forgotten
-// (clearKidCredentials), and the touch must not write back the one the
+// never writes back the stale app; the content kinds when the request listed
+// any or none (?12, NULL when it didn't say), else cleared when it names an app
+// or version other than the row's (ClientInfo.sameBuild; the row as it is at the
+// write, so a list another request stored since the read never ends up beside an
+// app that didn't send it); and a cast token's sliding expiry (?7, "" for none:
+// castExpiry), which never shortens it and never revives one already past (?8,
+// now as s.ts() writes it; expires_at is RFC3339 UTC, so it compares as text). A
+// token signed out since its read is left as it is. The address is written only
+// while the account's member kind is still the one the request was read under
+// (?9, NULL for no household member) in the household it was read under (?11, the
+// owner's id; NULL for none): a grown-up switched to a kid between a request's
+// read and its touch has their addresses forgotten (clearKidCredentials), and the touch must not write back the one the
 // grown-up's request came from for their owner to see (server#217); nor may a
 // kid's request read before a move to another owner's household (the same
 // kind, its addresses cleared too) show the new owner the address the kid had
@@ -663,7 +670,9 @@ const touchRowSQL = `UPDATE tokens SET last_seen = ?1,
         client_app = CASE WHEN ?3 = '' THEN client_app ELSE ?3 END,
         client_version = CASE WHEN ?3 = '' THEN client_version ELSE ?4 END,
         client_platform = CASE WHEN ?3 = '' THEN client_platform ELSE ?5 END,
-        client_accepts = COALESCE(?12, client_accepts),
+        client_accepts = CASE WHEN ?12 IS NOT NULL THEN ?12
+                              WHEN ?3 <> '' AND (client_app <> ?3 OR client_version <> ?4) THEN ''
+                              ELSE client_accepts END,
         expires_at = CASE WHEN ?7 <> '' AND expires_at > ?8 THEN MAX(expires_at, ?7) ELSE expires_at END
   WHERE id = ?6 AND revoked = 0 AND (?10 = '' OR token_hash = ?10)`
 

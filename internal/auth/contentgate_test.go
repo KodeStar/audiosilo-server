@@ -3,6 +3,7 @@ package auth
 import (
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -247,6 +248,136 @@ func TestResolveRequestKeepsAccepts(t *testing.T) {
 			t.Errorf("%s accepts %#v, want %#v", d.Name, d.Accepts, want)
 		}
 	}
+}
+
+// The web player's two builds that share a browser's token after a server
+// upgrade: an old tab, which can't send a list, and a new one, which does.
+var (
+	oldTab = Presence{Client: ClientInfo{App: "AudioSilo", Version: "2.7.1", Platform: "web"}}
+	newTab = Presence{Client: ClientInfo{App: "AudioSilo", Version: "2.8.0", Platform: "web"}, Accepts: ptr(Accepts("podcasts,narration-ebooks"))}
+)
+
+// TestAcceptsBelongsToItsClient: a stored list is the app's and version's that
+// sent it. Another that lists nothing goes by none and clears it, so an old tab
+// never sees a narration EPUB by a new tab's list; the same build on another
+// platform, and a request naming no app, keep it. The clear is part of the write
+// that stores the app: a tab asking twice writes once.
+func TestAcceptsBelongsToItsClient(t *testing.T) {
+	t.Parallel()
+	s, ctx, now := newTestServiceWithClock(t)
+	*now = now.Truncate(time.Second)
+	u, _ := s.CreateUser(ctx, "sam", "", RoleUser)
+	tok, _ := mustSession(t, s, ctx, u.ID, "browser")
+	lastSeen := func() (at string) {
+		t.Helper()
+		if err := s.db.QueryRowContext(ctx, `SELECT last_seen FROM tokens WHERE token_hash = ?`, hashSecret(tok)).Scan(&at); err != nil {
+			t.Fatal(err)
+		}
+		return at
+	}
+	app := func(version, platform string) Presence {
+		return Presence{Client: ClientInfo{App: "Earmark", Version: version, Platform: platform}}
+	}
+	listed := app("1.0.0", "ios")
+	listed.Accepts = newTab.Accepts
+	for _, step := range []struct {
+		name            string
+		p               Presence
+		podcasts, narrs bool
+		writes          bool
+	}{
+		{"new tab", newTab, true, true, true},
+		{"media after the new tab", Presence{}, true, true, false},
+		{"old tab", oldTab, true, false, true},
+		{"old tab again", oldTab, true, false, false},
+		{"media after the old tab", Presence{}, true, false, false},
+		{"new tab again", newTab, true, true, true},
+		{"new tab twice", newTab, true, true, false},
+		{"media after the new tab again", Presence{}, true, true, false},
+		{"another app, no list", app("1.0.0", "ios"), false, false, true},
+		{"another app's list", listed, true, true, true},
+		{"the same build, no list", app("1.0.0", "ios"), true, true, false},
+		{"the same build on another platform", app("1.0.0", "android"), true, true, true},
+		{"another app, updated, no list", app("1.1.0", "android"), false, false, true},
+		{"media after the update", Presence{}, false, false, false},
+	} {
+		*now = now.Add(time.Second)
+		before := lastSeen()
+		_, cred, err := s.ResolveRequest(ctx, tok, step.p, KindSession)
+		if err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		if p, n := cred.Sees(ContentPodcasts), cred.Sees(ContentNarrationEbooks); p != step.podcasts || n != step.narrs {
+			t.Errorf("%s: podcasts %v, narration ebooks %v; want %v, %v", step.name, p, n, step.podcasts, step.narrs)
+		}
+		if wrote := lastSeen() != before; wrote != step.writes {
+			t.Errorf("%s: wrote the token's row %v, want %v", step.name, wrote, step.writes)
+		}
+	}
+}
+
+// TestAcceptsRaceBetweenTabs: the new tab's list stored between the old tab's
+// read of the row and its write. The old tab goes by its own build, and its write
+// leaves its app with no list, not with the new tab's.
+func TestAcceptsRaceBetweenTabs(t *testing.T) {
+	t.Parallel()
+	s, ctx, now := newTestServiceWithClock(t)
+	u, _ := s.CreateUser(ctx, "sam", "", RoleUser)
+	tok, _ := mustSession(t, s, ctx, u.ID, "browser")
+	resolve := func(p Presence) Credential {
+		t.Helper()
+		_, cred, err := s.ResolveRequest(ctx, tok, p, KindSession)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cred
+	}
+	resolve(oldTab)
+	*now = now.Add(2 * touchInterval) // the old tab's next request writes, though its app is the stored one
+	s.beforeTouch = func() {
+		s.beforeTouch = nil
+		if !resolve(newTab).Sees(ContentNarrationEbooks) {
+			t.Error("the new tab doesn't see narration ebooks")
+		}
+	}
+	if resolve(oldTab).Sees(ContentNarrationEbooks) {
+		t.Error("the old tab sees narration ebooks")
+	}
+	if s.beforeTouch != nil {
+		t.Fatal("the old tab's request wrote nothing, so nothing raced")
+	}
+	if cred := resolve(Presence{}); cred.Client != oldTab.Client || cred.Accepts != "" {
+		t.Errorf("stored: %+v lists %q, want the old tab's app with no list", cred.Client, cred.Accepts)
+	}
+}
+
+// TestAcceptsConcurrentTabs: both tabs at once on one token, each request
+// decided by its own build whatever the other just stored.
+func TestAcceptsConcurrentTabs(t *testing.T) {
+	t.Parallel()
+	s, ctx := newTestService(t)
+	u, _ := s.CreateUser(ctx, "sam", "", RoleUser)
+	tok, _ := mustSession(t, s, ctx, u.ID, "browser")
+	var wg sync.WaitGroup
+	for i := range 8 {
+		p, want := oldTab, false
+		if i%2 == 0 {
+			p, want = newTab, true
+		}
+		wg.Go(func() {
+			for range 25 {
+				_, cred, err := s.ResolveRequest(ctx, tok, p, KindSession)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				if cred.Sees(ContentNarrationEbooks) != want || !cred.Sees(ContentPodcasts) {
+					t.Errorf("%s: narration ebooks %v, want %v (and podcasts)", p.Client.Version, !want, want)
+				}
+			}
+		})
+	}
+	wg.Wait()
 }
 
 // TestCastTokenIgnoresAccepts: a cast token sees no gated content, whatever its
