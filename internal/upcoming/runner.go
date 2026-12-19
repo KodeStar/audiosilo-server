@@ -1169,7 +1169,7 @@ func (r *Runner) classify(ctx context.Context, locals []*localSeries, works map[
 			o.series = append(o.series, s)
 			j := slices.IndexFunc(shared[l.key], func(x sharedSeries) bool { return x.ID == s.ID })
 			if j < 0 {
-				shared[l.key] = append(shared[l.key], sharedSeries{Series: s})
+				shared[l.key] = append(shared[l.key], sharedSeries{Series: s, authors: map[string][]string{}})
 				j = len(shared[l.key]) - 1
 			}
 			// A series this library numbers otherwise (numberedAlike) places no
@@ -1177,9 +1177,9 @@ func (r *Runner) classify(ctx context.Context, locals []*localSeries, works map[
 			// them by title alone (its books filed at no number say nothing).
 			sh := &shared[l.key][j]
 			sh.counts = sh.counts.or(numbering(workSpans(s.Members), o.owned))
-			for _, b := range l.books {
-				if b.Author != "" {
-					sh.authors = appendNew(sh.authors, b.Author)
+			for _, b := range o.owned {
+				if b.Author != "" && b.WorkID != "" {
+					sh.authors[b.WorkID] = appendNew(sh.authors[b.WorkID], b.Author)
 				}
 			}
 			if !row.Classified {

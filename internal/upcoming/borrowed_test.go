@@ -151,6 +151,7 @@ func TestHeldElsewhereMixedAuthors(t *testing.T) {
 		{WorkID: "s4", Position: "4", Title: "Wedge's Gamble", Authors: people("Michael A. Stackpole"), ReleaseDate: "1996"},
 		{WorkID: "s5", Position: "5", Title: "Shared", Authors: people("Tim Zahn", "Someone New"), ReleaseDate: "1997"},
 		{WorkID: "s6", Position: "6", Title: "Sixth", Authors: people("Timothy Zahn"), ReleaseDate: "1998"},
+		{WorkID: "s7", Position: "7", Title: "Tales", Authors: people("Various"), ReleaseDate: "1998"},
 	}}
 	for _, w := range []string{"s1", "s2"} {
 		f.md.workRefs[w] = []meta.SeriesRef{{ID: "sw", Name: name}}
@@ -158,7 +159,9 @@ func TestHeldElsewhereMixedAuthors(t *testing.T) {
 	a, b := f.lib, f.library(t, "B")
 	f.bookBy(t, b, name, 1, "B1", "s1", "Zahn, Timothy")
 	f.bookBy(t, b, name, 2, "B2", "s2", "Michael Stackpole")
-	f.bookBy(t, b, name, 6, "B6", "s6", "T. Z., Pseudonym")
+	f.bookBy(t, b, name, 6, "B6", "s6", "T. Z., Pseudonym; Various")
+	f.bookBy(t, b, name, 1, "B1 again", "s1", "Unknown")
+	f.plainBy(t, b, "denning9", "Untitled audiobook", name, 9, "Troy Denning") // no work of the series
 	for _, bk := range []struct {
 		path, author string
 		pos          float64
@@ -169,7 +172,11 @@ func TestHeldElsewhereMixedAuthors(t *testing.T) {
 		{"stackpole4", "M. Stackpole; Michael Stackpole", 4},
 		{"nobody4", "Someone Else", 4},             // no author of the series
 		{"zahnish3", "Timothy Smith & Al Zahn", 3}, // words of a name, no person of the series
-		{"pseudonym3", "T. Z., Pseudonym", 3},      // a name only B's books credit: the series whole
+		{"pseudonym3", "T. Z., Pseudonym", 3},      // a name only B's books credit, for Zahn: his works
+		{"pseudonym4", "T. Z., Pseudonym", 4},      // Stackpole's 4
+		{"unknown3", "Unknown", 3},                 // Zahn's 3, whatever B's tag on his 1 says
+		{"various7", "Various", 7},                 // credited so by the community too: held
+		{"denning3", "Troy Denning", 3},            // an author of B's, of no work the series lists
 	} {
 		f.plainBy(t, a, bk.path, "Untitled audiobook", name, bk.pos, bk.author)
 	}
@@ -192,7 +199,7 @@ func TestHeldElsewhereMixedAuthors(t *testing.T) {
 			t.Fatalf("held = %v, want %v", got, want)
 		}
 	}
-	holds("new5=s5", "pseudonym3=s3", "stackpole4=s4", "zahn3=s3")
+	holds("new5=s5", "pseudonym3=s3", "stackpole4=s4", "various7=s7", "zahn3=s3")
 	// A known work A files elsewhere than the series does, whoever wrote it: A
 	// counts otherwise, so no position says which work a book is.
 	f.book(t, a, name, 7, "K4", "s4")

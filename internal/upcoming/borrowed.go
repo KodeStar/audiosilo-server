@@ -18,11 +18,12 @@ import (
 // it holds nothing, and the work stays listed.
 
 // sharedSeries is a community series a library's local series resolved to,
-// with the author credits of that local series' books, and what those books
-// show of how it numbers them (numbering).
+// with the author credits of that local series' books by the work each is
+// (a book of no known work says nothing of who wrote the series), and what those
+// books show of how it numbers them (numbering).
 type sharedSeries struct {
 	Series
-	authors []string
+	authors map[string][]string
 	counts  evidence
 }
 
@@ -39,16 +40,16 @@ func sharedWith(own []Series, owned []OwnedBook, shared []sharedSeries) []borrow
 		if sh.counts.otherwise || slices.ContainsFunc(own, func(s Series) bool { return s.ID == sh.ID }) {
 			continue
 		}
-		b := borrowedSeries{Series: sh.Series, members: make([][]person, len(sh.Members))}
+		b := borrowedSeries{Series: sh.Series, members: make([][]person, len(sh.Members)), credits: make([][]person, len(sh.Members))}
 		b.unproven = !sh.counts.alike() || !numberedAlike(workSpans(sh.Members), owned)
 		for i, m := range sh.Members {
 			for _, a := range m.Authors {
 				b.members[i] = append(b.members[i], creditPeople(a.Name)...)
 			}
-		}
-		for _, a := range sh.authors {
-			if !model.IsGenericCredit(a) { // a tag's "Various" says nothing of who the work is by
-				b.credits = append(b.credits, creditPeople(a)...)
+			for _, a := range sh.authors[m.WorkID] {
+				if !model.IsGenericCredit(a) { // a tag's "Various" says nothing of who the work is by
+					b.credits[i] = append(b.credits[i], creditPeople(a)...)
+				}
 			}
 		}
 		out = append(out, b)
@@ -57,19 +58,20 @@ func sharedWith(own []Series, owned []OwnedBook, shared []sharedSeries) []borrow
 }
 
 // borrowedSeries is a community series a local series is placed on for its
-// name alone (sharedWith), with the people its works are by: each member's as
-// the community credits it, and all those the other libraries' books credit.
+// name alone (sharedWith), with the people each member is by: as the community
+// credits it, and as the other libraries' books of that work do.
 type borrowedSeries struct {
 	Series
-	members [][]person // by member
-	credits []person
+	members, credits [][]person // by member
 }
 
 // by is the series as a book by people may be placed on it: their own works
 // there, so a mixed-author series ("Star Wars") never takes one author's book 3
 // for another's. People the community credits with none of them, but another
-// library's books do (a name it spells otherwise), have the whole of it. It has
-// no members when neither does: the name is all the two have in common.
+// library's books of one do (a name it spells otherwise), are whoever it
+// credits that work to, and have those people's works (every one it credits to
+// nobody, when that one is). It has no members when neither does: the name is
+// all the two have in common.
 func (b borrowedSeries) by(people []person) Series {
 	s := b.Series
 	s.Members = nil
@@ -78,8 +80,21 @@ func (b borrowedSeries) by(people []person) Series {
 			s.Members = append(s.Members, m)
 		}
 	}
-	if len(s.Members) == 0 && sharePerson(people, b.credits) {
-		s.Members = b.Members
+	if len(s.Members) > 0 {
+		return s
+	}
+	var credited []person
+	uncredited := false
+	for i := range b.Members {
+		if sharePerson(people, b.credits[i]) {
+			credited = append(credited, b.members[i]...)
+			uncredited = uncredited || len(b.members[i]) == 0
+		}
+	}
+	for i, m := range b.Members {
+		if sharePerson(credited, b.members[i]) || (uncredited && len(b.members[i]) == 0) {
+			s.Members = append(s.Members, m)
+		}
 	}
 	return s
 }
