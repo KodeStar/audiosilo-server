@@ -207,23 +207,23 @@ export function signinLook(s: OIDCStatus): { key: string; tone: StatusTone } {
 }
 
 /**
- * A switch-on of the unknown-ASIN report the Metadata topic watches for its run
- * (server#335): when it was saved, and the last run's time then.
+ * A run the Metadata topic watches for: a switch-on of the unknown-ASIN report's
+ * (server#335), or an upcoming releases Check now's (useUpcomingCheck). When it
+ * was asked for, and the last run's time then.
  */
 export interface ReportWatch {
   at: number;
   lastRun: string | undefined;
 }
 
-/** How long a switch-on is watched: its run starts at once unless one ran within the day. */
+/**
+ * How long a run is watched for: a switch-on's starts at once unless one ran
+ * within the day, a Check now's at once.
+ */
 export const REPORT_WATCH_MS = 10 * 60_000;
 
 /** Whether a watched run is still awaited: no run recorded since, within REPORT_WATCH_MS. */
-export function awaitingRun(
-  watch: ReportWatch | null,
-  lastRun: string | undefined,
-  now: number,
-): boolean {
+function awaitingRun(watch: ReportWatch | null, lastRun: string | undefined, now: number): boolean {
   return watch !== null && now - watch.at < REPORT_WATCH_MS && lastRun === watch.lastRun;
 }
 

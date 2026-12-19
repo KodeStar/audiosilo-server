@@ -1,6 +1,6 @@
-import { act, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { keys, REPORT_STATUS_POLL_MS } from '@/api/hooks';
+import { keys, REPORT_STATUS_POLL_MS, UPCOMING_CHECK_POLL_MS } from '@/api/hooks';
 import { setToken } from '@/api/token';
 import { formatHourMinute } from '@/lib/format';
 import { mockFetch, type MockRoute } from '@/test/fetch-mock';
@@ -15,6 +15,7 @@ import {
 } from '@/test/fixtures';
 import { renderApp } from '@/test/render-app';
 import { patchEcho, signedInRoutes } from '@/test/routes';
+import { REPORT_WATCH_MS, type SettingsPage } from './settings-model';
 
 // Server > Settings: topics, forms that send only what changed, refusals on
 // their field, locked and restart settings, and the switches that save at once.
@@ -774,6 +775,164 @@ describe('settings', () => {
     await waitFor(() => expect(screen.getByTestId('upcoming-run')).toHaveTextContent('8 books'));
     expect(requested).toBe(true);
     expect(calls.some((c) => c.method === 'PATCH')).toBe(false);
+  });
+
+  describe('Check now, until its result lands (server#653)', () => {
+    const RAN = new Date(Date.now() - 2 * 3_600_000).toISOString();
+    const ran = (at: string, items: number) => ({
+      last_run_at: at,
+      last_success_at: at,
+      series: 3,
+      items,
+    });
+
+    /** A server that takes the check and records nothing until `state` is changed. */
+    function checkServer(over: Record<string, MockRoute> = {}) {
+      const state = settingsWith();
+      state.metadata.upcoming = true;
+      state.metadata.upcoming_status = ran(RAN, 5);
+      const calls = mockFetch(
+        routes({
+          'GET /admin/settings': () => ({ body: structuredClone(state) }),
+          'PATCH /admin/settings': (req) => {
+            Object.assign(state.metadata, (req.body as { metadata: object }).metadata);
+            return { body: structuredClone(state) };
+          },
+          'POST /admin/upcoming/check': { status: 202 },
+          ...over,
+        }),
+      );
+      const reads = () => calls.filter((c) => c.path === '/admin/settings').length;
+      return { state, calls, reads };
+    }
+    const run = () => screen.getByTestId('upcoming-run');
+    const button = () => screen.getByRole('button', { name: 'Check now' });
+    const held = () => expect(button()).toHaveAttribute('aria-disabled', 'true');
+    const ready = () => expect(button()).not.toHaveAttribute('aria-disabled', 'true');
+    const press = async () => {
+      await userEvent.setup().click(await screen.findByRole('button', { name: 'Check now' }));
+      await screen.findByText('Upcoming releases check requested');
+    };
+    const poll = (n = 1) => act(() => vi.advanceTimersByTimeAsync(UPCOMING_CHECK_POLL_MS * n + 1));
+
+    it.each([
+      ['a result', (at: string) => ran(at, 8), /^Last checked .+ 8 books coming or missing$/],
+      [
+        'a failure',
+        (at: string) => ({ ...ran(RAN, 5), last_run_at: at, last_error: 'no answer' }),
+        /^Last check failed .+: no answer$/,
+      ],
+    ] as const)('says Checking and holds the button until %s lands', async (_, landed, text) => {
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+      const { state, calls, reads } = checkServer();
+      renderApp('/server?topic=metadata');
+      expect(await screen.findByTestId('upcoming-run')).toHaveTextContent('5 books');
+      await press();
+      expect(run()).toHaveTextContent(/^Checking\.\.\.$/);
+      held();
+      // Still running: the old result stays away, and a second press sends nothing.
+      await poll(2);
+      expect(run()).toHaveTextContent(/^Checking\.\.\.$/);
+      await userEvent.setup().click(button());
+      expect(calls.filter((c) => c.path === '/admin/upcoming/check')).toHaveLength(1);
+
+      state.metadata.upcoming_status = landed(new Date().toISOString());
+      await poll();
+      await waitFor(() => expect(run()).toHaveTextContent(text));
+      ready();
+      // Landed: nothing more is asked.
+      const settled = reads();
+      await poll(4);
+      expect(reads()).toBe(settled);
+    });
+
+    it('takes no earlier run the page had not heard of for the result', async () => {
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+      const { state } = checkServer();
+      renderApp('/server?topic=metadata');
+      expect(await screen.findByTestId('upcoming-run')).toHaveTextContent('5 books');
+      // The daily run, since the page read the settings.
+      state.metadata.upcoming_status = ran(new Date(Date.now() - 60_000).toISOString(), 6);
+      await press();
+      await poll();
+      expect(run()).toHaveTextContent(/^Checking\.\.\.$/);
+      held();
+      state.metadata.upcoming_status = ran(new Date().toISOString(), 8);
+      await poll();
+      await waitFor(() => expect(run()).toHaveTextContent('8 books'));
+    });
+
+    it('goes back to the last result when the request fails', async () => {
+      const { calls } = checkServer({
+        'POST /admin/upcoming/check': { status: 500, body: { error: 'the server tripped' } },
+      });
+      renderApp('/server?topic=metadata');
+      await userEvent.setup().click(await screen.findByRole('button', { name: 'Check now' }));
+      expect(await screen.findByText('the server tripped')).toBeInTheDocument();
+      await waitFor(ready);
+      expect(run()).toHaveTextContent('5 books');
+      expect(calls.some((c) => c.path === '/admin/upcoming/check')).toBe(true);
+    });
+
+    it('gives up after the watch window, with the last result and the button back', async () => {
+      const { reads } = checkServer();
+      renderApp('/server?topic=metadata');
+      await screen.findByTestId('upcoming-run');
+      vi.useFakeTimers({
+        toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout', 'Date'],
+      });
+      fireEvent.click(button());
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+      expect(run()).toHaveTextContent(/^Checking\.\.\.$/);
+      await act(() => vi.advanceTimersByTimeAsync(REPORT_WATCH_MS - 5000));
+      expect(run()).toHaveTextContent(/^Checking\.\.\.$/);
+      held();
+      await act(() => vi.advanceTimersByTimeAsync(5000));
+      expect(run()).toHaveTextContent('5 books');
+      ready();
+      const gaveUp = reads();
+      await act(() => vi.advanceTimersByTimeAsync(UPCOMING_CHECK_POLL_MS * 4));
+      expect(reads()).toBe(gaveUp);
+    });
+
+    it('still says Checking on coming back to the topic, until the result lands', async () => {
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+      const { state, reads } = checkServer();
+      const { router } = renderApp('/server?topic=metadata');
+      await screen.findByTestId('upcoming-run');
+      await press();
+      const go = (search: { topic?: SettingsPage }) =>
+        act(() =>
+          router.navigate({ to: '/server/{-$section}', params: { section: undefined }, search }),
+        );
+      await go({});
+      await screen.findByRole('textbox', { name: 'Server name' });
+      const away = reads();
+      await poll(2);
+      expect(reads()).toBe(away);
+      await go({ topic: 'metadata' });
+      expect(await screen.findByTestId('upcoming-run')).toHaveTextContent(/^Checking\.\.\.$/);
+      held();
+      state.metadata.upcoming_status = ran(new Date().toISOString(), 8);
+      await poll();
+      await waitFor(() => expect(run()).toHaveTextContent('8 books'));
+      ready();
+    });
+
+    it('stops waiting when the job is switched off, which ends its run unrecorded', async () => {
+      checkServer();
+      renderApp('/server?topic=metadata');
+      await screen.findByTestId('upcoming-run');
+      await press();
+      held();
+      const toggle = screen.getByRole('switch', { name: 'Check for upcoming releases' });
+      await userEvent.setup().click(toggle);
+      await waitFor(() => expect(screen.queryByTestId('upcoming-run')).toBeNull());
+      await screen.findByText('Upcoming releases check is off');
+      await userEvent.setup().click(toggle);
+      expect(await screen.findByTestId('upcoming-run')).toHaveTextContent('5 books');
+      ready();
+    });
   });
 
   it('explains a refused upcoming check when another admin has switched it off', async () => {

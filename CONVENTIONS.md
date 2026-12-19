@@ -957,6 +957,9 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   A 202 queues a full check even after a recent success. The scheduler coalesces pending requests
   and records the result in the usual status. The route uses the same `metadata_off` and
   `upcoming_off` refusals as the list.
+  The console's status line reads "Checking..." and the button is held from the press until a run newer than the
+  last one the server had is recorded (the settings read every 5 s meanwhile), the job is switched off, or ten
+  minutes pass; the wait is kept in the query cache, so leaving the topic keeps it (`useUpcomingCheck`, server#653).
   **Silent baseline**: a released item is announced only when a community series the local series was
   classified against BEFORE lists its work; anything a series' first classification finds (a new server,
   a new library, a series newly resolved) is marked dealt with, never announced. **`upcoming_announced`**
