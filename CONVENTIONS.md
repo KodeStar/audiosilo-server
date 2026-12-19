@@ -957,6 +957,9 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   A 202 queues a full check even after a recent success. The scheduler coalesces pending requests
   and records the result in the usual status. The route uses the same `metadata_off` and
   `upcoming_off` refusals as the list.
+  The console's status line reads "Checking..." and the button is held from the press until a run newer than the
+  last one the server had is recorded (the settings read every 5 s meanwhile), the job is switched off, or ten
+  minutes pass; the wait is kept in the query cache, so leaving the topic keeps it (`useUpcomingCheck`, server#653).
   **Silent baseline**: a released item is announced only when a community series the local series was
   classified against BEFORE lists its work; anything a series' first classification finds (a new server,
   a new library, a series newly resolved) is marked dealt with, never announced. **`upcoming_announced`**
@@ -4432,7 +4435,16 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   `libraryroots.go`, server#179). Config sync logs a root clash and
   skips that entry, keeping its existing library when present, so startup continues, then warns of every
   stored pair that overlaps (`catalog.RootOverlaps`: one stored before the check knew links and case, or a
-  link added since). API creates and patches still refuse it with 409 `root_overlaps`. Two books libraries may share a folder or
+  link added since). API creates and patches still refuse it with 409 `root_overlaps`. A podcasts library
+  created on, or moved to, a folder that holds audio outside its show folders (a top-level folder with a `feed.json`)
+  is 409 `folder_has_books`, nothing changed (`Scanner.CheckPodcastRoot`, server#179): an audiobook folder picked by
+  mistake. A folder that overlaps another library's is `root_overlaps` whatever it holds (`catalog.CheckLibraryRoot`,
+  read before the walk and again by the write). The walk takes a folder's files, then its folders one at a time, at
+  most 4 deep, 10,000 entries and 5 s, passes over hidden names
+  and a file system's own folders, and refuses only on audio it saw: an empty, missing, unreadable or unanswered
+  folder is taken as before, as is a top-level one whose listing an error cut off (its `feed.json` may be what is
+  missing). Only a new root is checked (`sameRoot`), so a library stays editable whatever its folder holds by now; config sync isn't checked (it creates only books libraries).
+  Two books libraries may share a folder or
   nest one inside the other (their books are then listed twice, once in each): the server allows
   it, and the console's Add library and folder edit ask first (`bookRootOverlap`, ADMIN-14). Podcast libraries are indexed only
   from regular, non-symlinked `feed.json` v1 files in top-level non-hidden show folders, capped at

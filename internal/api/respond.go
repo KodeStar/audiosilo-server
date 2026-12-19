@@ -319,6 +319,9 @@ func (a *API) writeCatalogError(w http.ResponseWriter, err error, op, genericMsg
 			"this share gives a whole library; grant or revoke the library instead of editing its folders")
 	case errors.Is(err, catalog.ErrRootOverlaps):
 		writeErrorCode(w, 409, "root_overlaps", "A podcast library root cannot overlap another library.")
+	case errors.Is(err, library.ErrFolderHasBooks):
+		writeErrorCode(w, http.StatusConflict, "folder_has_books",
+			"The folder already holds audiobooks or other audio files. A podcast library needs an empty folder, or one that only holds podcasts a Bridge saved.")
 	case errors.Is(err, catalog.ErrInvalidMetadataSource):
 		writeErrorCode(w, http.StatusBadRequest, codeInvalidMetaSource, err.Error())
 	case errors.Is(err, catalog.ErrNameTaken):

@@ -4,7 +4,7 @@ import {
   lockLabel,
   outOfRange,
   pollsReport,
-  REPORT_WATCH_MS,
+  RUN_WATCH_MS,
   restartList,
   SETTINGS_PAGES,
   visiblePages,
@@ -100,7 +100,7 @@ describe('pollsReport (server#335)', () => {
     expect(pollsReport(meta({ enabled: false, report_status: undefined }), null, now)).toBe(false);
   });
 
-  it('watches a switch-on until its run is recorded, or for REPORT_WATCH_MS', () => {
+  it('watches a switch-on until its run is recorded, or for RUN_WATCH_MS', () => {
     const watch = { at: now, lastRun: ran };
     expect(pollsReport(meta(), watch, now + 1000)).toBe(true);
     // A new run recorded: settled.
@@ -112,6 +112,6 @@ describe('pollsReport (server#335)', () => {
       ),
     ).toBe(false);
     // No run within the watch (one ran within the day): it stops anyway.
-    expect(pollsReport(meta(), watch, now + REPORT_WATCH_MS)).toBe(false);
+    expect(pollsReport(meta(), watch, now + RUN_WATCH_MS)).toBe(false);
   });
 });

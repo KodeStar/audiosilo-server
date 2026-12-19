@@ -160,13 +160,14 @@ func fillUnmarkedSteps(ctx context.Context, q querier, steps map[string]string) 
 	return nil
 }
 
-// CheckLibraryRoot is library create's root check for a books library at root,
-// creating nothing (the setup flow's folder preview): ErrRootOverlaps where
-// CreateLibrary would refuse it (checkLibraryRoot, read outside the writer, so a
-// create racing it is still checked again when it runs), else the name of a
-// library already at exactly this root ("" for none), which create allows.
-func (c *Catalog) CheckLibraryRoot(ctx context.Context, root string) (sameRoot string, err error) {
-	lib := Library{Root: root, Kind: KindBooks}
+// CheckLibraryRoot is the create's and the edit's root check for lib (its Root
+// and Kind, and its ID when it is stored already), writing nothing: the setup
+// flow's folder preview, and what a podcast library's folder is asked before it
+// is walked (library.CheckPodcastRoot). ErrRootOverlaps where the write would
+// refuse it (checkLibraryRoot, read outside the writer, so a write racing it is
+// still checked again when it runs), else the name of another library already at
+// exactly this root ("" for none), which is allowed between books libraries.
+func (c *Catalog) CheckLibraryRoot(ctx context.Context, lib Library) (sameRoot string, err error) {
 	resolved, err := c.resolveRoots(ctx, lib)
 	if err != nil {
 		return "", err

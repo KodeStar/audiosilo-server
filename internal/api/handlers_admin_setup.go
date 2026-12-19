@@ -145,7 +145,7 @@ func (a *API) handleSetupPreview(w http.ResponseWriter, r *http.Request) {
 		writeFolderError(w, err)
 		return
 	}
-	same, err := a.cat.CheckLibraryRoot(r.Context(), root)
+	same, err := a.cat.CheckLibraryRoot(r.Context(), catalog.Library{Root: root, Kind: catalog.KindBooks})
 	if err != nil {
 		a.writeCatalogError(w, err, "setup: check root", "could not check the folder")
 		return

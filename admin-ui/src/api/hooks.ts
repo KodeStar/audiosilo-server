@@ -58,6 +58,8 @@ export const keys = {
   server: ['server'] as const,
   stats: ['admin', 'stats'] as const,
   settings: ['admin', 'settings'] as const,
+  /** The upcoming check this console asked for and awaits (useUpcomingCheck): never fetched. */
+  upcomingCheck: ['admin', 'upcoming-check'] as const,
   system: ['admin', 'system'] as const,
   metaMirror: ['admin', 'meta-mirror'] as const,
   update: ['admin', 'update'] as const,
@@ -285,21 +287,25 @@ export function useStats() {
 /** Report status changes asynchronously after a save; only its mounted topic polls, at most twice a minute. */
 export const REPORT_STATUS_POLL_MS = 30_000;
 
+/** How often the settings are read while a Check now is awaited: its run takes seconds. */
+export const UPCOMING_CHECK_POLL_MS = 5_000;
+
 /**
- * The settings. pollReport, the Metadata topic's, says from the settings last
- * read whether to ask again for the report's status (its rule:
- * settings-model's pollsReport); asked after each read, so polling stops once
- * the status settles (server#335).
+ * The settings. poll, the Metadata topic's, says from the settings last read
+ * whether to ask again, every everyMs, for a job's status (the report's rule:
+ * settings-model's pollsReport; a Check now's: useUpcomingCheck); asked after
+ * each read, so polling stops once the status settles (server#335).
  */
-export function useSettings(pollReport?: (settings: AdminSettings) => boolean) {
+export function useSettings(
+  poll?: (settings: AdminSettings) => boolean,
+  everyMs = REPORT_STATUS_POLL_MS,
+) {
   return useQuery({
     queryKey: keys.settings,
     queryFn: api.settings,
     staleTime: 5 * 60_000,
     refetchInterval: (query) =>
-      pollReport && query.state.data && pollReport(query.state.data)
-        ? REPORT_STATUS_POLL_MS
-        : false,
+      poll && query.state.data && poll(query.state.data) ? everyMs : false,
   });
 }
 
