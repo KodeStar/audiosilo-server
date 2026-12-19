@@ -1,8 +1,9 @@
 // Package names reads the people in the catalogue's single Author and Narrator
 // strings: which names a credit holds (Split), whether a name is written
-// "Surname, Given" (Reversed), and the key a credit sorts by surname first
-// (SortKey). Tag data is messy, so every rule here is deliberately shy: a wrong
-// split invents a person, a wrong surname misfiles one.
+// "Surname, Given" (Reversed), the key two spellings of one name share
+// (PersonKey), and the key a credit sorts by surname first (SortKey). Tag data
+// is messy, so every rule here is deliberately shy: a wrong split invents a
+// person, a wrong surname misfiles one.
 package names
 
 import (
@@ -86,6 +87,18 @@ func Reversed(name string) (given, surname string, ok bool) {
 		}
 	}
 	return a, b, true
+}
+
+// PersonKey reduces a name to a comparison key: "Surname, Given" is turned round
+// (only when the part before the comma is one word, so "Alexandre Dumas, pere"
+// stays whole), then case, spacing and punctuation are dropped (match.Fold, which
+// keeps the letters of every script), which also equates "J.R.R." with "J. R. R.".
+// "" when no letter or digit is left.
+func PersonKey(name string) string {
+	if given, surname, ok := Reversed(name); ok {
+		name = given + " " + surname
+	}
+	return match.Fold(name)
 }
 
 // suffixes trail a name without being its surname ("Martin Luther King Jr").
