@@ -541,6 +541,13 @@ func wireCases(t *testing.T) []wireCase {
 			body:  wireCall(h.testEnv, "GET", "/api/v1/household/listening", h.patTok, ""),
 			types: wireAt[houseListening]("$"),
 		},
+		// A console route the player reads too: its Add shows page tells an admin why
+		// shows can't be added (audiosilo-frontend#608).
+		{name: "admin-modules", route: "GET /api/v1/admin/modules (an admin)",
+			body:  get("/api/v1/admin/modules", m.adminTok),
+			keys:  []string{"handleAdminModules"},
+			types: wireAt[adminModule]("$.modules[]"),
+		},
 		// Last, and on an account of its own: the change signs that account's
 		// other device out, which no case before it may see.
 		{name: "auth-password", route: "POST /api/v1/auth/password (a change, one other device signed out)",
