@@ -155,7 +155,8 @@ describe('libraries', () => {
     expect(within(dialog).queryByRole('switch')).toBeNull();
   });
 
-  const OVERLAPS = 'This folder overlaps a podcast library. Choose separate folders.';
+  const OVERLAPS =
+    "This folder overlaps another library's folder. A podcast library needs a folder of its own.";
   const HAS_BOOKS =
     'This folder already has audiobooks or other audio files in it. Choose an empty folder, or one that only holds podcasts saved by the Bridge.';
   it.each([

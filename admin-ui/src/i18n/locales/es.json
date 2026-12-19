@@ -3998,7 +3998,7 @@
   "libraries.toast.accessFailed_many": "No se pudo dar acceso a {{count}} personas",
   "libraries.scanEpisodeCount": "{{done}} de {{total}} episodios comprobados",
   "libraries.scanPodcastDiscovering": "Buscando episodios de podcasts...",
-  "errors.rootOverlaps": "Esta carpeta se solapa con una biblioteca de podcasts. Elige carpetas separadas.",
+  "errors.rootOverlaps": "Esta carpeta se solapa con la de otra biblioteca. Una biblioteca de podcasts necesita una carpeta propia.",
   "errors.folderHasBooks": "En esta carpeta ya hay audiolibros u otros archivos de audio. Elige una carpeta vacía o una que solo contenga podcasts guardados por la Bridge.",
   "libraries.safety.podcastBody_one": "AudioSilo no puede leer {{root}}, así que conserva su {{formatted}} episodio y todo el progreso. Monta la carpeta y vuelve a intentarlo.",
   "libraries.safety.podcastBody_many": "AudioSilo no puede leer {{root}}, así que conserva los {{formatted}} episodios y todo el progreso. Monta la carpeta y vuelve a intentarlo.",
