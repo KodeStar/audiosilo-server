@@ -145,6 +145,41 @@ func TestRunnerTitlePositionHolds(t *testing.T) {
 	}
 }
 
+// A title's number that differs from its known work's place (a publisher
+// counting otherwise) proves nothing of the series: a copy elsewhere still holds
+// the work its title names there, and none by its position.
+func TestListHeldElsewhereTitleNumberedOtherwise(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		title string
+		pos   float64
+		want  []string
+	}{
+		{"Diary of a Wimpy Kid: Hard Luck", 0, nil},
+		{"Untitled audiobook", 8, []string{"w8"}},
+		{"Untitled (Book 8)", 0, []string{"w8"}},
+	} {
+		f := newFixture(t)
+		f.wimpy("2013")
+		a, b := f.lib, f.library(t, "B")
+		f.plain(t, a, "Wimpy/8", tc.title, "Diary of a Wimpy Kid", tc.pos)
+		for n, title := range map[string]string{"7": "The Third Wheel (Book 6)", "9": "The Long Haul (Book 9)"} {
+			if _, err := f.cat.UpsertBook(context.Background(), &catalog.Book{LibraryID: b.ID, RelPath: "Wimpy/" + n, Title: title,
+				Author: "A", Series: "Diary of a Wimpy Kid", ASIN: "A" + n, AddedAt: "2020-01-01"}); err != nil {
+				t.Fatal(err)
+			}
+			f.md.works["A"+n] = "w" + n
+		}
+		if err := f.run(t); err != nil {
+			t.Fatal(err)
+		}
+		both := []catalog.Scope{{LibraryID: a.ID, AllowAll: true}, {LibraryID: b.ID, AllowAll: true}}
+		if got := f.listed(t, both...); !slices.Equal(got, tc.want) {
+			t.Errorf("%q at %v: listed %v, want %v", tc.title, tc.pos, got, tc.want)
+		}
+	}
+}
+
 // A community series another library's books are filed in at no number
 // shows nothing of how it counts: a book elsewhere still holds its titled work
 // there, but none by its position alone.
