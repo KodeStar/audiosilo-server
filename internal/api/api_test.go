@@ -109,6 +109,10 @@ func newTestEnvWith(t *testing.T, configure func(*config.Config)) *testEnv {
 	// a loaded -race run's write can take longer than production's bound,
 	// which would drop the colour, not record it late.
 	a.colorWriteWait = testwait.Scaled(10 * time.Second)
+	// And the covers of one batch: a loaded -race run can take longer than
+	// production's 2 s to make one, which would answer it as pending
+	// (server#727). The request timeout still bounds it.
+	a.coverBatchWait = requestTimeout
 	// Backups and notifications as the launcher wires them (deliveries need Run;
 	// tests that send start it).
 	backups := backup.New(db, cfg.DataDir, "", slog.Default())
