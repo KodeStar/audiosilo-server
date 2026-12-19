@@ -447,6 +447,12 @@ func TestClassifyTitleBookNumber(t *testing.T) {
 		{WorkID: "w5", Position: "5", Title: "Azarinth Healer: Book Five", ReleaseDate: "2026-10-01"},
 	}}
 	check(t, classified([]Series{other}, []OwnedBook{five}, now, 90), "w3=released")
+	// Nor does an unnumbered member it names in an earlier series, when a later
+	// one has a member at 5.
+	unnumbered := Series{ID: "lr", Name: "LitRPG Adventures", Members: []catalog.MetaSeriesMember{
+		{WorkID: "x", Title: "A LitRPG Adventure", ReleaseDate: "2026-10-03"},
+	}}
+	check(t, classified([]Series{unnumbered, s}, []OwnedBook{five}, now, 90), "x=released", "w1=missing", "w2=missing")
 
 	// With no number, a loose title in the first series is the book, and loses
 	// to an exact one in a later series.
@@ -457,6 +463,12 @@ func TestClassifyTitleBookNumber(t *testing.T) {
 	check(t, classified([]Series{loose, s}, []OwnedBook{origins}, now, 90), "w5=released")
 	s.Members[2].Title = origins.Title
 	check(t, classified([]Series{loose, s}, []OwnedBook{origins}, now, 90), "x=released", "w1=missing", "w2=missing")
+	// Nor does an earlier loose member of the exact one's own series.
+	both := Series{ID: "ah", Name: "Azarinth Healer", Members: []catalog.MetaSeriesMember{
+		{WorkID: "u", Title: "Origins", ReleaseDate: "2026-10-02"},
+		{WorkID: "w5", Position: "5", Title: origins.Title, ReleaseDate: "2026-10-01"},
+	}}
+	check(t, classified([]Series{both}, []OwnedBook{origins}, now, 90), "u=released")
 }
 
 // A book with no number of its own sits at its title's "Book <n>"
