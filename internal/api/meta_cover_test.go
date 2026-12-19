@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"image/jpeg"
 	"net/http"
 	"net/http/httptest"
@@ -292,23 +293,12 @@ func TestMetaCoverDisabled(t *testing.T) {
 // waitForWaiters polls until a fetch for key is in flight with n asks waiting on it.
 func waitForWaiters(t *testing.T, f *communityFlights, key string, n int) {
 	t.Helper()
-	deadline := time.Now().Add(testwait.Scaled(5 * time.Second))
-	for {
+	testwait.Eventually(t, fmt.Sprintf("a fetch for %q with %d waiters", key, n), 5*time.Second, func() bool {
 		f.mu.Lock()
+		defer f.mu.Unlock()
 		c := f.calls[key]
-		got := -1 // none in flight yet
-		if c != nil {
-			got = c.waiters
-		}
-		f.mu.Unlock()
-		if got == n {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("waiters on %q = %d, want %d", key, got, n)
-		}
-		time.Sleep(time.Millisecond)
-	}
+		return c != nil && c.waiters == n
+	})
 }
 
 // Asks for the same thumbnail at once share one fetch.
@@ -354,12 +344,11 @@ func TestCommunityThumbnailSharesAFetch(t *testing.T) {
 func TestCommunityThumbnailAbandonedLeader(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name    string
-		fetched bool // the leader gives up during its fetch, else before it
-		fetches int32
+		name        string
+		duringFetch bool // the leader gives up during its fetch, else before it
 	}{
-		{"during its fetch", true, 2}, // the abandoned one, then the waiter's
-		{"before its fetch", false, 1},
+		{"during its fetch", true},
+		{"before its fetch", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -377,10 +366,9 @@ func TestCommunityThumbnailAbandonedLeader(t *testing.T) {
 				}
 				return loopbackFetch(ctx, u, limit)
 			}
-			if !tc.fetched {
-				for range cap(e.api.communityReads) {
-					e.api.communityReads <- struct{}{}
-				}
+			e.api.communityReads = make(chan struct{}, 1)
+			if !tc.duringFetch {
+				e.api.communityReads <- struct{}{} // none free: the leader waits for one
 			}
 			// Both asks end in time even when the handoff fails, so that is this
 			// test's failure, not the package's timeout.
@@ -395,7 +383,7 @@ func TestCommunityThumbnailAbandonedLeader(t *testing.T) {
 			}()
 			key := "r\x00" + url + "\x00160"
 			waitForWaiters(t, &e.api.community, key, 0)
-			if tc.fetched {
+			if tc.duringFetch {
 				select {
 				case <-fetching:
 				case <-ctx.Done():
@@ -414,17 +402,19 @@ func TestCommunityThumbnailAbandonedLeader(t *testing.T) {
 			if leaderErr := <-led; !errors.Is(leaderErr, context.Canceled) {
 				t.Fatalf("the abandoned leader = %v, want its request's cancellation", leaderErr)
 			}
-			if !tc.fetched {
-				for range cap(e.api.communityReads) {
-					<-e.api.communityReads
-				}
+			if !tc.duringFetch {
+				<-e.api.communityReads
 			}
 			<-waited
 			if err != nil || len(jpg) == 0 {
 				t.Fatalf("waiter = %d bytes, %v; want the thumbnail", len(jpg), err)
 			}
-			if n := fetches.Load(); n != tc.fetches {
-				t.Fatalf("fetched %d times, want %d", n, tc.fetches)
+			want := int32(1) // the waiter's
+			if tc.duringFetch {
+				want++ // and the abandoned one
+			}
+			if n := fetches.Load(); n != want {
+				t.Fatalf("fetched %d times, want %d", n, want)
 			}
 			e.api.community.mu.Lock()
 			failed := e.api.community.failed.Len()
