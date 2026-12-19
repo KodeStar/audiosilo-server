@@ -59,8 +59,12 @@ func (l podcastLooks) lstat(p string) (os.FileInfo, error) {
 }
 
 func (l podcastLooks) readDir(p string) ([]fs.DirEntry, error) {
-	return metadata.ReadDirBounded(l.ctx, p, l.timeout)
+	return podcastReadDir(l.ctx, p, l.timeout)
 }
+
+// podcastReadDir is podcastLooks' listing: a test injects a share's errors
+// through it.
+var podcastReadDir = metadata.ReadDirBounded
 
 // info is the info of e, an entry dir listed.
 func (l podcastLooks) info(dir string, e fs.DirEntry) (fs.FileInfo, error) {
@@ -221,8 +225,11 @@ func audioOutsideShows(l podcastLooks, dir string, depth int, limit *int) bool {
 	if depth > podcastRootDepth || *limit <= 0 || l.ctx.Err() != nil {
 		return false
 	}
-	entries, _ := l.readDir(dir) // what was listed before an error counts
-	if depth == 1 && slices.ContainsFunc(entries, func(e fs.DirEntry) bool { return e.Name() == "feed.json" && !e.IsDir() }) {
+	// What was listed before an error counts, but not in a top-level folder:
+	// its feed.json may be among the names the error cut off.
+	entries, err := l.readDir(dir)
+	if depth == 1 && (err != nil ||
+		slices.ContainsFunc(entries, func(e fs.DirEntry) bool { return e.Name() == "feed.json" && !e.IsDir() })) {
 		return false
 	}
 	for _, e := range entries {

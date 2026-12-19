@@ -3,11 +3,15 @@ package library
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/kodestar/audiosilo-server/internal/catalog"
 )
@@ -59,6 +63,40 @@ func TestCheckPodcastRoot(t *testing.T) {
 				t.Errorf("CheckPodcastRoot = %v, want refused %t", err, tc.books)
 			}
 		})
+	}
+}
+
+// A show folder whose listing an error cut off before its feed.json is no
+// audiobook folder, while audio listed at the root or deeper before one still
+// counts. Not parallel: it swaps podcastReadDir.
+func TestCheckPodcastRootListingCutOff(t *testing.T) {
+	cat, _ := newHealthCatalog(t)
+	s := NewScanner(cat, "a-probe-that-must-never-run", slog.Default())
+	was := podcastReadDir
+	t.Cleanup(func() { podcastReadDir = was })
+	for _, tc := range []struct {
+		cut   string // the folder whose listing fails once its audio is listed
+		files []string
+		books bool
+	}{
+		{"Show", []string{"Show/One.mp3", "Show/feed.json"}, false},
+		{"", []string{"Book.m4b", "Show/feed.json"}, true},
+		{"Author/Title", []string{"Author/Title/Book.m4b", "Author/Title/cover.jpg"}, true},
+	} {
+		root := t.TempDir()
+		writeFiles(t, root, tc.files...)
+		cut := filepath.Join(root, filepath.FromSlash(tc.cut))
+		podcastReadDir = func(ctx context.Context, p string, timeout time.Duration) ([]fs.DirEntry, error) {
+			entries, err := was(ctx, p, timeout)
+			if err == nil && p == cut {
+				entries = slices.DeleteFunc(entries, func(e fs.DirEntry) bool { return !isAudioEntry(e, "", nil) })
+				err = &fs.PathError{Op: "readdirent", Path: p, Err: syscall.EIO}
+			}
+			return entries, err
+		}
+		if err := s.CheckPodcastRoot(t.Context(), podcasts(root)); errors.Is(err, ErrFolderHasBooks) != tc.books || (err != nil) != tc.books {
+			t.Errorf("listing of %q cut off: %v, want refused %t", tc.cut, err, tc.books)
+		}
 	}
 }
 

@@ -4442,8 +4442,8 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   read before the walk and again by the write). The walk takes a folder's files, then its folders one at a time, at
   most 4 deep, 10,000 entries and 5 s, passes over hidden names
   and a file system's own folders, and refuses only on audio it saw: an empty, missing, unreadable or unanswered
-  folder is taken as before. Only a new root is checked (`sameRoot`), so a library stays editable whatever its folder
-  holds by now; config sync isn't checked (it creates only books libraries).
+  folder is taken as before, as is a top-level one whose listing an error cut off (its `feed.json` may be what is
+  missing). Only a new root is checked (`sameRoot`), so a library stays editable whatever its folder holds by now; config sync isn't checked (it creates only books libraries).
   Two books libraries may share a folder or
   nest one inside the other (their books are then listed twice, once in each): the server allows
   it, and the console's Add library and folder edit ask first (`bookRootOverlap`, ADMIN-14). Podcast libraries are indexed only
