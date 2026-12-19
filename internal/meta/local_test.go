@@ -143,14 +143,14 @@ func TestPlaceLocalOnePerEntryTieOrder(t *testing.T) {
 	}
 }
 
-// A book only its title numbers (LocalBook.Title) never takes an entry from one
+// A book only its title numbers (LocalBook.Titled) never takes an entry from one
 // whose own index is that number, though the pick would put it first; it comes
 // before an omnibus starting there, as any book at the entry does.
 func TestPlaceLocalTitledAfterIndexed(t *testing.T) {
 	rails := []MetaSeries{named("S", "1", "one@1", "two@2", "three@3")}
 	titled := func(path string, n float64) LocalBook {
 		b := mine(1, path, "S", n, "")
-		b.Title, b.Started = path, true
+		b.Titled, b.Started = true, true
 		return b
 	}
 	omnibus := mine(1, "B/2-3", "S", 2, "")
@@ -179,7 +179,7 @@ func TestPlaceLocalWholeTitle(t *testing.T) {
 	}
 	titled := func(path, title string, n float64) LocalBook {
 		b := mine(1, path, "S", n, "")
-		b.Title = title
+		b.Titled, b.Title = true, title
 		return b
 	}
 	matched := titled("L", lion, 3)

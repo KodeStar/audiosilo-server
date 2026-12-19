@@ -40,6 +40,20 @@ func BookPosition(index float64, title, series string, several bool) float64 {
 // match.SeriesKeys, the "Book <n>" in them): its id and position there.
 type TitledWork struct{ ID, Position string }
 
+// TitledWorks is the works of one or more series by whole title.
+type TitledWorks map[string][]TitledWork
+
+// Add files a work under its title; one with no id is none a book can be.
+func (t TitledWorks) Add(id, title, position string) {
+	if id != "" {
+		k := match.SeriesKey(title)
+		t[k] = append(t[k], TitledWork{ID: id, Position: position})
+	}
+}
+
+// Of is the works whose whole title is title, for WholeTitleWork.
+func (t TitledWorks) Of(title string) []TitledWork { return t[match.SeriesKey(title)] }
+
 // WholeTitleWork is which of named, the works of a book's whole title, is the
 // book, n the place that title states: the only one, wherever it sits ("The Lion
 // Mistress: Book 3" is number 7 of The Eburosi Chronicles, the 3 its trilogy's),
@@ -98,9 +112,9 @@ var (
 	partStart = regexp.MustCompile(`(?:[)\]}` + separators + `]|-` + titleSpace + `)` + titleSpace + `*$`)
 	// otherPart is words after the series' name beginning a title that may be
 	// another series': a bracket left open before the "Book <n>" ("Star Wars:
-	// Dark Force Rising (The Thrawn Trilogy, Book 2)"), whatever closed ones it
-	// holds ("(Drenai [publication order], Book 1)"), or a second part. A comma
-	// starts none: a book's own title may hold one.
+	// Dark Force Rising (The Thrawn Trilogy, Book 2)"), closed ones inside it
+	// aside, one level deep ("(Drenai [publication order], Book 1)"), or a second
+	// part. A comma starts none: a book's own title may hold one.
 	otherPart = regexp.MustCompile(`(?s)[(\[{](?:[^()\[\]{}]|[(\[{][^()\[\]{}]*[)\]}])*$|` + wordChar + `.*(?:[:;|–—]|-` + titleSpace + `).*` + wordChar)
 	// otherCount is a second count in a title (a split release's "1 of 5" and a
 	// later run's "Era 2" too), or a word for several volumes in one: the title's

@@ -8,7 +8,6 @@ import (
 
 	"github.com/kodestar/audiosilo-server/internal/catalog"
 	"github.com/kodestar/audiosilo-server/internal/meta"
-	"github.com/kodestar/audiosilo-server/pkg/match"
 )
 
 // What a local series lacks, worked out from the community series it is (pure:
@@ -249,13 +248,22 @@ func Classify(series []Series, owned []OwnedBook, now time.Time, window int) (it
 // the same place only says which work it is.
 func titledWorks(series []Series, owned []OwnedBook) []string {
 	out := make([]string, len(owned))
+	var titles meta.TitledWorks // every member, read only when a title states a position
 	for i, b := range owned {
 		if b.WorkID != "" || b.Matched || b.Position > 0 || b.Title == "" {
 			continue
 		}
 		at, stated := b.place()
 		if stated {
-			if whole := wholeTitled(series, b.Title); len(whole) > 0 {
+			if titles == nil {
+				titles = meta.TitledWorks{}
+				for _, s := range series {
+					for _, m := range s.Members {
+						titles.Add(m.WorkID, m.Title, m.Position)
+					}
+				}
+			}
+			if whole := titles.Of(b.Title); len(whole) > 0 {
 				out[i] = meta.WholeTitleWork(whole, at.start)
 				continue
 			}
@@ -288,20 +296,6 @@ func titledWorks(series []Series, owned []OwnedBook) []string {
 			}
 		}
 		out[i] = work
-	}
-	return out
-}
-
-// wholeTitled is the series' members whose whole title is title.
-func wholeTitled(series []Series, title string) []meta.TitledWork {
-	key := match.SeriesKey(title)
-	var out []meta.TitledWork
-	for _, s := range series {
-		for _, m := range s.Members {
-			if m.WorkID != "" && match.SeriesKey(m.Title) == key {
-				out = append(out, meta.TitledWork{ID: m.WorkID, Position: m.Position})
-			}
-		}
 	}
 	return out
 }
