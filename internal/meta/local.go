@@ -34,8 +34,11 @@ type LocalBook struct {
 	SeriesKey      string
 	SeriesIndex    float64
 	SeriesIndexEnd float64
-	ASIN, ISBN     string
-	WorkID         string
+	// Titled: SeriesIndex is the title's "Book <n>", so a book whose own index
+	// is that number comes before this one.
+	Titled     bool
+	ASIN, ISBN string
+	WorkID     string
 	// Matched: WorkID is the book's recorded console match's, so on a view
 	// that doesn't list that work the book holds its own position (an edition
 	// the community files apart), as upcoming's slot holding does.
@@ -175,7 +178,8 @@ func RailWorks(rails []MetaSeries) []string {
 //     whose position (LocalBook.SeriesIndex) equals the entry's: a range entry
 //     ("1-3") holds a book at that same range, and an entry at one number holds
 //     a book at it, else a book whose range starts there (an omnibus of 1-3
-//     owned, entry 1 not).
+//     owned, entry 1 not). A book at its own index comes before one only its
+//     title numbers (LocalBook.Titled), whichever the pick's order puts first.
 //
 // A book whose work id is known is placed by that id only, never by its index:
 // a book that is another work (a novella numbered like the next volume) holds
@@ -385,22 +389,27 @@ func (p *placer) place(w MetaSeriesWork, byIndex []LocalBook, mains map[string]p
 	if !ok {
 		return placement{}, false
 	}
-	// A book at exactly this place, else (a single entry) the first omnibus
-	// starting there.
-	var omnibus MetaLocal
-	found := false
-	for _, b := range byIndex {
+	// A book at exactly this place by its own index, else by its title, else (a
+	// single entry) the first omnibus starting there.
+	var titled, omnibus *MetaLocal
+	for i := range byIndex {
+		b := &byIndex[i]
 		if !SamePosition(b.SeriesIndex, start) {
 			continue
 		}
-		if SamePosition(b.last(), end) {
+		switch exact := SamePosition(b.last(), end); {
+		case exact && !b.Titled:
 			return placement{local: b.MetaLocal}, true
-		}
-		if start == end && !found && b.SeriesIndexEnd > b.SeriesIndex {
-			omnibus, found = b.MetaLocal, true
+		case exact && titled == nil:
+			titled = &b.MetaLocal
+		case !exact && start == end && omnibus == nil && b.SeriesIndexEnd > b.SeriesIndex:
+			omnibus = &b.MetaLocal
 		}
 	}
-	return placement{local: omnibus}, found
+	if l := cmp.Or(titled, omnibus); l != nil {
+		return placement{local: *l}, true
+	}
+	return placement{}, false
 }
 
 // copyOf reports whether b is a copy of the recording self is (match.Recordings:

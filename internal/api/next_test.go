@@ -270,6 +270,23 @@ func TestMetaLocalByTitlePosition(t *testing.T) {
 	}
 }
 
+// TestMetaLocalTitleAfterIndex: a book at a rail entry by its own number keeps
+// it, in /meta and /next, beside one first by path that only its title puts there.
+func TestMetaLocalTitleAfterIndex(t *testing.T) {
+	t.Parallel()
+	e := newSagaEnv(t, true,
+		&catalog.Book{RelPath: "Saga/2", Series: "Saga", SeriesIndex: 2, ASIN: "B0TWO"},
+		&catalog.Book{RelPath: "Another, Book 3", Series: "Saga"},
+		&catalog.Book{RelPath: "Saga/3", Series: "Saga", SeriesIndex: 3},
+	)
+	if got := railLocals(t, e, "Saga/2", e.adminTok); got["three"] != "Saga/3" {
+		t.Fatalf("locals = %v, want three at Saga/3", got)
+	}
+	if n := getNext(t, e.testEnv, e.url("next", "Saga/2"), e.adminTok); n.nextPath() != "Saga/3" {
+		t.Fatalf("next = %s", n.raw)
+	}
+}
+
 // nextBody is GET /next's answer as a client reads it.
 type nextBody struct {
 	Source string `json:"source"`

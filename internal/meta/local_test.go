@@ -143,6 +143,25 @@ func TestPlaceLocalOnePerEntryTieOrder(t *testing.T) {
 	}
 }
 
+// A book only its title numbers (LocalBook.Titled) never takes an entry from one
+// whose own index is that number, though the pick would put it first; it comes
+// before an omnibus starting there, as any book at the entry does.
+func TestPlaceLocalTitledAfterIndexed(t *testing.T) {
+	rails := []MetaSeries{named("S", "1", "one@1", "two@2", "three@3")}
+	titled := func(path string, n float64) LocalBook {
+		b := mine(1, path, "S", n, "")
+		b.Titled, b.Started = true, true
+		return b
+	}
+	omnibus := mine(1, "B/2-3", "S", 2, "")
+	omnibus.SeriesIndexEnd = 3
+	books := []LocalBook{titled("A, Book 2", 2), titled("A, Book 3", 3), omnibus, mine(1, "C/3", "S", 3, "")}
+	out := PlaceLocal(rails, "one", MetaLocal{LibraryID: 1, Path: "S/1"}, books)[0].Works
+	if got, want := locals(out), []string{"S/1", "A, Book 2", "C/3"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("locals = %q, want %q", got, want)
+	}
+}
+
 func TestPlaceLocalFoldedSeriesNames(t *testing.T) {
 	rails := []MetaSeries{named("The Expanse", "1", "one@1", "two@2", "three@3")}
 	books := []LocalBook{

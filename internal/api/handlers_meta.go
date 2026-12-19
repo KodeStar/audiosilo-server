@@ -345,6 +345,7 @@ func (a *API) localRails(ctx context.Context, requested *catalog.Book, env *meta
 	}
 	// A book numbered in no series is where its title's "Book <n>" says
 	// (meta.BookPosition), as upcoming holds it.
+	titled := map[int64]bool{}
 	for i := range books {
 		b := &books[i]
 		all := b.AllSeries()
@@ -353,6 +354,7 @@ func (a *API) localRails(ctx context.Context, requested *catalog.Book, env *meta
 		}
 		if n := meta.BookPosition(all[0].Position, b.Title, all[0].Name, len(all) > 1); n > 0 {
 			positions[b.ID] = []catalog.SeriesPosition{{Key: cmp.Or(b.SeriesKey, match.SeriesKey(all[0].Name)), Start: n}}
+			titled[b.ID] = true
 		}
 	}
 	// A book matched in the console holds its own position on a rail that
@@ -388,7 +390,7 @@ func (a *API) localRails(ctx context.Context, requested *catalog.Book, env *meta
 		}
 		for _, s := range all {
 			c := cand(&books[i])
-			c.SeriesKey, c.SeriesIndex, c.SeriesIndexEnd = s.Key, s.Start, s.End
+			c.SeriesKey, c.SeriesIndex, c.SeriesIndexEnd, c.Titled = s.Key, s.Start, s.End, titled[books[i].ID]
 			cands = append(cands, c)
 		}
 	}
