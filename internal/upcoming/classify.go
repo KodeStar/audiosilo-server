@@ -85,9 +85,11 @@ const (
 )
 
 // titleMatch is how a local book's title, read as b, names a series member at
-// position pos: exact when their keys are equal; loose when their rests are equal and
-// not empty, and, when the book's title carries "Book <n>", the member sits at
-// position n (or has none) and its own title carries no other number. So
+// position pos: exact when their keys are equal; loose when their rests are
+// equal and not empty (or the book's title is the series and its number alone,
+// and the member's the same number), and, when the book's title carries
+// "Book <n>", the member sits at position n (or has none) and its own title
+// carries no other number. So
 // "Diary of a Wimpy Kid: Hard Luck (Book 8)" and "Hard Luck - Diary of a Wimpy
 // Kid, Book 8" name "Hard Luck" at 8, while
 // "Azarinth Healer: A LitRPG Adventure (Book 5)" never names the member at 1
@@ -102,7 +104,7 @@ func titleMatch(b meta.SeriesTitle, member, pos string, prefixes []string) int {
 		return titleNone
 	case b.Key == m.Key:
 		return titleExact
-	case b.Rest == "" || b.Rest != m.Rest:
+	case b.Rest != m.Rest, b.Rest == "" && (!b.Numbered || b.Book != m.Book):
 		return titleNone
 	case b.Book == 0:
 		return titleLoose

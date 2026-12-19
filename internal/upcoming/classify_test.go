@@ -595,6 +595,17 @@ func TestTitleMatch(t *testing.T) {
 		// A mark is part of its word, so no "Book" starts after one.
 		{"Cafe\u0301book 2", "Café", "", nil, titleNone},
 		{"Caf\u00e9 Book 2", "Cafe\u0301", "2", nil, titleLoose},
+		// The series' name and a number alone name the member of that number, a
+		// number alone none.
+		{"The Primal Hunter: Book Two", "Primal Hunter: Book Two", "2", ph, titleLoose},
+		{"Primal Hunter, Book 2", "Book Two", "", ph, titleLoose},
+		{"The Primal Hunter: Book Two", "Primal Hunter: Book Two", "3", ph, titleNone},
+		{"The Primal Hunter: Book Two", "Primal Hunter: Book Three", "", ph, titleNone},
+		{"The Primal Hunter: Book Two", "Primal Hunter", "2", ph, titleNone},
+		{"Book Two", "Primal Hunter: Book Two", "2", ph, titleNone},
+		// Scripts written without spaces: the name may end before any letter.
+		{"三体死神永生", "死神永生", "3", meta.SeriesPrefixes("三体"), titleLoose},
+		{"ナルト外伝", "外伝", "", meta.SeriesPrefixes("ナルト"), titleLoose},
 	} {
 		if got := titleMatch(meta.ReadSeriesTitle(tc.book, tc.prefixes), tc.member, tc.pos, tc.prefixes); got != tc.want {
 			t.Errorf("titleMatch(%q, %q, %q) = %v, want %v", tc.book, tc.member, tc.pos, got, tc.want)

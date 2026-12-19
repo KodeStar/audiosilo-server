@@ -90,6 +90,12 @@ func isWordRune(r rune) bool {
 	return unicode.IsLetter(r) || unicode.IsMark(r) || unicode.IsNumber(r)
 }
 
+// isUnspaced reports whether r is of a script written without spaces between
+// words, where a name may end before any letter.
+func isUnspaced(r rune) bool {
+	return unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Thai, unicode.Lao, unicode.Khmer, unicode.Myanmar)
+}
+
 // SeriesPrefixes is the keys a title may spell series named names with: each
 // name's key, and the same with a leading "the" (added when the name has none,
 // dropped when it has one), longest first.
@@ -114,19 +120,20 @@ func SeriesPrefixes(names ...string) []string {
 }
 
 // seriesPrefix is where the longest series name (one of prefixes) that begins
-// title as whole words ends, 0 for none: "Wingspan" never begins with "Wing".
+// title as whole words ends, 0 for none: "Wingspan" never begins with "Wing",
+// but "三体死神永生" does with "三体" (isUnspaced).
 func seriesPrefix(title string, prefixes []string) int {
 	key := match.SeriesKey(title)
 	if !slices.ContainsFunc(prefixes, func(p string) bool { return strings.HasPrefix(key, p) }) {
 		return 0
 	}
-	end, prev := 0, false
+	end, prev, unspaced := 0, false, false // the previous rune a word's; of an unspaced script
 	for i, r := range title {
-		word := isWordRune(r)
-		if prev && !word && slices.Contains(prefixes, match.SeriesKey(title[:i])) {
+		word, next := isWordRune(r), isUnspaced(r)
+		if prev && (!word || unspaced || next) && slices.Contains(prefixes, match.SeriesKey(title[:i])) {
 			end = i
 		}
-		prev = word
+		prev, unspaced = word, next
 	}
 	if prev && slices.Contains(prefixes, key) {
 		end = len(title)
@@ -237,10 +244,13 @@ func TitlePosition(title, series string) int {
 // stays: "Hard Luck - Diary of a Wimpy Kid, Book 8" and "Hard Luck (Book 8) -
 // Diary of a Wimpy Kid" leave "hardluck". The prefix goes first, so a series
 // whose name ends in "Book" keeps its own word: "Jungle Book 2" in "The Jungle
-// Book" leaves "2", as "The Jungle Book 2" does.
+// Book" leaves "2", as "The Jungle Book 2" does. Numbered is a title that is the
+// series' name and its "Book <n>" alone ("The Primal Hunter: Book Two"): no
+// rest, but a volume plainly named.
 type SeriesTitle struct {
 	Key, Rest string
 	Book      int64
+	Numbered  bool
 }
 
 // ReadSeriesTitle reads title with the series' names as SeriesPrefixes gives
@@ -248,10 +258,10 @@ type SeriesTitle struct {
 func ReadSeriesTitle(title string, prefixes []string) SeriesTitle {
 	t := SeriesTitle{Key: match.SeriesKey(title)}
 	start, end := seriesPrefix(title, prefixes), len(title)
-	head := title // the title before its "Book <n>"
+	head, number := title, "" // the title before its "Book <n>"; that
 	if m := findBook(bookNumber, title, prefixes); m != nil {
 		if n := bookCount(title, m); n > 0 {
-			t.Book = n
+			t.Book, number = n, match.SeriesKey(title[m[0]:m[1]])
 			head = title[:m[0]]
 			if m[0] >= start { // else the "Book" is the series name's own
 				end = m[0]
@@ -262,5 +272,6 @@ func ReadSeriesTitle(title string, prefixes []string) SeriesTitle {
 		end = i
 	}
 	t.Rest = match.SeriesKey(title[start:end])
+	t.Numbered = t.Rest == "" && t.Book > 0 && t.Key != number
 	return t
 }
