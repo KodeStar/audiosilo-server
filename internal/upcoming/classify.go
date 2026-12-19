@@ -49,6 +49,8 @@ import (
 // own position in the series (a range's end, 0 for none), and its title and the
 // local series' name as the book spells it (the title fallback, titleMatch, and
 // the title's own number, place). Several is a book in more than one series.
+// settled is a book its own community series place, so no borrowed one does by
+// its position (heldElsewhere).
 type OwnedBook struct {
 	WorkID      string
 	Matched     bool
@@ -57,6 +59,7 @@ type OwnedBook struct {
 	Title       string
 	Series      string
 	Several     bool
+	settled     bool
 }
 
 // place is the span b holds by its number: its own position, else the one its
@@ -387,7 +390,7 @@ func classifyOne(s Series, owned []OwnedBook, ownedWorks map[string]bool, titled
 		case work != "" && numbered:
 			places = append(places, placed{sp, i, false})
 		case work == "" || (b.Matched && !listed[work]):
-			if at, ok := b.place(); ok {
+			if at, ok := b.place(); ok && !b.settled {
 				places = append(places, placed{at, i, true})
 			}
 		}
