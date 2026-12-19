@@ -59,32 +59,24 @@ const SHOWS_KEYS = {
 } as const;
 
 /**
- * What another developer's app says it can show ("can show podcasts"), so an
- * admin can tell why one lists no podcasts; '' for an app that said nothing and
- * for our own players, whose version decides it.
- */
-function useShownKinds() {
-  const { t, i18n } = useTranslation();
-  return (d: Device): string => {
-    if (d.client && isOwnApp(d.client.app)) return '';
-    const kinds = Object.entries(SHOWS_KEYS)
-      .filter(([kind]) => d.accepts.includes(kind))
-      .map(([, key]) => t(key));
-    return kinds.length
-      ? t('devices.shows', { kinds: formatList(kinds, i18n.resolvedLanguage ?? 'en') })
-      : '';
-  };
-}
-
-/**
- * Devices as rows: what it is, whose, which app and what it says it can show, when
- * and where it was last seen, and Sign out (confirmed; the console's own device can't be signed out here).
+ * Devices as rows: what it is, whose, which app and what it says it can show,
+ * when and where it was last seen, and Sign out (confirmed; the console's own
+ * device can't be signed out here).
  */
 export function DeviceList({ devices, showPerson }: { devices: Device[]; showPerson: boolean }) {
   const { t, i18n } = useTranslation();
   const lang = i18n.resolvedLanguage ?? 'en';
   const clientName = useClientName();
-  const shownKinds = useShownKinds();
+  // What another developer's app says it can show ("can show podcasts"), so an
+  // admin can tell why one lists no podcasts; '' for an app that said nothing,
+  // and left out of our own apps' rows.
+  const shownKinds = (d: Device): string => {
+    if (d.client && isOwnApp(d.client.app)) return '';
+    const kinds = Object.entries(SHOWS_KEYS)
+      .filter(([kind]) => d.accepts.includes(kind))
+      .map(([, key]) => t(key));
+    return kinds.length ? t('devices.shows', { kinds: formatList(kinds, lang) }) : '';
+  };
   const [revoking, setRevoking] = useState<Device>();
   return (
     <div className="overflow-hidden rounded-xl border bg-card">
