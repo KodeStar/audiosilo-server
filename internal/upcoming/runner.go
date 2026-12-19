@@ -39,13 +39,11 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode"
 
 	"github.com/kodestar/audiosilo-server/internal/catalog"
 	"github.com/kodestar/audiosilo-server/internal/meta"
 	"github.com/kodestar/audiosilo-server/internal/pool"
 	"github.com/kodestar/audiosilo-server/pkg/match"
-	"golang.org/x/text/unicode/norm"
 )
 
 // Metadata is what the job asks the community metadata service
@@ -929,8 +927,9 @@ func appendNew(s []string, v string) []string {
 // news (a full run) or because they were never read (any run), and drops the
 // series no local series names any more and those gone past their grace. rows
 // are the resolved series and stored the community series as read before;
-// stored is kept as written (a read saved, a series dropped), so the run reads
-// neither again. It returns how many reads failed.
+// stored is kept as written (a read saved, a dropped series left there with no
+// members), so the run reads neither again: a resolved series it lacks is one
+// never read, whose read failed. It returns how many reads failed.
 func (r *Runner) fetchSeries(ctx context.Context, rows []catalog.UpcomingSeries, stored map[string]catalog.MetaSeriesRecord, full bool, now time.Time) (int, error) {
 	ids := distinct(rows, func(row catalog.UpcomingSeries) string { return row.SeriesID })
 	slices.Sort(ids)
@@ -998,7 +997,7 @@ func (r *Runner) fetchSeries(ctx context.Context, rows []catalog.UpcomingSeries,
 		goneAt, _ := parseStamp(rec.GoneAt)
 		if _, named := slices.BinarySearch(ids, id); !named || (rec.Gone && now.Sub(goneAt) >= goneGrace) {
 			drop = append(drop, id)
-			delete(stored, id)
+			stored[id] = catalog.MetaSeriesRecord{ID: id, Gone: true}
 		}
 	}
 	slices.Sort(drop)
@@ -1121,11 +1120,11 @@ func datePrefix(v string) string {
 //
 // It also keeps upcoming_held, what each book holds by its title or position
 // (Classify's held, server#678), for every local series, rewriting only those
-// whose holds changed (and forgetting those of a series no longer held). A
-// local series with no community series of its own read (none of its books
-// has a known work) is placed, for its holds alone, on those the same series
-// is in the other libraries by an author of its own (sharedWith): no items of
-// its own, but its "Hard Luck (Book 8)" holds volume 8 for a caller who sees
+// whose holds changed (and forgetting those of a series no longer held). Every
+// local series is also placed, for its holds alone, on the community series
+// the same name is in the other libraries and not here, by an author of its
+// own (sharedWith, heldElsewhere): with no community series of its own it has
+// no items, but its "Hard Luck (Book 8)" holds volume 8 for a caller who sees
 // the series elsewhere too.
 func (r *Runner) classify(ctx context.Context, locals []*localSeries, works map[catalog.Ref]string,
 	rows []catalog.UpcomingSeries, stored map[string]catalog.MetaSeriesRecord, now time.Time) error {
@@ -1150,6 +1149,7 @@ func (r *Runner) classify(ctx context.Context, locals []*localSeries, works map[
 	by := byLocal(rows)
 	type ownSeries struct {
 		series       []Series
+		unread       bool // one more was never read (fetchSeries)
 		unclassified []string
 		watched      map[string]bool
 		owned        []OwnedBook
@@ -1160,31 +1160,29 @@ func (r *Runner) classify(ctx context.Context, locals []*localSeries, works map[
 		o := ownSeries{watched: map[string]bool{}, owned: make([]OwnedBook, len(l.books))}
 		for j, b := range l.books {
 			o.owned[j] = OwnedBook{WorkID: works[b.Ref], Matched: b.MatchWorkID != "", Position: b.Position,
-				PositionEnd: b.PositionEnd, Title: b.Title, Series: b.SeriesName, Several: b.Several}
+				PositionEnd: b.PositionEnd, Title: b.Title, Series: b.SeriesName, Several: b.Several, Author: b.Author}
 		}
 		for _, row := range by[seriesKey{l.libraryID, l.key}] {
 			rec, ok := stored[row.SeriesID]
 			if !ok || len(rec.Members) == 0 {
+				o.unread = o.unread || (!ok && row.SeriesID != "")
 				continue
 			}
 			s := Series{ID: row.SeriesID, Name: rec.Name, Members: rec.Members}
 			o.series = append(o.series, s)
 			j := slices.IndexFunc(shared[l.key], func(x sharedSeries) bool { return x.ID == s.ID })
 			if j < 0 {
-				shared[l.key] = append(shared[l.key], sharedSeries{Series: s})
+				shared[l.key] = append(shared[l.key], sharedSeries{Series: s, authors: map[string][]string{}})
 				j = len(shared[l.key]) - 1
 			}
 			// A series this library numbers otherwise (numberedAlike) places no
 			// other library's book; one no library shows numbering alike places
 			// them by title alone (its books filed at no number say nothing).
-			numbers, agrees, otherwise := numbering(workSpans(s.Members), o.owned)
 			sh := &shared[l.key][j]
-			sh.otherwise = sh.otherwise || otherwise
-			sh.numbers = sh.numbers || numbers
-			sh.agrees = sh.agrees || agrees
-			for _, b := range l.books {
-				if b.Author != "" && !slices.Contains(shared[l.key][j].authors, b.Author) {
-					shared[l.key][j].authors = append(shared[l.key][j].authors, b.Author)
+			sh.counts = sh.counts.or(numbering(workSpans(s.Members), o.owned))
+			for _, b := range o.owned {
+				if b.Author != "" && b.WorkID != "" {
+					sh.authors[b.WorkID] = appendNew(sh.authors[b.WorkID], b.Author)
 				}
 			}
 			if !row.Classified {
@@ -1205,14 +1203,9 @@ func (r *Runner) classify(ctx context.Context, locals []*localSeries, works map[
 		k := seriesKey{l.libraryID, l.key}
 		live[k] = true
 		o := own[i]
-		series := o.series
-		if len(series) == 0 {
-			series = sharedWith(l, shared[l.key]) // its holds alone; earlier items stay
-		}
-		var items []catalog.UpcomingItem
-		var held [][]string
-		if len(series) > 0 {
-			items, held = Classify(series, o.owned, now, window)
+		items, held := Classify(o.series, o.owned, now, window)
+		if borrowed := sharedWith(o.series, o.unread, o.owned, shared[l.key]); len(borrowed) > 0 {
+			held = heldElsewhere(o.series, items, held, borrowed, o.owned, now, window)
 		}
 		if fresh := holdsOf(l, held); !sameHolds(fresh, prevHeld[k]) {
 			heldChanged = append(heldChanged, catalog.UpcomingSeries{LibraryID: l.libraryID, SeriesKey: l.key})
@@ -1245,77 +1238,6 @@ func (r *Runner) classify(ctx context.Context, locals []*localSeries, works map[
 		return fmt.Errorf("saving what the books hold: %w", err)
 	}
 	return nil
-}
-
-// sharedSeries is a community series a library's local series resolved to,
-// with the author credits of that local series' books, and what those local
-// series show of how it numbers their books (numbering): one numbering them
-// otherwise, any numbering one at all, any filing one where it does.
-type sharedSeries struct {
-	Series
-	authors                    []string
-	otherwise, numbers, agrees bool
-}
-
-// sharedWith is the community series of the same series key in the other
-// libraries that local series l, which has none of its own, holds by: those
-// whose books share an author with one of l's, so a series of the same name
-// by someone else holds nothing of it (the name is all the key compares), and
-// that number the books as those libraries do (numberedAlike), so one of two
-// series of that name counting from another start places none of l's books.
-// One that no library shows numbering alike (its books filed at no number)
-// places l's books by title alone (Series.unproven).
-func sharedWith(l *localSeries, shared []sharedSeries) []Series {
-	var out []Series
-	for _, sh := range shared {
-		if sh.otherwise {
-			continue
-		}
-		if slices.ContainsFunc(l.books, func(b catalog.UpcomingBook) bool {
-			return slices.ContainsFunc(sh.authors, func(a string) bool { return sameAuthor(a, b.Author) })
-		}) {
-			s := sh.Series
-			s.unproven = sh.numbers && !sh.agrees
-			out = append(out, s)
-		}
-	}
-	return out
-}
-
-// sameAuthor reports whether two author credits name a person in common: they
-// fold alike ("J.R.R. Tolkien" / "JRR Tolkien"), or every word of one, a name
-// of two words or more, is in the other ("Kinney, Jeff" / "Jeff Kinney", and
-// a co-written credit naming either). Both are compared composed (NFC), so a
-// name an accent decomposes (a path-derived author on macOS) is still itself.
-func sameAuthor(a, b string) bool {
-	a, b = norm.NFC.String(a), norm.NFC.String(b)
-	if f := match.Fold(a); f != "" && f == match.Fold(b) {
-		return true
-	}
-	wa, wb := creditWords(a), creditWords(b)
-	within := func(x, y map[string]bool) bool {
-		if len(x) < 2 {
-			return false
-		}
-		for w := range x {
-			if !y[w] {
-				return false
-			}
-		}
-		return true
-	}
-	return within(wa, wb) || within(wb, wa)
-}
-
-// creditWords is an author credit's set of lowercase words.
-func creditWords(s string) map[string]bool {
-	out := map[string]bool{}
-	for _, w := range strings.FieldsFunc(strings.ToLower(s), func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
-	}) {
-		out[w] = true
-	}
-	return out
 }
 
 // holdsOf is a local series' holds as stored: held is Classify's, by book

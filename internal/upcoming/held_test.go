@@ -246,13 +246,7 @@ func TestListHeldElsewhereNeedsAnAuthorInCommon(t *testing.T) {
 			b := f.library(t, "B")
 			f.plainBy(t, a, "Wimpy/8", "Untitled audiobook", "Diary of a Wimpy Kid", 8, tc.other)
 			for _, n := range []float64{7, 9} {
-				asin := fmt.Sprintf("A%v", n)
-				if _, err := f.cat.UpsertBook(context.Background(), &catalog.Book{LibraryID: b.ID,
-					RelPath: fmt.Sprintf("Wimpy/%v", n), Title: fmt.Sprintf("Wimpy %v", n), Author: tc.author,
-					Series: "Diary of a Wimpy Kid", SeriesIndex: n, ASIN: asin, AddedAt: "2020-01-01"}); err != nil {
-					t.Fatal(err)
-				}
-				f.md.works[asin] = fmt.Sprintf("w%v", n)
+				f.bookBy(t, b, "Diary of a Wimpy Kid", n, fmt.Sprintf("A%v", n), fmt.Sprintf("w%v", n), tc.author)
 			}
 			if err := f.run(t); err != nil {
 				t.Fatal(err)

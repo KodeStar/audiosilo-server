@@ -962,13 +962,23 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   work a local series lacks, its kind, title, authors and cover, `first_seen_at`, `announced_at`) and
   `upcoming_announced` (server-wide, the works `book_released` named, kept 400 days) and `upcoming_held`
   (one row per local series, book and work it holds by title or position; every run's step (5) rewrites
-  the series whose holds changed and forgets those of a series gone; a local series with no community
-  series of its own read is placed, for its holds alone, on those the same series key is in other
-  libraries whose books share an author with its own and that number none of those books otherwise
-  (`sharedWith`, `sameAuthor`, `numbering`: the key is the name alone, so a same-named series by someone
-  else hides nothing; one no library's books show numbered alike, filed at no number, places by title
-  alone): no items of its own, its holds still count
-  for a caller who also sees the series there;
+  the series whose holds changed and forgets those of a series gone; every local series is also placed,
+  for its holds alone, on the community series the same series key is in other libraries and not its own
+  (`borrowed.go`, server#725), bar one another library's books are filed otherwise on (`sharedWith`,
+  `numbering`; one that those books, or the series' own, don't show numbering them alike, or that has a work
+  at another place than the series' own community series does (`countsApart`), places by title alone, as all
+  do while one of the series' own could not be read).
+  The key is the name alone, so any doubt leaves the work listed: a book holds there only works by a person
+  its own credit names (`borrowedSeries.by`: by the members' authors, or, for one the community credits with
+  none of them, the works of whoever it credits where another library's book of that work names that person;
+  `creditPeople` splits the credits, so "Jeff Kinney" never meets "Jeff Smith & Bob Kinney", and reads a
+  placeholder, "Various Authors", as nobody except on a work the community itself credits that way), a book
+  its own community series place (its work listed, or a work of its title or at its position), whose work the
+  borrowed series lists, or which two of them place at different works (`placedApart`), holds there at most
+  the work its title names (nothing when it is filed at a number: `titledWorks` reads no such title), and none
+  holds a work the local series' items list. A range over its position ("7-9" for a book 8) is no work at it.
+  One with no community series of its own has no items, its holds still count for a caller who also sees the
+  series there;
   read joined to `books`, so a removed book holds nothing); the run's status is
   `server_state('upcoming')` (`metadata.upcoming_status` in the settings envelope, read only).
   **Check now** in Settings > Metadata sends `POST /api/v1/admin/upcoming/check` (admin only).
@@ -2916,7 +2926,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   edited since (`changed`) is left and listed in `skipped`, beside `restored`;
   `GET /admin/authors|narrators` (each person a credit names, `catalog.creditNames`
   over `names.Split`, so a co-credit counts for both; `merge_suggestions` stay over
-  WHOLE credits, from `personKey`, keyed by `match.Fold`, which keeps every script's
+  WHOLE credits, from `names.PersonKey`, keyed by `match.Fold`, which keeps every script's
   letters, with `other_books` = the books a merge rewrites) and
   `/admin/series` (`catalog.People`/`Series` with a nil scope; the player's
   `/libraries/{id}/authors|narrators|series` take the same aggregates within the

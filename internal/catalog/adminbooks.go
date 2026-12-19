@@ -16,7 +16,6 @@ import (
 	"github.com/kodestar/audiosilo-server/internal/media"
 	"github.com/kodestar/audiosilo-server/internal/metadata"
 	"github.com/kodestar/audiosilo-server/internal/names"
-	"github.com/kodestar/audiosilo-server/pkg/match"
 )
 
 // The admin catalog: the queries behind the console's Library screens. Admin-only
@@ -1009,26 +1008,14 @@ func compareFold(a, b string) int {
 
 func lessFold(a, b string) bool { return compareFold(a, b) < 0 }
 
-// personKey reduces a name to a comparison key: "Surname, Given" is turned round
-// (only when the part before the comma is one word, so "Alexandre Dumas, pere"
-// stays whole), then case, spacing and punctuation are dropped (match.Fold, which
-// keeps the letters of every script), which also equates "J.R.R." with "J. R. R.".
-// "" when no letter or digit is left.
-func personKey(name string) string {
-	if given, surname, ok := names.Reversed(name); ok {
-		name = given + " " + surname
-	}
-	return match.Fold(name)
-}
-
-// mergeSuggestions groups people whose names share a personKey. The suggested
+// mergeSuggestions groups people whose names share a names.PersonKey. The suggested
 // spelling is the one with the most books; on a tie the natural "Given Surname"
 // form beats "Surname, Given", then alphabetical.
 func mergeSuggestions(people []PersonCount) []MergeSuggestion {
 	groups := map[string][]PersonCount{}
 	var order []string
 	for _, p := range people {
-		k := personKey(p.Name)
+		k := names.PersonKey(p.Name)
 		if k == "" {
 			continue
 		}

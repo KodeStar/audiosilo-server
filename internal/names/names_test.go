@@ -122,3 +122,49 @@ func TestReversed(t *testing.T) {
 		}
 	}
 }
+
+func TestWithoutSuffix(t *testing.T) {
+	t.Parallel()
+	for in, want := range map[string]string{
+		"King, Martin Luther, Jr.": "King, Martin Luther",
+		"Kurt Vonnegut, Jr":        "Kurt Vonnegut",
+		"Kinney, Jeff":             "Kinney, Jeff",
+		"Kurt Vonnegut Jr.":        "Kurt Vonnegut Jr.",
+		"":                         "",
+	} {
+		if got := WithoutSuffix(in); got != want {
+			t.Errorf("WithoutSuffix(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestPersonKey(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ a, b string }{
+		{"Brandon Sanderson", "Sanderson, Brandon"},
+		{"J.R.R. Tolkien", "J. R. R. Tolkien"},
+		{"Ursula K. Le Guin", "ursula k le guin"},
+	} {
+		if PersonKey(tc.a) != PersonKey(tc.b) {
+			t.Errorf("%q and %q should share a key (%q vs %q)", tc.a, tc.b, PersonKey(tc.a), PersonKey(tc.b))
+		}
+	}
+	if PersonKey("Alexandre Dumas, pere") == PersonKey("pere Alexandre Dumas") {
+		t.Error("a multi-word name before the comma must not be turned round")
+	}
+	// Every script's letters count: spellings of one non-Latin name group, but two
+	// different ones never collide on an ASCII residue ("jr") or on nothing.
+	for _, tc := range []struct{ a, b string }{{"村上 春樹", "村上春樹"}, {"Лев Толстой", "Толстой, Лев"}} {
+		if PersonKey(tc.a) == "" || PersonKey(tc.a) != PersonKey(tc.b) {
+			t.Errorf("%q and %q should share a key (%q vs %q)", tc.a, tc.b, PersonKey(tc.a), PersonKey(tc.b))
+		}
+	}
+	for _, tc := range []struct{ a, b string }{{"Иван Петров Jr.", "Сергей Иванов Jr."}, {"村上春樹", "東野圭吾"}, {"Michael Ball", "Michael Ballé"}} {
+		if PersonKey(tc.a) == PersonKey(tc.b) {
+			t.Errorf("%q and %q are different people but share the key %q", tc.a, tc.b, PersonKey(tc.a))
+		}
+	}
+	if PersonKey("...") != "" {
+		t.Error("a name with no letter or digit has no key (never grouped)")
+	}
+}

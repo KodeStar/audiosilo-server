@@ -49,6 +49,10 @@ import (
 // own position in the series (a range's end, 0 for none), and its title and the
 // local series' name as the book spells it (the title fallback, titleMatch, and
 // the title's own number, place). Several is a book in more than one series.
+// Author is its author credit, for the series borrowed from other libraries
+// alone (heldElsewhere), and settled a book its own community series place, or
+// whose place among the borrowed ones is known or unclear, so none of those
+// places it by its position.
 type OwnedBook struct {
 	WorkID      string
 	Matched     bool
@@ -57,6 +61,8 @@ type OwnedBook struct {
 	Title       string
 	Series      string
 	Several     bool
+	Author      string
+	settled     bool
 }
 
 // place is the span b holds by its number: its own position, else the one its
@@ -72,9 +78,9 @@ type Series struct {
 	ID      string
 	Name    string
 	Members []catalog.MetaSeriesMember
-	// unproven is a series borrowed from other libraries (sharedWith) whose
-	// books show nothing of how it counts (numbering): a book holds its titled
-	// work on it, none by position.
+	// unproven is a series borrowed from other libraries that nothing shows to
+	// number the books alike (sharedWith): a book holds its titled work on it,
+	// none by position.
 	unproven bool
 }
 
@@ -335,36 +341,50 @@ func workSpans(members []catalog.MetaSeriesMember) map[string]span {
 // (its items keep the position rule). A series numbering none of the known
 // books has nothing to compare, and is taken as numbering them alike.
 func numberedAlike(workSpan map[string]span, owned []OwnedBook) bool {
-	numbers, agrees, otherwise := numbering(workSpan, owned)
-	return !otherwise && (!numbers || agrees)
+	return numbering(workSpan, owned).alike()
 }
 
-// numbering is the evidence numberedAlike weighs: whether the series numbers a
-// book of a known work at all, whether one such book is at the same position
+// evidence is what books show of how a series numbers them: whether it numbers
+// one of a known work at all, whether one such book is at the same position
 // (its own, else its title's: place), and whether one is filed at another. A
 // title's number that differs is no such filing: it only withdraws the proof,
 // so no book is placed by position there, while a title still names its work
-// (sharedWith drops a series numbered otherwise, its titled holds with it).
-func numbering(workSpan map[string]span, owned []OwnedBook) (numbers, agrees, otherwise bool) {
+// (sharedWith drops a series another library's books are filed otherwise on,
+// its titled holds with it).
+type evidence struct{ numbers, agrees, otherwise bool }
+
+// alike is numberedAlike's rule.
+func (e evidence) alike() bool { return !e.otherwise && (!e.numbers || e.agrees) }
+
+// or is what e and f, two libraries' books, show together.
+func (e evidence) or(f evidence) evidence {
+	return evidence{e.numbers || f.numbers, e.agrees || f.agrees, e.otherwise || f.otherwise}
+}
+
+// numbering is the evidence of the owned books on a series whose works sit at
+// workSpan.
+func numbering(workSpan map[string]span, owned []OwnedBook) evidence {
+	var e evidence
 	doubted := false
 	for _, b := range owned {
 		sp, ok := workSpan[b.WorkID]
 		if !ok || b.WorkID == "" {
 			continue
 		}
-		numbers = true
+		e.numbers = true
 		at, ok := b.place()
 		switch {
 		case !ok:
 		case samePos(sp.start, at.start):
-			agrees = true
+			e.agrees = true
 		case b.Position > 0:
-			otherwise = true
+			e.otherwise = true
 		default:
 			doubted = true
 		}
 	}
-	return numbers, agrees && !doubted, otherwise
+	e.agrees = e.agrees && !doubted
+	return e
 }
 
 // classifyOne is Classify on one series: its items, and per owned book the
@@ -386,7 +406,7 @@ func classifyOne(s Series, owned []OwnedBook, ownedWorks map[string]bool, titled
 		switch {
 		case work != "" && numbered:
 			places = append(places, placed{sp, i, false})
-		case work == "" || (b.Matched && !listed[work]):
+		case !b.settled && (work == "" || (b.Matched && !listed[work])):
 			if at, ok := b.place(); ok {
 				places = append(places, placed{at, i, true})
 			}
