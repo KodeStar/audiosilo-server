@@ -22,7 +22,8 @@ import (
 // book in no series), its position there (a range's end, 0 for none), its identifiers and
 // its recorded community match's work (book_matches, "" for none), which is
 // its work whatever its identifiers say (workIDExpr's rule), with when that
-// match was recorded (MatchedAt: set_at, a catalog timestamp).
+// match was recorded (MatchedAt: set_at, a catalog timestamp). Several is a
+// book in more than one series (a row for each).
 type UpcomingBook struct {
 	Ref
 	Title       string
@@ -31,6 +32,7 @@ type UpcomingBook struct {
 	SeriesName  string
 	Position    float64
 	PositionEnd float64
+	Several     bool
 	ASIN, ISBN  string
 	MatchWorkID string
 	MatchedAt   string
@@ -70,6 +72,11 @@ func (c *Catalog) UpcomingBooks(ctx context.Context) ([]UpcomingBook, error) {
 			out = append(out, UpcomingBook{Ref: ref, Title: title, Author: author, SeriesKey: key, SeriesName: s.Name,
 				Position: s.Position, PositionEnd: s.PositionEnd, ASIN: asin, ISBN: isbn,
 				MatchWorkID: matched, MatchedAt: matchedAt})
+		}
+		if rows := out[n:]; len(rows) > 1 {
+			for i := range rows {
+				rows[i].Several = true
+			}
 		}
 		if len(out) == n && (asin != "" || isbn != "") {
 			out = append(out, UpcomingBook{Ref: ref, Title: title, Author: author, ASIN: asin, ISBN: isbn, MatchWorkID: matched, MatchedAt: matchedAt})

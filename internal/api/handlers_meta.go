@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -12,6 +13,7 @@ import (
 	"github.com/kodestar/audiosilo-server/internal/catalog"
 	"github.com/kodestar/audiosilo-server/internal/meta"
 	"github.com/kodestar/audiosilo-server/internal/metadata"
+	"github.com/kodestar/audiosilo-server/pkg/match"
 )
 
 // handleMeta resolves a book's community work (its recorded match when that
@@ -281,10 +283,12 @@ func writeLookupFailed(w http.ResponseWriter) {
 // each recording, the same one (server#413). A book whose work the catalog
 // doesn't know takes the cache's (meta.Service.WithWorkIDs); one matched in
 // the console holds its own position on a rail that doesn't list its work, as
-// in upcoming (catalog.MatchWorkIDs, meta.LocalBook.Matched). Of a work's
-// several recordings the pick (Local) is by meta's rule, which reads
-// requested's narrator and, only where the pick has a choice (meta.Contested),
-// the caller's progress (catalog.InProgress); the rest ride as LocalOthers.
+// in upcoming (catalog.MatchWorkIDs, meta.LocalBook.Matched), and one with no
+// number of its own sits at its title's "Book <n>" (meta.BookPosition), or at
+// the entry of that whole title (meta.WholeTitleWork). Of a work's several
+// recordings the pick (Local) is by meta's rule, which reads requested's
+// narrator and, only where the pick has a choice (meta.Contested), the caller's
+// progress (catalog.InProgress); the rest ride as LocalOthers.
 // requested is the book env is for. env is shared and never modified.
 func (a *API) localRails(ctx context.Context, requested *catalog.Book, env *meta.Enrichment) ([]meta.MetaSeries, []catalog.Book, error) {
 	if len(env.Series) == 0 {
@@ -336,13 +340,27 @@ func (a *API) localRails(ctx context.Context, requested *catalog.Book, env *meta
 		}
 	}
 	books = append(books, others...)
-	// A book matched in the console holds its own position on a rail that
-	// doesn't list its work (meta.LocalBook.Matched), so which books are
-	// matched is read for those with a work and a position.
 	positions, err := a.cat.RailPositions(ctx, books)
 	if err != nil {
 		return nil, nil, err
 	}
+	// A book numbered in no series is where its title's "Book <n>" says
+	// (meta.BookPosition), as upcoming holds it.
+	titled := map[int64]bool{}
+	for i := range books {
+		b := &books[i]
+		all := b.AllSeries()
+		if len(positions[b.ID]) > 0 || len(all) == 0 {
+			continue
+		}
+		if n := meta.BookPosition(all[0].Position, b.Title, all[0].Name, len(all) > 1); n > 0 {
+			positions[b.ID] = []catalog.SeriesPosition{{Key: cmp.Or(b.SeriesKey, match.SeriesKey(all[0].Name)), Start: n}}
+			titled[b.ID] = true
+		}
+	}
+	// A book matched in the console holds its own position on a rail that
+	// doesn't list its work (meta.LocalBook.Matched), so which books are
+	// matched is read for those with a work and a position.
 	var numbered []catalog.Ref
 	for i := range books {
 		if books[i].WorkID != "" && len(positions[books[i].ID]) > 0 {
@@ -361,7 +379,7 @@ func (a *API) localRails(ctx context.Context, requested *catalog.Book, env *meta
 	cand := func(b *catalog.Book) meta.LocalBook {
 		ref := catalog.Ref{LibraryID: b.LibraryID, Path: b.RelPath}
 		return meta.LocalBook{MetaLocal: meta.MetaLocal(ref),
-			ASIN: b.ASIN, ISBN: b.ISBN, WorkID: b.WorkID, Narrator: b.Narrator,
+			Title: b.Title, ASIN: b.ASIN, ISBN: b.ISBN, WorkID: b.WorkID, Narrator: b.Narrator,
 			Matched:  b.WorkID != "" && matches[ref] == b.WorkID,
 			Abridged: b.Abridged != nil && *b.Abridged}
 	}
@@ -373,7 +391,7 @@ func (a *API) localRails(ctx context.Context, requested *catalog.Book, env *meta
 		}
 		for _, s := range all {
 			c := cand(&books[i])
-			c.SeriesKey, c.SeriesIndex, c.SeriesIndexEnd = s.Key, s.Start, s.End
+			c.SeriesKey, c.SeriesIndex, c.SeriesIndexEnd, c.Titled = s.Key, s.Start, s.End, titled[books[i].ID]
 			cands = append(cands, c)
 		}
 	}

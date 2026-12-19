@@ -25,6 +25,12 @@ import (
 // upstream outage and anything else is unmatched.
 func sagaMetaserve(t *testing.T) *httptest.Server {
 	t.Helper()
+	return sagaMetaserveThree(t, "Three")
+}
+
+// sagaMetaserveThree is sagaMetaserve with book 3 titled three.
+func sagaMetaserveThree(t *testing.T, three string) *httptest.Server {
+	t.Helper()
 	works := map[string]string{"B0ONE": "one", "B0TWO": "two", "B0THREE": "three", "B0FOUR": "four"}
 	positions := map[string]string{"one": "1", "two": "2", "three": "3", "four": "4"}
 	mux := http.NewServeMux()
@@ -53,7 +59,7 @@ func sagaMetaserve(t *testing.T) *httptest.Server {
 		_, _ = w.Write([]byte(`{"id":"saga","name":"Saga","authors":[],"works":[` +
 			`{"position":"1","work":{"id":"one","title":"One","authors":[]}},` +
 			`{"position":"2","work":{"id":"two","title":"Two","authors":[]}},` +
-			`{"position":"3","work":{"id":"three","title":"Three","authors":[]}},` +
+			`{"position":"3","work":{"id":"three","title":"` + three + `","authors":[]}},` +
 			`{"position":"4","work":{"id":"four","title":"Four","authors":[]}}]}`))
 	})
 	mock := httptest.NewServer(mux)
@@ -237,6 +243,74 @@ func TestMetaLocalCachedWorkID(t *testing.T) {
 	railLocals(t, e, "Extras/Three", e.adminTok)
 	if got := railLocals(t, e, "Saga/2", e.adminTok); got["three"] != "Extras/Three" {
 		t.Fatalf("after its enrichment: three = %q, want Extras/Three by work id", got["three"])
+	}
+}
+
+// TestMetaLocalByTitlePosition: a book with no number in its one series is
+// placed at its title's "Book <n>" (server#679), in /meta and as /next's book,
+// only for a caller who can open it. Its own number always wins, and a book in
+// several series is placed by none.
+func TestMetaLocalByTitlePosition(t *testing.T) {
+	t.Parallel()
+	e := newSagaEnv(t, true,
+		&catalog.Book{RelPath: "Saga/2", Series: "Saga", SeriesIndex: 2, ASIN: "B0TWO"},
+		&catalog.Book{RelPath: "Saga, Book Three", Series: "Saga"}, // titled by its path
+		&catalog.Book{RelPath: "Saga, Book 4", Series: "Saga", SeriesIndex: 9},
+		&catalog.Book{RelPath: "Dawn (Book 1)", Series: "Saga"},
+	)
+	setMoreSeries(t, e, "Dawn (Book 1)", `[{"name":"Another","position":0}]`)
+
+	want := map[string]string{"one": "", "two": "Saga/2", "three": "Saga, Book Three", "four": ""}
+	if got := railLocals(t, e, "Saga/2", e.adminTok); !reflect.DeepEqual(got, want) {
+		t.Fatalf("admin locals = %v, want %v", got, want)
+	}
+	if n := getNext(t, e.testEnv, e.url("next", "Saga/2"), e.adminTok); n.Source != nextCommunity || n.nextPath() != "Saga, Book Three" {
+		t.Fatalf("admin next = %s", n.raw)
+	}
+	// Denied: outside the member's grant it is neither placed nor next.
+	if got := railLocals(t, e, "Saga/2", e.memberTok); got["three"] != "" {
+		t.Fatalf("member locals = %v, want three unplaced", got)
+	}
+	if n := getNext(t, e.testEnv, e.url("next", "Saga/2"), e.memberTok); n.Next != nil || strings.Contains(n.raw, "Book Three") {
+		t.Fatalf("member next = %s", n.raw)
+	}
+}
+
+// TestMetaLocalWholeTitle: a book whose whole title is a rail entry's, number
+// included, is at that entry and not at its title's number, in /meta and /next,
+// only for a caller who can open it.
+func TestMetaLocalWholeTitle(t *testing.T) {
+	t.Parallel()
+	e := newLibraryEnv(t, sagaMetaserveThree(t, "Dawn: Book 4"), true,
+		&catalog.Book{RelPath: "Saga/2", Series: "Saga", SeriesIndex: 2, ASIN: "B0TWO"},
+		&catalog.Book{RelPath: "Dawn (Book 4)", Series: "Saga"},
+	)
+	want := map[string]string{"one": "", "two": "Saga/2", "three": "Dawn (Book 4)", "four": ""}
+	if got := railLocals(t, e, "Saga/2", e.adminTok); !reflect.DeepEqual(got, want) {
+		t.Fatalf("admin locals = %v, want %v", got, want)
+	}
+	if n := getNext(t, e.testEnv, e.url("next", "Saga/2"), e.adminTok); n.Source != nextCommunity || n.nextPath() != "Dawn (Book 4)" {
+		t.Fatalf("admin next = %s", n.raw)
+	}
+	if got := railLocals(t, e, "Saga/2", e.memberTok); got["three"] != "" {
+		t.Fatalf("member locals = %v, want three unplaced", got)
+	}
+}
+
+// TestMetaLocalTitleAfterIndex: a book at a rail entry by its own number keeps
+// it, in /meta and /next, beside one first by path that only its title puts there.
+func TestMetaLocalTitleAfterIndex(t *testing.T) {
+	t.Parallel()
+	e := newSagaEnv(t, true,
+		&catalog.Book{RelPath: "Saga/2", Series: "Saga", SeriesIndex: 2, ASIN: "B0TWO"},
+		&catalog.Book{RelPath: "Another, Book 3", Series: "Saga"},
+		&catalog.Book{RelPath: "Saga/3", Series: "Saga", SeriesIndex: 3},
+	)
+	if got := railLocals(t, e, "Saga/2", e.adminTok); got["three"] != "Saga/3" {
+		t.Fatalf("locals = %v, want three at Saga/3", got)
+	}
+	if n := getNext(t, e.testEnv, e.url("next", "Saga/2"), e.adminTok); n.nextPath() != "Saga/3" {
+		t.Fatalf("next = %s", n.raw)
 	}
 }
 
