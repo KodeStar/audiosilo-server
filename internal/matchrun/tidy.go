@@ -8,6 +8,7 @@ import (
 	"unicode"
 
 	"github.com/kodestar/audiosilo-server/internal/catalog"
+	"github.com/kodestar/audiosilo-server/internal/meta"
 	"github.com/kodestar/audiosilo-server/pkg/match"
 )
 
@@ -188,13 +189,6 @@ func phraseAt(words, phrase []string) int {
 	return -1
 }
 
-// numberWords are the numbers a title spells out.
-var numberWords = map[string]int{
-	"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
-	"eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14, "fifteen": 15, "sixteen": 16, "seventeen": 17,
-	"eighteen": 18, "nineteen": 19, "twenty": 20,
-}
-
 // romanUnits are the roman numerals below ten, each at its value.
 var romanUnits = []string{"", "i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix"}
 
@@ -202,7 +196,7 @@ var romanUnits = []string{"", "i", "ii", "iii", "iv", "v", "vi", "vii", "viii", 
 // with an ordinal ending ("1st", "2nd"), or a roman numeral up to xxxix ("ii",
 // "iv", "xii"; a lone "i" counts, a word such as "mix" doesn't).
 func numberOf(w string) (int, bool) {
-	if n, ok := numberWords[w]; ok {
+	if n := meta.NumberWord(w); n > 0 {
 		return n, true
 	}
 	digits := strings.TrimRightFunc(w, unicode.IsLetter)

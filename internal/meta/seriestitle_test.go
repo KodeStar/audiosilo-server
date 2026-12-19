@@ -1,0 +1,130 @@
+package meta
+
+import (
+	"slices"
+	"testing"
+)
+
+// The player's seriesTitlePosition table (series-model.test.ts), line for line:
+// title, series, position.
+func TestTitlePosition(t *testing.T) {
+	t.Parallel()
+	const wimpy = "Diary of a Wimpy Kid"
+	for _, tc := range []struct {
+		title, series string
+		want          int
+	}{
+		// Set off by a separator, or after the series' name.
+		{"Diary of a Wimpy Kid, Book 8", wimpy, 8},
+		{"Diary of a Wimpy Kid Book 8", wimpy, 8},
+		{"The Diary of a Wimpy Kid: Book #8.", wimpy, 8},
+		{"Hard Luck (Book 8)", wimpy, 8},
+		{"Hard Luck [Book 08]", wimpy, 8},
+		{"Hard Luck - Book 8", wimpy, 8},
+		{"Hard Luck \u2013 Book 8", wimpy, 8},
+		{"Hard Luck,\u00a0Book\u00a08", wimpy, 8},
+		{"Book 8", wimpy, 8},
+		{"Diary of a Wimpy Kid: Hard Luck (Book 8)", wimpy, 8},
+		{"Hard Luck - Diary of a Wimpy Kid, Book 8", wimpy, 8},
+		{"The Meltdown: Diary of a Wimpy Kid Book 13", wimpy, 13},
+		{"Azarinth Healer: A LitRPG Adventure (Book 5)", "Azarinth Healer", 5},
+		// Before the series name that ends the title.
+		{"Hard Luck (Book 8) - Diary of a Wimpy Kid", wimpy, 8},
+		{"Hard Luck, Book 8 - The Diary of a Wimpy Kid", wimpy, 8},
+		{"Hard Luck (Book 8) [Diary of a Wimpy Kid]", wimpy, 8},
+		{"Hard Luck (Book 8) - Extras", wimpy, 0},
+		{"The Jungle Book 2 - Disney Classics", "Disney Classics", 0},
+		// Spelled out, one to twenty.
+		{"Diary of a Wimpy Kid, Book One", wimpy, 1},
+		{"Diary of a Wimpy Kid: BOOK SIXTEEN", wimpy, 16},
+		{"Hard Luck (Book Twenty)", wimpy, 20},
+		{"Hard Luck (Book Twenty-One)", wimpy, 0},
+		{"Hard Luck (Book Twenty One)", wimpy, 0},
+		{"Hard Luck (Bookone)", wimpy, 0},
+		{"Hard Luck (Book Eighth)", wimpy, 0},
+		{"Hard Luck (Book VIII)", wimpy, 0},
+		// A title that only holds the words.
+		{"The Jungle Book 2", "Disney Classics", 0},
+		{"The Jungle Book 2", "The Jungle Book", 0},
+		{"The Jungle Book, Book 2", "The Jungle Book", 2},
+		{"Sketchbook 2", "Sketches", 0},
+		{"E-Book 2", "Sketches", 0},
+		{"Read This Book One", "Sketches", 0},
+		{"Book One of the Fallen", "Sketches", 0},
+		{"Never Read Book 2 First", "Sketches", 0},
+		{"Hard Luck, Book 8: The Return", wimpy, 0},
+		// Several volumes, parts of one, or no whole number.
+		{"Diary of a Wimpy Kid, Books 1-3", wimpy, 0},
+		{"Diary of a Wimpy Kid, Book 1-3", wimpy, 0},
+		{"Diary of a Wimpy Kid, Book 1 & 2", wimpy, 0},
+		{"Diary of a Wimpy Kid, Book One and Two", wimpy, 0},
+		{"Diary of a Wimpy Kid, Book 1, Book 2", wimpy, 0},
+		{"Diary of a Wimpy Kid, Books One & Two, Book 3", wimpy, 0},
+		{"Diary of a Wimpy Kid Omnibus, Book 2", wimpy, 0},
+		{"Diary of a Wimpy Kid Boxed Set, Book 2", wimpy, 0},
+		{"Diary of a Wimpy Kid, Volume 2, Book 1", wimpy, 0},
+		{"Books 1-3 - Diary of a Wimpy Kid", wimpy, 0},
+		{"Book 1 & 2 - Diary of a Wimpy Kid", wimpy, 0},
+		{"Diary of a Wimpy Kid, Book 2.5", wimpy, 0},
+		{"Diary of a Wimpy Kid, Book .5", wimpy, 0},
+		{"Hard Luck (Book 2.5) - Diary of a Wimpy Kid", wimpy, 0},
+		{"Diary of a Wimpy Kid, Book 0", wimpy, 0},
+		{"Diary of a Wimpy Kid, Book 1984", wimpy, 0},
+		// The number may be another series'.
+		{"The Way of Kings (The Stormlight Archive, Book 1)", "Cosmere", 0},
+		{"The Way of Kings: The Stormlight Archive, Book 1", "Cosmere", 0},
+		{"The Way of Kings (The Stormlight Archive, Book 1)", "The Stormlight Archive", 1},
+		// Decomposed accents (NFD, as macOS folder names).
+		{"Cafe\u0301book 2", "Café", 0},
+		{"Cafe\u0301 Book 2", "Café", 2},
+		{"Café, Book 2", "Cafe\u0301", 2},
+		{"Le Cafe\u0301 (Book 2) - Se\u0301rie", "Série", 2},
+		{"Wingspan Book 2", "Wing", 0},
+		{"", wimpy, 0},
+	} {
+		if got := TitlePosition(tc.title, tc.series); got != tc.want {
+			t.Errorf("TitlePosition(%q, %q) = %d, want %d", tc.title, tc.series, got, tc.want)
+		}
+	}
+}
+
+func TestBookPosition(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		index   float64
+		title   string
+		several bool
+		want    float64
+	}{
+		{0, "Saga, Book 5", false, 5},
+		{2.5, "Saga, Book 5", false, 2.5}, // its own index always wins
+		{2, "Saga, Book 5", true, 2},
+		{0, "Saga, Book 5", true, 0}, // of which of its series?
+		{0, "Saga", false, 0},
+	} {
+		if got := BookPosition(tc.index, tc.title, "Saga", tc.several); got != tc.want {
+			t.Errorf("BookPosition(%v, %q, several %v) = %v, want %v", tc.index, tc.title, tc.several, got, tc.want)
+		}
+	}
+}
+
+// The player's seriesTitlePrefixes gives the same ("the" is a word before any
+// white space, as Unicode has it).
+func TestSeriesPrefixes(t *testing.T) {
+	t.Parallel()
+	for name, want := range map[string][]string{
+		"The Expanse":      {"theexpanse", "expanse"},
+		"Expanse":          {"theexpanse", "expanse"},
+		"The\tExpanse":     {"theexpanse", "expanse"},
+		"The\u00a0Expanse": {"theexpanse", "expanse"},
+		"The\u0085Expanse": {"theexpanse", "expanse"},
+		"The\ufeffExpanse": {"thetheexpanse", "theexpanse"},
+		"The":              {"thethe", "the"},
+		"The !!":           {"the"},
+		"!!":               nil,
+	} {
+		if got := SeriesPrefixes(name); !slices.Equal(got, want) {
+			t.Errorf("SeriesPrefixes(%q) = %q, want %q", name, got, want)
+		}
+	}
+}

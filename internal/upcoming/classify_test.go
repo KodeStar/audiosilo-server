@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/kodestar/audiosilo-server/internal/catalog"
+	"github.com/kodestar/audiosilo-server/internal/meta"
 )
 
 // now is the classification clock: 30 October 2026.
@@ -250,10 +251,13 @@ func TestClassifyTitleHoldsUnnumberedBook(t *testing.T) {
 	// Alone it holds 8, so 7 below it is a gap.
 	check(t, classified([]Series{s}, []OwnedBook{hardLuck}, now, 90), "w7=missing", "w9=missing")
 
-	// A matched book is placed by its match, never by its title.
-	matched := hardLuck
-	matched.WorkID, matched.Matched = "elsewhere", true
+	// A matched book is placed by its match, never by the work its title names.
+	matched := OwnedBook{WorkID: "elsewhere", Matched: true, Title: "Diary of a Wimpy Kid: Hard Luck", Series: "Diary of a Wimpy Kid"}
 	check(t, classified([]Series{s}, []OwnedBook{seven, matched}, now, 90), "w8=missing")
+	// Its title's number is its position there, as its own index would be: the
+	// series doesn't list the match, so the volume is the admin's.
+	matched.Title = hardLuck.Title
+	check(t, classified([]Series{s}, []OwnedBook{seven, matched}, now, 90), "w9=missing")
 	// A numbered book keeps the position rule: its number, not its title.
 	numbered := hardLuck
 	numbered.Position = 10
@@ -263,9 +267,9 @@ func TestClassifyTitleHoldsUnnumberedBook(t *testing.T) {
 	// Diary of a Wimpy Kid, Book 8" holds 8 as the prefixed title does.
 	suffixed := OwnedBook{Title: "Hard Luck - Diary of a Wimpy Kid, Book 8", Series: "Diary of a Wimpy Kid"}
 	check(t, classified([]Series{s}, []OwnedBook{seven, suffixed}, now, 90), "w9=missing")
-	// Its "Book 8" still binds it to 8: as Book 9 it holds nothing.
+	// Its "Book 9" is its place, whatever else it names: 9, not "Hard Luck".
 	suffixed.Title = "Hard Luck - Diary of a Wimpy Kid, Book 9"
-	check(t, classified([]Series{s}, []OwnedBook{seven, suffixed}, now, 90), "w8=missing")
+	check(t, classified([]Series{s}, []OwnedBook{seven, suffixed}, now, 90), "w8=missing", "w10=missing")
 }
 
 // Classify's held (server#678): per book, the works its title or its place
@@ -411,11 +415,11 @@ func TestClassifyTitleOneWorkAcrossSeries(t *testing.T) {
 	check(t, classified([]Series{sa, cosmere}, []OwnedBook{one, four}, now, 90), "x=missing")
 }
 
-// A book whose title carries "Book <n>" holds only a member at position n (or
-// an unnumbered one) by a loose title, so "Azarinth Healer: A LitRPG
-// Adventure (Book 5)" is not member 1 of that title (which would list 2 as
-// missing), and an exact title wins over a loose one, here or in a later
-// series.
+// A book whose title states "Book <n>" is that volume, whichever member its
+// words name: "Azarinth Healer: A LitRPG Adventure (Book 5)" holds 5 and never
+// member 1 of that title. It is an unnumbered member its title names only when
+// no series has a member at 5; and an exact title wins over a loose one, here
+// or in a later series.
 func TestClassifyTitleBookNumber(t *testing.T) {
 	t.Parallel()
 	five := OwnedBook{Title: "Azarinth Healer: A LitRPG Adventure (Book 5)", Series: "Azarinth Healer"}
@@ -424,37 +428,86 @@ func TestClassifyTitleBookNumber(t *testing.T) {
 		{WorkID: "w2", Position: "2", Title: "Azarinth Healer: Book Two", ReleaseDate: "2020"},
 		{WorkID: "w5", Position: "5", Title: "Azarinth Healer: Book Five", ReleaseDate: "2026-10-01"},
 	}}
-	// No member is book 5 by title: the book holds nothing (not 1).
-	check(t, classified([]Series{s}, []OwnedBook{five}, now, 90), "w5=released")
+	check(t, classified([]Series{s}, []OwnedBook{five}, now, 90), "w1=missing", "w2=missing")
 
-	// An unnumbered member of the loose title comes first; the exact one wins.
-	exact := Series{ID: "ah", Name: "Azarinth Healer", Members: []catalog.MetaSeriesMember{
+	// An unnumbered member of the title comes first; the member at 5 is the book.
+	numbered := Series{ID: "ah", Name: "Azarinth Healer", Members: []catalog.MetaSeriesMember{
 		{WorkID: "u", Title: "Azarinth Healer: A LitRPG Adventure", ReleaseDate: "2026-10-02"},
 		{WorkID: "w4", Position: "4", Title: "Azarinth Healer: Book Four", ReleaseDate: "2022"},
-		{WorkID: "w5", Position: "5", Title: "Azarinth Healer: A LitRPG Adventure (Book 5)", ReleaseDate: "2026-10-01"},
+		{WorkID: "w5", Position: "5", Title: "Azarinth Healer: Book Five", ReleaseDate: "2026-10-01"},
 	}}
 	four := OwnedBook{WorkID: "w4"}
-	check(t, classified([]Series{exact}, []OwnedBook{four, five}, now, 90), "u=released")
-	// Without the exact member, the unnumbered loose one is the book.
-	exact.Members = exact.Members[:2]
-	check(t, classified([]Series{exact}, []OwnedBook{four, five}, now, 90))
-
-	// A loose title in the first series loses to an exact one in a later one.
-	loose := Series{ID: "lr", Name: "LitRPG Adventures", Members: []catalog.MetaSeriesMember{
-		{WorkID: "x", Title: "A LitRPG Adventure", ReleaseDate: "2026-10-03"},
+	check(t, classified([]Series{numbered}, []OwnedBook{four, five}, now, 90), "u=released")
+	// Without a member at 5, the unnumbered one is.
+	numbered.Members = numbered.Members[:2]
+	check(t, classified([]Series{numbered}, []OwnedBook{four, five}, now, 90))
+	// An exact title never moves the book off its number.
+	other := Series{ID: "ah", Name: "Azarinth Healer", Members: []catalog.MetaSeriesMember{
+		{WorkID: "w3", Position: "3", Title: five.Title, ReleaseDate: "2026-10-01"},
+		{WorkID: "w5", Position: "5", Title: "Azarinth Healer: Book Five", ReleaseDate: "2026-10-01"},
 	}}
-	// With no exact one anywhere, the loose one is the book.
-	check(t, classified([]Series{loose, s}, []OwnedBook{five}, now, 90), "w5=released")
-	s.Members[2].Title = five.Title
-	check(t, classified([]Series{loose, s}, []OwnedBook{five}, now, 90), "x=released", "w1=missing", "w2=missing")
+	check(t, classified([]Series{other}, []OwnedBook{five}, now, 90), "w3=released")
+
+	// With no number, a loose title in the first series is the book, and loses
+	// to an exact one in a later series.
+	origins := OwnedBook{Title: "Azarinth Healer: Origins", Series: "Azarinth Healer"}
+	loose := Series{ID: "lr", Name: "LitRPG Adventures", Members: []catalog.MetaSeriesMember{
+		{WorkID: "x", Title: "Origins", ReleaseDate: "2026-10-03"},
+	}}
+	check(t, classified([]Series{loose, s}, []OwnedBook{origins}, now, 90), "w5=released")
+	s.Members[2].Title = origins.Title
+	check(t, classified([]Series{loose, s}, []OwnedBook{origins}, now, 90), "x=released", "w1=missing", "w2=missing")
+}
+
+// A book with no number of its own sits at its title's "Book <n>"
+// (server#679) when its title names no member; its own number always wins, and
+// a title that isn't plainly a place, or a book in several series, holds
+// nothing, so no release is hidden.
+func TestClassifyTitlePosition(t *testing.T) {
+	t.Parallel()
+	s := Series{ID: "wimpy", Name: "Diary of a Wimpy Kid", Members: []catalog.MetaSeriesMember{
+		{WorkID: "w7", Position: "7", Title: "The Third Wheel", ReleaseDate: "2012"},
+		{WorkID: "w8", Position: "8", Title: "Hard Luck", ReleaseDate: "2013"},
+		{WorkID: "w9", Position: "9", Title: "The Long Haul", ReleaseDate: "2014"},
+	}}
+	for _, tc := range []struct {
+		book OwnedBook
+		want []string
+	}{
+		{OwnedBook{Title: "Diary of a Wimpy Kid, Book 8"}, []string{"w9=missing"}},
+		{OwnedBook{Title: "Diary of a Wimpy Kid, Book Eight"}, []string{"w9=missing"}},
+		{OwnedBook{Title: "Diary of a Wimpy Kid, Book 8", Position: 9}, []string{"w8=missing"}},
+		{OwnedBook{Title: "Hard Luck, Diary of a Wimpy Kid", Position: 9}, []string{"w8=missing"}},
+		{OwnedBook{Title: "Diary of a Wimpy Kid, Book 8", WorkID: "unlisted"}, []string{"w8=missing"}},
+		{OwnedBook{Title: "Diary of a Wimpy Kid, Book 8", Several: true}, []string{"w8=missing"}},
+		{OwnedBook{Title: "Diary of a Wimpy Kid, Books 7-8"}, []string{"w8=missing"}},
+		{OwnedBook{Title: "Diary of a Wimpy Kid Book 8.5"}, []string{"w8=missing"}},
+	} {
+		tc.book.Series = s.Name
+		got := classified([]Series{s}, []OwnedBook{{WorkID: "w7", Position: 7}, tc.book}, now, 90)
+		if k := kinds(got); !slices.Equal(k, tc.want) {
+			t.Errorf("%+v: items = %v, want %v", tc.book, k, tc.want)
+		}
+	}
+
+	// A titled book is the same work in a series that counts otherwise, and
+	// nothing sits at its number there.
+	all := Series{ID: "all", Name: "All", Members: []catalog.MetaSeriesMember{
+		{WorkID: "a8", Position: "8", Title: "Another", ReleaseDate: "2026-10-01"},
+		{WorkID: "w8", Position: "20", Title: "Hard Luck", ReleaseDate: "2013"},
+	}}
+	_, held := Classify([]Series{s, all}, []OwnedBook{{Title: "Hard Luck (Book 8)", Series: s.Name}}, now, 90)
+	if !slices.Equal(held[0], []string{"w8"}) {
+		t.Errorf("held = %v, want [w8]", held[0])
+	}
 }
 
 func TestTitleMatch(t *testing.T) {
 	t.Parallel()
-	wimpy := seriesPrefixes("Diary of a Wimpy Kid")
-	ph := seriesPrefixes("The Primal Hunter", "Primal Hunter")
-	ah := seriesPrefixes("Azarinth Healer")
-	jb := seriesPrefixes("Disney Classics")
+	wimpy := meta.SeriesPrefixes("Diary of a Wimpy Kid")
+	ph := meta.SeriesPrefixes("The Primal Hunter", "Primal Hunter")
+	ah := meta.SeriesPrefixes("Azarinth Healer")
+	jb := meta.SeriesPrefixes("Disney Classics")
 	for _, tc := range []struct {
 		book, member, pos string
 		prefixes          []string
@@ -481,8 +534,8 @@ func TestTitleMatch(t *testing.T) {
 		{"The Jungle Book 2", "The Jungle Book 3", "", jb, titleNone},
 		{"The Jungle Book 2", "The Jungle Book", "1", jb, titleNone},
 		// A series named "... Book" keeps its "Book": the prefix is cut first.
-		{"Jungle Book 2", "The Jungle Book 2", "2", seriesPrefixes("The Jungle Book"), titleLoose},
-		{"Jungle Book 2", "The Jungle Book 3", "3", seriesPrefixes("The Jungle Book"), titleNone},
+		{"Jungle Book 2", "The Jungle Book 2", "2", meta.SeriesPrefixes("The Jungle Book"), titleLoose},
+		{"Jungle Book 2", "The Jungle Book 3", "3", meta.SeriesPrefixes("The Jungle Book"), titleNone},
 		{"Notebook 2", "Notebook 3", "", nil, titleNone}, // "Book" only as a word of its own
 		{"", "Hard Luck", "", wimpy, titleNone},
 		{"!!!", "???", "", nil, titleNone},
@@ -506,11 +559,30 @@ func TestTitleMatch(t *testing.T) {
 		// Mid-title or inside a word, the name stays.
 		{"Hard Luck: Diary of a Wimpy Kid Extras", "Hard Luck Extras", "", wimpy, titleNone},
 		{"Hard Luck: Diary of a Wimpy Kid Extras", "Hard Luck", "8", wimpy, titleNone},
-		{"Redwing", "Red", "", seriesPrefixes("Wing"), titleNone},
+		{"Redwing", "Red", "", meta.SeriesPrefixes("Wing"), titleNone},
 		// A decomposed accent (NFD, as macOS folder names) is part of its word.
-		{"Cafe\u0301wing", "Café", "", seriesPrefixes("Wing"), titleNone},
-		{"Caféwing", "Café", "", seriesPrefixes("Wing"), titleNone},
-		{"Cafe\u0301 - Wing", "Café", "", seriesPrefixes("Wing"), titleLoose},
+		{"Cafe\u0301wing", "Café", "", meta.SeriesPrefixes("Wing"), titleNone},
+		{"Caféwing", "Café", "", meta.SeriesPrefixes("Wing"), titleNone},
+		{"Cafe\u0301 - Wing", "Café", "", meta.SeriesPrefixes("Wing"), titleLoose},
+		// The series name is cut from the front as whole words only too.
+		{"Wingspan", "Span", "", meta.SeriesPrefixes("Wing"), titleNone},
+		{"Wing: Span", "Span", "", meta.SeriesPrefixes("Wing"), titleLoose},
+		{"Wing's Span", "S Span", "", meta.SeriesPrefixes("Wing"), titleLoose}, // an apostrophe ends a word
+		{"Cafe\u0301s: Span", "S: Span", "", meta.SeriesPrefixes("Café"), titleNone},
+		{"Cafe\u0301: Span", "Span", "", meta.SeriesPrefixes("Café"), titleLoose},
+		// A "Book <n>" before the series name that ends the title.
+		{"Hard Luck (Book 8) - Diary of a Wimpy Kid", "Hard Luck", "8", wimpy, titleLoose},
+		{"Hard Luck (Book 8) - Diary of a Wimpy Kid", "Hard Luck", "7", wimpy, titleNone},
+		{"Hard Luck, Book 8: The Diary of a Wimpy Kid", "Hard Luck", "8", wimpy, titleLoose},
+		{"Hard Luck (Book 8) - Extras", "Hard Luck", "8", wimpy, titleNone},
+		// Spelled out, one to twenty.
+		{"Hard Luck (Book Eight)", "Hard Luck", "8", wimpy, titleLoose},
+		{"Hard Luck (Book Eight)", "Hard Luck", "9", wimpy, titleNone},
+		{"Hard Luck (Book Eight)", "Hard Luck (Book 8)", "", wimpy, titleLoose},
+		{"Hard Luck (Book Twenty-One)", "Hard Luck", "21", wimpy, titleNone},
+		// A mark is part of its word, so no "Book" starts after one.
+		{"Cafe\u0301book 2", "Café", "", nil, titleNone},
+		{"Caf\u00e9 Book 2", "Cafe\u0301", "2", nil, titleLoose},
 	} {
 		if got := titleMatch(tc.book, tc.member, tc.pos, tc.prefixes); got != tc.want {
 			t.Errorf("titleMatch(%q, %q, %q) = %v, want %v", tc.book, tc.member, tc.pos, got, tc.want)

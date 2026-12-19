@@ -24,8 +24,8 @@ type MetaLocal struct {
 }
 
 // LocalBook is one of the caller's books PlaceLocal may place: its handle, its
-// local series and index (SeriesIndexEnd: a range's end, an omnibus of books 1-3;
-// else 0), its identifiers, and the community work it is when known ("" when
+// local series and position there (BookPosition: its own index, else its title's
+// "Book <n>"; SeriesIndexEnd: a range's end, an omnibus of books 1-3; else 0), its identifiers, and the community work it is when known ("" when
 // not; WithWorkIDs fills it from the identifiers). Narrator, Started and
 // Abridged decide which of a work's recordings is the pick (pickRank).
 type LocalBook struct {
@@ -171,7 +171,7 @@ func RailWorks(rails []MetaSeries) []string {
 //  3. else, in an alternate ordering, the book its main view placed for the
 //     same work, so the two views of one work never disagree;
 //  4. else a book of a local series named like this view (match.SeriesKey)
-//     whose series index equals the entry's numeric position: a range entry
+//     whose position (LocalBook.SeriesIndex) equals the entry's: a range entry
 //     ("1-3") holds a book at that same range, and an entry at one number holds
 //     a book at it, else a book whose range starts there (an omnibus of 1-3
 //     owned, entry 1 not).
