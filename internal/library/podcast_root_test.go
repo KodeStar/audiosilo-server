@@ -39,7 +39,7 @@ func TestCheckPodcastRoot(t *testing.T) {
 		{"moved-in shows", []string{".audiosilo/library.json", "Show/feed.json", "Show/2026-01-01 One.mp3", "Show/cover.jpg", "Other/feed.json", "Other/Two.m4a"}, false},
 		{"a show with folders of its own", []string{"Show/feed.json", "Show/extras/clip.mp3"}, false},
 		{"hidden files and folders", []string{"._One.mp3", ".audiosilo/trash/One.mp3", ".Trash-1000/files/Book.m4b", "Show/.part.mp3"}, false},
-		{"a NAS's own folders", []string{"#recycle/Old Book/Book.m4b", "@eaDir/Book.m4b", "lost+found/a.mp3"}, false},
+		{"a NAS's own folders", []string{"#recycle/Old Book/Book.m4b", "@eaDir/Book.m4b", "lost+found/a.mp3", "@Recycle/Old Book/Book.m4b", "@Recently-Snapshot/daily/Book.m4b"}, false},
 		{"an audiobook at the root", []string{"Book.m4b"}, true},
 		{"a book folder", []string{"Book/01.mp3"}, true},
 		{"author and title folders", []string{"Author/Title/Book.M4B"}, true},

@@ -622,8 +622,9 @@ var errFolderClosed = errors.New("podcast folder could not be looked into")
 
 // fileSystemFolders are the folders a file system or NAS keeps at a volume's
 // or share's root for itself, which its server user is often refused: never a
-// show folder a listener renamed by hand.
-var fileSystemFolders = []string{"lost+found", "$RECYCLE.BIN", "System Volume Information", "#recycle", "#snapshot", "@eaDir"}
+// show folder a listener renamed by hand (Windows, Synology, then QNAP).
+var fileSystemFolders = []string{"lost+found", "$RECYCLE.BIN", "System Volume Information",
+	"#recycle", "#snapshot", "@eaDir", "@Recycle", "@Recently-Snapshot"}
 
 func isFileSystemFolder(name string) bool {
 	return slices.ContainsFunc(fileSystemFolders, func(f string) bool { return strings.EqualFold(f, name) })
