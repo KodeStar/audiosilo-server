@@ -168,19 +168,13 @@ func TestPodcastClientGateMatrix(t *testing.T) {
 		{"missing", "", auth.KindSession, false, false, nil},
 		{"api key", "", auth.KindAPI, false, false, nil},
 		{"manager", "AudioSilo Manager/dev (desktop)", auth.KindSession, true, false, nil},
-		// A client's own list (server#736), whatever app sends it.
-		{"another app", "Earmark/1.0.0 (ios)", auth.KindSession, false, false, nil},
-		{"another app, podcasts", "Earmark/1.0.0 (ios)", auth.KindSession, false, true, new("podcasts")},
-		{"another app, both kinds", "Earmark/1.0.0 (ios)", auth.KindSession, false, true, new("narration-ebooks, Podcasts")},
-		{"another app, the other kind", "Earmark/1.0.0 (ios)", auth.KindSession, false, false, new("narration-ebooks")},
-		{"another app, unknown kinds", "Earmark/1.0.0 (ios)", auth.KindSession, true, false, new("podcasts-v2, *")},
-		{"another app, an endless list", "Earmark/1.0.0 (ios)", auth.KindSession, false, false, new("podcasts" + strings.Repeat(",x", 100))},
-		{"another app, an empty list", "Earmark/1.0.0 (ios)", auth.KindSession, false, false, new("")},
-		{"a list alone", "", auth.KindSession, false, true, new("podcasts")},
+		// A client's own list (server#736); the rule over every shape is auth's TestContentGate.
+		{"another app", clientOther, auth.KindSession, false, false, nil},
+		{"another app, podcasts", clientOther, auth.KindSession, false, true, new("podcasts")},
+		{"another app, an endless list", clientOther, auth.KindSession, false, false, new("podcasts" + strings.Repeat(",x", 100))},
+		{"another app, an empty list", clientOther, auth.KindSession, false, false, new("")},
 		{"api key, podcasts", "", auth.KindAPI, false, true, new("podcasts")},
-		{"an old player, podcasts", "AudioSilo/2.1.0 (web)", auth.KindSession, false, true, new("podcasts")},
-		{"a current player, an empty list", "AudioSilo/2.8.0 (web)", auth.KindSession, false, true, new("")},
-		{"a watch", "audiosilo-watch/2.8.0 (watchos)", auth.KindSession, false, false, nil},
+		{"a current player, an empty list", clientNew, auth.KindSession, false, true, new("")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			id := uid

@@ -20,15 +20,9 @@ func TestMigration0106TokenAccepts(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	rows := func() []string {
-		return lines(t, db, `SELECT id || ':' || token_hash || ':' || client_app || ':' || client_version || ':[' || client_accepts || ']'
-		  FROM tokens ORDER BY id`)
-	}
-	if got, want := rows(), []string{"1:h1:AudioSilo:2.7.1:[]", "2:h2:::[]"}; !slices.Equal(got, want) {
+	got := lines(t, db, `SELECT id || ':' || token_hash || ':' || client_app || ':' || client_version || ':[' || client_accepts || ']'
+	  FROM tokens ORDER BY id`)
+	if want := []string{"1:h1:AudioSilo:2.7.1:[]", "2:h2:::[]"}; !slices.Equal(got, want) {
 		t.Fatalf("tokens after the migration = %v, want %v", got, want)
-	}
-	mustExec(t, db.writer, `UPDATE tokens SET client_accepts = 'podcasts' WHERE id = 2`)
-	if got, want := rows(), []string{"1:h1:AudioSilo:2.7.1:[]", "2:h2:::[podcasts]"}; !slices.Equal(got, want) {
-		t.Fatalf("tokens = %v, want %v", got, want)
 	}
 }

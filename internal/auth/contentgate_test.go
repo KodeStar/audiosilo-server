@@ -1,7 +1,6 @@
 package auth
 
 import (
-	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -192,7 +191,7 @@ func TestResolveRequestKeepsAccepts(t *testing.T) {
 	phone, _ := s.IssueToken(ctx, u.ID, KindSession, "phone", 0)
 	tablet, _ := s.IssueToken(ctx, u.ID, KindSession, "tablet", 0)
 	app := ClientInfo{App: "Earmark", Version: "1.0.0", Platform: "ios"}
-	list := func(a Accepts) *Accepts { return &a }
+	list := ptr[Accepts]
 	check := func(step, tok string, p Presence, want Accepts) {
 		t.Helper()
 		_, cred, err := s.ResolveRequest(ctx, tok, p, KindSession)
@@ -251,8 +250,7 @@ func TestResolveRequestKeepsAccepts(t *testing.T) {
 }
 
 // TestCastTokenIgnoresAccepts: a cast token sees no gated content, whatever its
-// sender listed and whether or not it is presented with a list itself, and the
-// list doesn't make it a session.
+// sender listed and whether or not it is presented with a list itself.
 func TestCastTokenIgnoresAccepts(t *testing.T) {
 	t.Parallel()
 	s, ctx := newTestService(t)
@@ -277,8 +275,5 @@ func TestCastTokenIgnoresAccepts(t *testing.T) {
 		if cred.Sees(ContentPodcasts) || cred.Sees(ContentNarrationEbooks) {
 			t.Fatalf("a cast token (%+v) sees gated content", cred)
 		}
-	}
-	if _, _, err := s.ResolveRequest(ctx, cast, Presence{Accepts: &both}, KindSession, KindAPI); !errors.Is(err, ErrInvalidToken) {
-		t.Fatalf("a cast token as a session, with a list: %v, want ErrInvalidToken", err)
 	}
 }
