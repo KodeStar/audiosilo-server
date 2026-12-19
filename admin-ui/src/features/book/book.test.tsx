@@ -467,6 +467,51 @@ describe('book page', () => {
     ]);
   });
 
+  it('clears a series number players read from the title, with an undo', async () => {
+    const detail = bookDetail();
+    const empty = { value: '', source: '', scanned: '', locked: false } as const;
+    detail.fields.series_index = { ...empty };
+    detail.title_position = 8;
+    const cleared = structuredClone(detail);
+    cleared.fields.series_index = { ...empty, source: 'edited', locked: true };
+    delete cleared.title_position;
+    const calls = mockFetch(
+      routes(detail, {
+        'PATCH /admin/libraries/1/book': (req) => ({
+          body: (req.body as BookEditRequest).revert ? detail : cleared,
+        }),
+      }),
+    );
+    renderApp(URL);
+    const user = userEvent.setup();
+    const hint = 'Players show this as book 8, from its title.';
+    await waitFor(() => expect(row('Series number')).toHaveTextContent(hint));
+    await user.click(screen.getByRole('button', { name: 'No number' }));
+    expect(await screen.findByText('Series number cleared')).toBeInTheDocument();
+    await waitFor(() => expect(row('Series number')).not.toHaveTextContent(hint));
+    expect(screen.queryByRole('button', { name: 'No number' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Revert Series number' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Undo' }));
+    await waitFor(() => expect(row('Series number')).toHaveTextContent(hint));
+    expect(patches(calls).map((c) => c.body)).toEqual([
+      { set: { series_index: '' } },
+      { revert: ['series_index'] },
+    ]);
+  });
+
+  it('says nothing of the title while the series number is being changed', async () => {
+    const detail = bookDetail();
+    detail.fields.series_index = { value: '', source: '', scanned: '', locked: false };
+    detail.title_position = 8;
+    mockFetch(routes(detail));
+    renderApp(URL);
+    const user = userEvent.setup();
+    await waitFor(() => expect(row('Series number')).toHaveTextContent('from its title'));
+    await user.click(within(row('Series number')).getByRole('button', { name: /^Series number/ }));
+    await user.type(screen.getByRole('textbox', { name: 'Series number' }), '3{Enter}');
+    expect(row('Series number')).not.toHaveTextContent('from its title');
+  });
+
   it('renames a chapter in place and saves it at once', async () => {
     const calls = mockFetch(routes(bookDetail()));
     renderApp(URL);

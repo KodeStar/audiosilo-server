@@ -9,6 +9,7 @@ import {
   OVERRIDE_FIELDS,
   isLabelField,
   type AdminBookDetail,
+  type BookEditRequest,
   type FieldValue,
   type OverrideField,
 } from '@/api/types';
@@ -21,7 +22,13 @@ import { toastError } from '@/lib/errors';
 import { encodeLabels, parseLabels } from '@/lib/labels';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
-import { displayValue, shownValue, undoRevertRequest, type Drafts } from './book-model';
+import {
+  displayValue,
+  shownValue,
+  undoClearNumberRequest,
+  undoRevertRequest,
+  type Drafts,
+} from './book-model';
 
 /** How much of a value a toast quotes. */
 const QUOTE = 60;
@@ -31,7 +38,7 @@ const quote = (s: string) => (s.length > QUOTE ? `${s.slice(0, QUOTE - 3)}...` :
  * The Details card (STYLEGUIDE.md "Provenance marker + Field row"): one row per
  * overridable field, edited in place. A commit only drafts the change (the
  * save bar saves them together); a locked field's Revert saves at once, with
- * an Undo.
+ * an Undo, as does "No number" under a series number read from the title.
  */
 export function DetailsCard({
   detail,
@@ -49,17 +56,10 @@ export function DetailsCard({
   const qc = useQueryClient();
   const b = detail.book;
 
-  const undo = async (
-    field: OverrideField,
-    before: Record<OverrideField, FieldValue>,
-    after: Record<OverrideField, FieldValue>,
-  ) => {
+  const undo = async (field: OverrideField, request: BookEditRequest) => {
     const label = t(`book.field.${field}`);
     try {
-      settleBookEdit(
-        qc,
-        await api.editBook(b.library_id, b.path, undoRevertRequest(field, before, after)),
-      );
+      settleBookEdit(qc, await api.editBook(b.library_id, b.path, request));
       toast.add({ title: t('book.revert.undone', { field: label }), type: 'success' });
     } catch (err) {
       toastError(t('book.revert.undoFailed', { field: label }), err);
@@ -81,11 +81,30 @@ export function DetailsCard({
         type: 'success',
         actionProps: {
           children: t('book.revert.undo'),
-          onClick: () => void undo(field, before, next.fields),
+          onClick: () => void undo(field, undoRevertRequest(field, before, next.fields)),
         },
       });
     } catch (err) {
       toastError(t('book.revert.failed', { field: label }), err);
+    }
+  };
+
+  // The number is empty already, so a draft would change nothing: the blank is
+  // saved as an edit, which stops players reading one from the title.
+  const clearNumber = async () => {
+    const before = detail.fields;
+    try {
+      settleBookEdit(qc, await api.editBook(b.library_id, b.path, { set: { series_index: '' } }));
+      toast.add({
+        title: t('book.titleNumber.cleared'),
+        type: 'success',
+        actionProps: {
+          children: t('book.revert.undo'),
+          onClick: () => void undo('series_index', undoClearNumberRequest(before)),
+        },
+      });
+    } catch (err) {
+      toastError(t('book.titleNumber.failed'), err);
     }
   };
 
@@ -106,6 +125,8 @@ export function DetailsCard({
             error={errors[f]}
             onCommit={(raw) => onCommit(f, raw)}
             onRevert={() => void revert(f)}
+            titleNumber={f === 'series_index' ? detail.title_position : undefined}
+            onClearNumber={() => void clearNumber()}
           />
         ))}
       </div>
@@ -140,6 +161,8 @@ function FieldRow({
   error,
   onCommit,
   onRevert,
+  titleNumber,
+  onClearNumber,
 }: {
   field: OverrideField;
   value: FieldValue;
@@ -147,6 +170,9 @@ function FieldRow({
   error: string | undefined;
   onCommit: (raw: string) => void;
   onRevert: () => void;
+  /** The number players read from the title while the series number is empty. */
+  titleNumber: number | undefined;
+  onClearNumber: () => void;
 }) {
   const { t } = useTranslation();
   const [editing, setEditing] = useState(false);
@@ -289,6 +315,18 @@ function FieldRow({
           </button>
         ) : null}
       </span>
+      {titleNumber && !dirty ? (
+        <p className="col-span-full text-[12.5px] text-muted-foreground md:col-start-2">
+          {t('book.titleNumber.hint', { number: titleNumber })}{' '}
+          <button
+            type="button"
+            onClick={onClearNumber}
+            className="rounded-[6px] px-1.5 py-0.5 font-semibold underline underline-offset-2 hover:bg-accent hover:text-foreground"
+          >
+            {t('book.titleNumber.clear')}
+          </button>
+        </p>
+      ) : null}
       {error ? (
         <p
           id={`${id}-error`}

@@ -16,6 +16,7 @@ import {
   ribbonSegments,
   saveRequest,
   shownValue,
+  undoClearNumberRequest,
   undoRevertRequest,
   displayValue,
 } from './book-model';
@@ -143,6 +144,20 @@ describe('drafts', () => {
     expect(
       undoRevertRequest('title', { ...f, title: { ...title, source: 'edited' } }, f).source,
     ).toBe('edited');
+  });
+
+  it("undoes No number with a revert, or the community's blank it wrote over", () => {
+    const f = bookDetail().fields;
+    const blank = { value: '', source: '' as const, scanned: '', locked: false };
+    expect(undoClearNumberRequest({ ...f, series_index: blank })).toEqual({
+      revert: ['series_index'],
+    });
+    expect(
+      undoClearNumberRequest({
+        ...f,
+        series_index: { ...blank, source: 'community', scanned: '5', locked: true },
+      }),
+    ).toEqual({ set: { series_index: '' }, source: 'community' });
   });
 });
 

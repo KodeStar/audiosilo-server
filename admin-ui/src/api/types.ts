@@ -2096,6 +2096,11 @@ export interface AdminBookDetail {
    */
   match_query: string;
   /**
+   * The number players read from the book's title ("..., Book 8") while its series number is
+   * empty and no admin cleared it; absent for none. Saving a blank series_index clears it.
+   */
+  title_position?: number;
+  /**
    * The description the Bridge generated for the book (its .audiosilo/description.json):
    * absent when it has none. `generated_at` is when it was written, when known.
    */

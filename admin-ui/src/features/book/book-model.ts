@@ -338,6 +338,17 @@ export function undoRevertRequest(
   return { set, source: before[field].source === 'community' ? 'community' : 'edited' };
 }
 
+/**
+ * The PATCH that undoes "No number", which saved a blank series number over an
+ * empty one: the field reverted, or the community's blank put back when that is
+ * what left it empty (a revert would bring back the scanned number under it).
+ */
+export function undoClearNumberRequest(before: Record<OverrideField, FieldValue>): BookEditRequest {
+  return before.series_index.locked
+    ? undoRevertRequest('series_index', before, before)
+    : { revert: ['series_index'] };
+}
+
 // ---- files and chapters ----
 
 /** A file's name as shown under its book: the part after the book's folder. */

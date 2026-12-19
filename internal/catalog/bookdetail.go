@@ -59,6 +59,11 @@ type AdminBookDetail struct {
 	// (meta.SearchPrefill: the title and author, or the folders' when the tags
 	// look swapped or junk).
 	MatchQuery string `json:"match_query"`
+	// TitlePosition is the number players read from the book's title while it has
+	// none in its series and nobody cleared it, set by the api
+	// (meta.BookPosition); omitted for none. The book page says so, and offers to
+	// clear it (a blank series_index, Book.SeriesUnnumbered).
+	TitlePosition int `json:"title_position,omitempty"`
 	// GeneratedDescription is the description the Bridge generated for the book
 	// (its .audiosilo/description.json, as stored), omitted when it has none.
 	GeneratedDescription *GeneratedDescription `json:"generated_description,omitempty"`
