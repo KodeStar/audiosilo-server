@@ -27,6 +27,8 @@ const BY_CODE: Record<string, string> = {
   cannot_delete_self: 'errors.deleteSelf',
   folder_unreadable: 'errors.folderUnreadable',
   root_overlaps: 'errors.rootOverlaps',
+  // A podcast library on (or moved to) a folder that already holds audiobooks.
+  folder_has_books: 'errors.folderHasBooks',
   // A library the config declares: its name and folder are set there.
   config_library: 'libraries.form.configLocked',
   // A request past one of the server's bounds (a selection of books, a share's

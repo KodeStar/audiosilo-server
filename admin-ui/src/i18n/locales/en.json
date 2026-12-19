@@ -3780,6 +3780,7 @@
   "libraries.scanEpisodeCount": "{{done}} of {{total}} episodes checked",
   "libraries.scanPodcastDiscovering": "Looking for podcast episodes...",
   "errors.rootOverlaps": "This folder overlaps a podcast library. Choose separate folders.",
+  "errors.folderHasBooks": "This folder already has audiobooks or other audio files in it. Choose an empty folder, or one that only holds podcasts saved by the Bridge.",
   "libraries.safety.podcastBody_one": "AudioSilo can't read {{root}}, so it kept its {{formatted}} episode and everyone's progress. Mount the folder, then retry.",
   "libraries.safety.podcastBody_other": "AudioSilo can't read {{root}}, so it kept all {{formatted}} episodes and everyone's progress. Mount the folder, then retry.",
   "setup.eyebrow": "Set up your server",

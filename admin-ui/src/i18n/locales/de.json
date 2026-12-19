@@ -3780,6 +3780,7 @@
   "libraries.scanEpisodeCount": "{{done}} von {{total}} Episoden geprüft",
   "libraries.scanPodcastDiscovering": "Podcast-Episoden werden gesucht...",
   "errors.rootOverlaps": "Dieser Ordner überschneidet sich mit einer Podcast-Bibliothek. Wähle getrennte Ordner.",
+  "errors.folderHasBooks": "In diesem Ordner liegen bereits Hörbücher oder andere Audiodateien. Wähle einen leeren Ordner oder einen, der nur von der Bridge gespeicherte Podcasts enthält.",
   "libraries.safety.podcastBody_one": "AudioSilo kann {{root}} nicht lesen. Die {{formatted}} Episode und alle Hörfortschritte bleiben erhalten. Binde den Ordner ein und versuche es erneut.",
   "libraries.safety.podcastBody_other": "AudioSilo kann {{root}} nicht lesen. Alle {{formatted}} Episoden und Hörfortschritte bleiben erhalten. Binde den Ordner ein und versuche es erneut.",
   "setup.eyebrow": "Server einrichten",

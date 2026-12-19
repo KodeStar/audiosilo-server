@@ -3999,6 +3999,7 @@
   "libraries.scanEpisodeCount": "{{done}} épisodes vérifiés sur {{total}}",
   "libraries.scanPodcastDiscovering": "Recherche des épisodes de podcasts...",
   "errors.rootOverlaps": "Ce dossier chevauche une bibliothèque de podcasts. Choisissez des dossiers distincts.",
+  "errors.folderHasBooks": "Ce dossier contient déjà des livres audio ou d'autres fichiers audio. Choisissez un dossier vide, ou un dossier qui ne contient que des podcasts enregistrés par la Bridge.",
   "libraries.safety.podcastBody_one": "AudioSilo ne peut pas lire {{root}} et conserve son {{formatted}} épisode et toutes les progressions. Montez le dossier et réessayez.",
   "libraries.safety.podcastBody_many": "AudioSilo ne peut pas lire {{root}} et conserve les {{formatted}} épisodes et toutes les progressions. Montez le dossier et réessayez.",
   "libraries.safety.podcastBody_other": "AudioSilo ne peut pas lire {{root}} et conserve les {{formatted}} épisodes et toutes les progressions. Montez le dossier et réessayez.",

@@ -929,6 +929,9 @@ func (req libraryRequest) patch() (catalog.LibraryPatch, error) {
 	return p, library.ValidatePatch(&p)
 }
 
+// handleCreateLibrary adds a library and queues its first scan. A podcasts
+// library on a folder that already holds audiobooks is 409 folder_has_books
+// (library.CheckPodcastRoot), nothing created.
 func (a *API) handleCreateLibrary(w http.ResponseWriter, r *http.Request) {
 	var req libraryRequest
 	if err := decodeJSON(r, &req, 0); err != nil {
@@ -954,6 +957,12 @@ func (a *API) handleCreateLibrary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p.Apply(&lib)
+	if lib.Kind == catalog.KindPodcasts {
+		if err := a.scanner.CheckPodcastRoot(r.Context(), lib.Root); err != nil {
+			a.writeCatalogError(w, err, "create library: check folder", "could not check the folder", "name", lib.Name)
+			return
+		}
+	}
 	created, err := a.cat.CreateLibrary(r.Context(), lib)
 	if err != nil {
 		a.writeCatalogError(w, err, "create library failed", "could not create library", "name", lib.Name)
@@ -982,7 +991,9 @@ func (a *API) handleCreateLibrary(w http.ResponseWriter, r *http.Request) {
 // the same values resent write nothing (a respelled folder would be stored as
 // typed and rescanned); its other settings stay editable. Another library
 // renamed to a declared name with another folder is 409 name_taken, as the next
-// start would give it the declared folder.
+// start would give it the declared folder. A podcasts library moved to a folder
+// that already holds audiobooks is 409 folder_has_books, nothing changed; an
+// edit keeping the folder is never checked, whatever it holds by now.
 func (a *API) handleUpdateLibrary(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathInt(r, "id")
 	if !ok {
@@ -999,8 +1010,9 @@ func (a *API) handleUpdateLibrary(w http.ResponseWriter, r *http.Request) {
 		a.writeCatalogError(w, err, "update library failed", "could not update library", "library", id)
 		return
 	}
-	// Only a server whose config declares libraries needs the current row.
-	if (req.Name != "" || req.Root != "") && len(a.config().Libraries) > 0 {
+	// Only a folder sent, or a name on a server whose config declares
+	// libraries, needs the current row.
+	if req.Root != "" || (req.Name != "" && len(a.config().Libraries) > 0) {
 		cur, err := a.cat.GetLibrary(r.Context(), id)
 		if errors.Is(err, catalog.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "library not found")
@@ -1021,6 +1033,12 @@ func (a *API) handleUpdateLibrary(w http.ResponseWriter, r *http.Request) {
 		case req.Name != "" && req.Name != cur.Name && a.takesConfigName(req.Name, cmp.Or(req.Root, cur.Root)):
 			writeConfigNameTaken(w)
 			return
+		}
+		if cur.Kind == catalog.KindPodcasts && p.Root != "" && !sameRoot(p.Root, cur.Root) {
+			if err := a.scanner.CheckPodcastRoot(r.Context(), p.Root); err != nil {
+				a.writeCatalogError(w, err, "update library: check folder", "could not check the folder", "library", id)
+				return
+			}
 		}
 	}
 	updated, changes, err := a.cat.UpdateLibrary(r.Context(), id, p)

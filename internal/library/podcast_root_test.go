@@ -1,0 +1,98 @@
+package library
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"runtime"
+	"testing"
+
+	"github.com/kodestar/audiosilo-server/internal/catalog"
+)
+
+// writeFiles makes each slash path under root as a small file.
+func writeFiles(t *testing.T, root string, files ...string) {
+	t.Helper()
+	for _, f := range files {
+		p := filepath.Join(root, filepath.FromSlash(f))
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// server#179: a podcast library's root may hold its shows, never audiobooks.
+func TestCheckPodcastRoot(t *testing.T) {
+	t.Parallel()
+	s := NewScanner(catalog.New(nil, nil), "a-probe-that-must-never-run", slog.Default())
+	for _, tc := range []struct {
+		name  string
+		files []string
+		books bool
+	}{
+		{"empty", nil, false},
+		{"no audio", []string{"notes.txt", "Photos/2024/cover.jpg"}, false},
+		{"moved-in shows", []string{".audiosilo/library.json", "Show/feed.json", "Show/2026-01-01 One.mp3", "Show/cover.jpg", "Other/feed.json", "Other/Two.m4a"}, false},
+		{"a show with folders of its own", []string{"Show/feed.json", "Show/extras/clip.mp3"}, false},
+		{"hidden files and folders", []string{"._One.mp3", ".audiosilo/trash/One.mp3", ".Trash-1000/files/Book.m4b", "Show/.part.mp3"}, false},
+		{"a NAS's own folders", []string{"#recycle/Old Book/Book.m4b", "@eaDir/Book.m4b", "lost+found/a.mp3"}, false},
+		{"an audiobook at the root", []string{"Book.m4b"}, true},
+		{"a book folder", []string{"Book/01.mp3"}, true},
+		{"author and title folders", []string{"Author/Title/Book.M4B"}, true},
+		{"author, series, title and disc folders", []string{"Author/Series/Title/CD 1/01.mp3"}, true},
+		{"a book beside a show", []string{"Show/feed.json", "Show/One.mp3", "Author/Title/Book.m4b"}, true},
+		{"a loose file beside a show", []string{"Show/feed.json", "Show/One.mp3", "One.mp3"}, true},
+		{"a feed.json below a top-level folder", []string{"Podcasts/Show/feed.json", "Podcasts/Show/One.mp3"}, true},
+		{"a show folder itself", []string{"feed.json", "One.mp3"}, true},
+		{"audio past the depth looked at", []string{"1/2/3/4/5/Book.m4b"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			writeFiles(t, root, tc.files...)
+			err := s.CheckPodcastRoot(t.Context(), root)
+			if errors.Is(err, ErrFolderHasBooks) != tc.books || (err != nil) != tc.books {
+				t.Errorf("CheckPodcastRoot = %v, want refused %t", err, tc.books)
+			}
+		})
+	}
+}
+
+// What can't be read is never taken for books, and the walk is bounded.
+func TestCheckPodcastRootUnreadAndBounds(t *testing.T) {
+	t.Parallel()
+	s := NewScanner(catalog.New(nil, nil), "a-probe-that-must-never-run", slog.Default())
+	root := t.TempDir()
+	if err := s.CheckPodcastRoot(t.Context(), filepath.Join(root, "missing")); err != nil {
+		t.Errorf("a missing folder: %v", err)
+	}
+	writeFiles(t, root, "a.txt", "b.txt", "Author/Book.m4b")
+	// Three entries at the root, then the book's: the fourth is past a limit of 3.
+	if l := s.podcastLooks(t.Context()); audioOutsideShows(l, root, 3) || !audioOutsideShows(l, root, 4) {
+		t.Error("the walk does not stop at its limit of entries")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := s.CheckPodcastRoot(ctx, root); !errors.Is(err, context.Canceled) {
+		t.Errorf("a request that ended: %v, want context.Canceled", err)
+	}
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("folders can't be made unreadable here")
+	}
+	author := filepath.Join(root, "Author")
+	if err := os.Chmod(author, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(author, 0o700) })
+	if err := s.CheckPodcastRoot(t.Context(), root); err != nil {
+		t.Errorf("an unreadable folder below the root: %v", err)
+	}
+	if err := s.CheckPodcastRoot(t.Context(), author); err != nil {
+		t.Errorf("an unreadable root: %v", err)
+	}
+}

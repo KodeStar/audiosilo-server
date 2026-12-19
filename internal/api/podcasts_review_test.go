@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -229,5 +230,88 @@ func TestPodcastRootOverlapStillRejectedByAPI(t *testing.T) {
 		if resp.StatusCode != 409 || !strings.Contains(body, `"code":"root_overlaps"`) {
 			t.Fatalf("%s %s: %d %s", tc.method, tc.route, resp.StatusCode, body)
 		}
+	}
+}
+
+// server#179: a podcasts library is neither made on nor moved to a folder that
+// already holds audiobooks (409 folder_has_books, nothing changed). A folder of
+// its own or of shows moved in is taken, a books library takes either, and an
+// edit that keeps the folder is never refused for what the folder holds by now.
+func TestPodcastLibraryFolderWithAudiobooksRefused(t *testing.T) {
+	t.Parallel()
+	b, _, _ := podcastEnv(t, false)
+	folder := func(files ...string) string {
+		t.Helper()
+		root := t.TempDir()
+		for _, f := range files {
+			p := filepath.Join(root, filepath.FromSlash(f))
+			if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return root
+	}
+	books := folder("Author/Title/Book.m4b")
+	create := func(name, kind, root string) (int, string) {
+		t.Helper()
+		resp, body := b.do(t, "POST", "/api/v1/admin/libraries", b.adminTok, mustJSON(t, map[string]any{"name": name, "kind": kind, "root": root}))
+		return resp.StatusCode, body
+	}
+	patch := func(id int64, fields map[string]any) (int, string) {
+		t.Helper()
+		resp, body := b.do(t, "PATCH", fmt.Sprintf("/api/v1/admin/libraries/%d", id), b.adminTok, mustJSON(t, fields))
+		return resp.StatusCode, body
+	}
+	refused := func(what string, code int, body string) {
+		t.Helper()
+		if code != http.StatusConflict || !strings.Contains(body, `"code":"folder_has_books"`) || strings.Contains(body, "Author") {
+			t.Fatalf("%s: %d %s, want 409 folder_has_books", what, code, body)
+		}
+	}
+
+	code, body := create("Pods", "podcasts", books)
+	refused("create on an audiobook folder", code, body)
+	if _, err := b.cat.GetLibraryByName(t.Context(), "Pods"); !errors.Is(err, catalog.ErrNotFound) {
+		t.Fatalf("a refused create left a library: %v", err)
+	}
+	code, body = patch(b.lib.ID, map[string]any{"name": "Renamed", "root": books})
+	refused("move to an audiobook folder", code, body)
+	if lib, err := b.cat.GetLibrary(t.Context(), b.lib.ID); err != nil || lib.Name != b.lib.Name || lib.Root != b.lib.Root {
+		t.Fatalf("a refused move changed the library: %+v %v", lib, err)
+	}
+
+	for name, root := range map[string]string{
+		"Empty": folder(), "Missing": filepath.Join(folder(), "new"), "Moved in": folder("Show/feed.json", "Show/One.mp3"),
+	} {
+		if code, body := create(name, "podcasts", root); code != http.StatusCreated {
+			t.Errorf("create %s: %d %s", name, code, body)
+		}
+	}
+	if code, body := create("Books", "books", books); code != http.StatusCreated {
+		t.Fatalf("a books library on the same folder: %d %s", code, body)
+	}
+	main, err := b.cat.GetLibraryByName(t.Context(), "Main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, body := patch(main.ID, map[string]any{"root": folder("Book.m4b")}); code != http.StatusOK {
+		t.Errorf("a books library moved to an audiobook folder: %d %s", code, body)
+	}
+
+	// An audiobook has been put in the podcasts folder since: the library stays
+	// editable, its folder resent as the console does on every save.
+	if err := os.WriteFile(filepath.Join(b.lib.Root, "Stray.m4b"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, root := range []string{b.lib.Root, b.lib.Root + string(filepath.Separator)} {
+		if code, body := patch(b.lib.ID, map[string]any{"name": "Shows", "root": root}); code != http.StatusOK {
+			t.Errorf("an edit keeping the folder %q: %d %s", root, code, body)
+		}
+	}
+	if code, body := patch(b.lib.ID, map[string]any{"root": folder()}); code != http.StatusOK {
+		t.Errorf("move to an empty folder: %d %s", code, body)
 	}
 }

@@ -179,6 +179,53 @@ describe('libraries', () => {
     expect(within(dialog).getByLabelText('Folder')).toHaveAttribute('aria-invalid', 'true');
   });
 
+  it.each(['add', 'edit'] as const)(
+    'says why a podcast library cannot use a folder of audiobooks, on %s',
+    async (mode) => {
+      const refusal: MockRoute = {
+        status: 409,
+        body: { code: 'folder_has_books', error: 'raw folder refusal' },
+      };
+      const calls = mockFetch(
+        routes({
+          'GET /admin/libraries': { body: { libraries: libraries([{ kind: 'podcasts' }]) } },
+          'POST /admin/libraries': refusal,
+          'PATCH /admin/libraries/1': refusal,
+        }),
+      );
+      renderApp('/library/libraries');
+      const user = userEvent.setup();
+      let dialog: HTMLElement;
+      if (mode === 'add') {
+        await user.click(await screen.findByRole('button', { name: 'Add library' }));
+        dialog = await screen.findByRole('dialog', { name: 'Add a library' });
+        await user.selectOptions(within(dialog).getByLabelText('Kind'), 'podcasts');
+        await user.type(within(dialog).getByLabelText('Name'), 'Talks');
+      } else {
+        await user.click(await screen.findByRole('button', { name: 'Actions for Fiction' }));
+        await user.click(await screen.findByRole('menuitem', { name: 'Edit library...' }));
+        dialog = await screen.findByRole('dialog', { name: 'Edit Fiction' });
+        await user.clear(within(dialog).getByLabelText('Folder'));
+      }
+      await user.type(within(dialog).getByLabelText('Folder'), '/mnt/audiobooks');
+      await user.click(
+        within(dialog).getByRole('button', {
+          name: mode === 'add' ? 'Add library and scan' : 'Save changes',
+        }),
+      );
+      // Under the field, the dialog still open with what was typed.
+      expect(
+        await within(dialog).findByText(
+          'This folder already has audiobooks or other audio files in it. Choose an empty folder, or one that only holds podcasts saved by the Bridge.',
+        ),
+      ).toBeInTheDocument();
+      const folder = within(dialog).getByLabelText('Folder');
+      expect(folder).toHaveAttribute('aria-invalid', 'true');
+      expect(folder).toHaveValue('/mnt/audiobooks');
+      expect(calls.filter((c) => c.method === (mode === 'add' ? 'POST' : 'PATCH'))).toHaveLength(1);
+    },
+  );
+
   it('lists libraries with their folder, book count and status', async () => {
     mockFetch(routes());
     renderApp('/library/libraries');

@@ -169,6 +169,71 @@ func (s *Scanner) scanPodcasts(ctx context.Context, lib catalog.Library, res *Sc
 	return res, nil
 }
 
+// ErrFolderHasBooks refuses a folder as a podcast library's root
+// (CheckPodcastRoot): it holds audio that is no show's of the Bridge.
+var ErrFolderHasBooks = errors.New("the folder holds audio files outside podcast show folders")
+
+// What CheckPodcastRoot looks at, at most: folders down to podcastRootDepth
+// below the root (Author/Series/Title/CD 1), podcastRootEntries entries in all
+// (a show folder's not counted) and podcastRootTime.
+const (
+	podcastRootDepth   = 4
+	podcastRootEntries = 10_000
+	podcastRootTime    = 5 * time.Second
+)
+
+// CheckPodcastRoot is ErrFolderHasBooks when root, a folder a podcast library
+// is to be made on or moved to, already holds audio outside its show folders (a
+// top-level folder with a feed.json in it): an audiobook folder picked by
+// mistake, whose books the library would never list (server#179). It only
+// refuses what it saw. An empty or missing folder, a podcast folder moved in,
+// one the server can't read or a share that doesn't answer, and a tree too
+// large for its limits are all nil, for the create or the edit to go on as it
+// would without the check. The error is ctx's own when that has ended.
+func (s *Scanner) CheckPodcastRoot(ctx context.Context, root string) error {
+	walk, cancel := context.WithTimeout(ctx, podcastRootTime)
+	defer cancel()
+	if audioOutsideShows(s.podcastLooks(walk), root, podcastRootEntries) {
+		return ErrFolderHasBooks
+	}
+	return ctx.Err()
+}
+
+// audioOutsideShows is CheckPodcastRoot's walk: whether root holds an audio
+// file discovery would read (isAudioEntry: none hidden, no .audiosilo) outside
+// its show folders, looking at no more than limit entries. The folders nearest
+// the root are listed first, where the audio of most layouts is. Links to
+// folders are not followed, as a scan doesn't, and a file system's own folders
+// (a NAS's recycle bin) are passed over.
+func audioOutsideShows(l podcastLooks, root string, limit int) bool {
+	level := []string{root}
+	for depth := 0; depth <= podcastRootDepth && len(level) > 0; depth++ {
+		var next []string
+		for _, dir := range level {
+			if l.ctx.Err() != nil {
+				return false
+			}
+			entries, _ := l.readDir(dir) // what was listed before an error counts
+			if depth == 1 && slices.ContainsFunc(entries, func(e fs.DirEntry) bool { return e.Name() == "feed.json" && !e.IsDir() }) {
+				continue
+			}
+			for _, e := range entries {
+				if limit--; limit < 0 {
+					return false
+				}
+				if isAudioEntry(e, "", nil) {
+					return true
+				}
+				if e.IsDir() && !isHidden(e.Name()) && !isFileSystemFolder(e.Name()) {
+					next = append(next, filepath.Join(dir, e.Name()))
+				}
+			}
+		}
+		level = next
+	}
+	return false
+}
+
 // IndexPodcastPath is the Bridge's targeted rescan. Only show folders and an
 // already indexed episode can name a show; it never discovers arbitrary audio.
 // The show is indexed at the spelling the root lists (listedShowFolder), which
@@ -555,6 +620,10 @@ var errFolderClosed = errors.New("podcast folder could not be looked into")
 // show folder a listener renamed by hand.
 var fileSystemFolders = []string{"lost+found", "$RECYCLE.BIN", "System Volume Information", "#recycle", "#snapshot", "@eaDir"}
 
+func isFileSystemFolder(name string) bool {
+	return slices.ContainsFunc(fileSystemFolders, func(f string) bool { return strings.EqualFold(f, name) })
+}
+
 // strayPodcastFolder reports whether err, podcastFolderSig's for folder show,
 // is a file system's own folder (fileSystemFolders: a root-owned lost+found)
 // the server may not look into (a permission, which stays until an admin
@@ -568,8 +637,7 @@ var fileSystemFolders = []string{"lost+found", "$RECYCLE.BIN", "System Volume In
 // the folder reads again. So does any other fault (EIO, ESTALE, a timeout), one
 // on a folder the index knows, or one past a feed.json seen there.
 func (s *Scanner) strayPodcastFolder(ctx context.Context, lib catalog.Library, show string, err error) bool {
-	if !errors.Is(err, errFolderClosed) || !errors.Is(err, fs.ErrPermission) ||
-		!slices.ContainsFunc(fileSystemFolders, func(f string) bool { return strings.EqualFold(f, show) }) {
+	if !errors.Is(err, errFolderClosed) || !errors.Is(err, fs.ErrPermission) || !isFileSystemFolder(show) {
 		return false
 	}
 	known, err := s.cat.PodcastPathKnown(ctx, lib.ID, show)

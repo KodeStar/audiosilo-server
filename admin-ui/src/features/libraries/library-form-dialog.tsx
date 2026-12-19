@@ -75,6 +75,7 @@ type Values = z.infer<typeof schema>;
 /** The field a refused save's error code belongs under (anything else: the folder). */
 const FIELD_BY_CODE: Partial<Record<string, keyof Values>> = {
   root_overlaps: 'folder',
+  folder_has_books: 'folder',
   invalid_schedule: 'time',
   invalid_pattern: 'ignore',
   invalid_metadata_source: 'source',
