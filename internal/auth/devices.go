@@ -43,17 +43,19 @@ func ParseClient(v string) (ClientInfo, bool) {
 }
 
 // Presence is what one authenticated request says about the device behind its
-// token: the client address (already resolved through the trusted proxies) and
-// the app, when the request carried a valid ClientHeader (zero otherwise).
+// token: the client address (already resolved through the trusted proxies), the
+// app, when the request carried a valid ClientHeader (zero otherwise), and the
+// content kinds it lists, when it carried a valid AcceptsHeader (nil otherwise).
 type Presence struct {
-	IP     string
-	Client ClientInfo
+	IP      string
+	Client  ClientInfo
+	Accepts *Accepts
 }
 
 // Credential is the token that authenticated a request: its id (what the admin
 // console calls a device), its kind, the device name given at sign-in, and the
-// app it last reported. DeviceID is the device the request acts for: ID itself,
-// or for a cast token (KindCast) the sender's token that minted it, so what a
+// app and content kinds (AcceptsHeader) it last reported. DeviceID is the device
+// the request acts for: ID itself, or for a cast token (KindCast) the sender's token that minted it, so what a
 // receiver streams counts toward the sender's listening session. Book is a cast
 // token's book (its grant's library-relative path), "" for every other kind,
 // and Editor marks a cast token minted for the console's chapter editor
@@ -64,6 +66,7 @@ type Credential struct {
 	DeviceID   int64
 	DeviceName string
 	Client     ClientInfo
+	Accepts    Accepts
 	Book       string
 	Editor     bool
 }
@@ -78,9 +81,11 @@ type Device struct {
 	// Name is the device name the player sent at sign-in (an API key's label).
 	Name string `json:"name"`
 	// Client is null until the token makes a request naming its app.
-	Client    *ClientInfo `json:"client"`
-	CreatedAt string      `json:"created_at"`
-	LastSeen  *string     `json:"last_seen"`
+	Client *ClientInfo `json:"client"`
+	// Accepts is the content kinds the app last listed (AcceptsHeader), [] for none.
+	Accepts   []string `json:"accepts"`
+	CreatedAt string   `json:"created_at"`
+	LastSeen  *string  `json:"last_seen"`
 	// LastIP is the address of the token's newest request ("" before any).
 	LastIP string `json:"last_ip"`
 	// Current marks the token making this request (set by the transport).
@@ -97,7 +102,7 @@ func (s *Service) ListDevices(ctx context.Context, userID int64) ([]Device, erro
 func (s *Service) listDevices(ctx context.Context, q querier, userID int64) ([]Device, error) {
 	rows, err := q.QueryContext(ctx,
 		`SELECT t.id, t.user_id, u.username, t.kind, t.device_name, t.client_app, t.client_version,
-		        t.client_platform, t.created_at, t.last_seen, t.last_ip, t.expires_at
+		        t.client_platform, t.client_accepts, t.created_at, t.last_seen, t.last_ip, t.expires_at
 		   FROM tokens t JOIN users u ON u.id = t.user_id
 		  WHERE t.kind IN (?, ?) AND t.revoked = 0 AND (?3 = 0 OR t.user_id = ?3)
 		  ORDER BY COALESCE(t.last_seen, t.created_at) DESC, t.id DESC`,
@@ -111,11 +116,12 @@ func (s *Service) listDevices(ctx context.Context, q querier, userID int64) ([]D
 		var (
 			d        Device
 			c        ClientInfo
+			accepts  Accepts
 			lastSeen sql.NullString
 			expires  sql.NullString
 		)
 		if err := rows.Scan(&d.ID, &d.UserID, &d.Username, &d.Kind, &d.Name, &c.App, &c.Version,
-			&c.Platform, &d.CreatedAt, &lastSeen, &d.LastIP, &expires); err != nil {
+			&c.Platform, &accepts, &d.CreatedAt, &lastSeen, &d.LastIP, &expires); err != nil {
 			return nil, err
 		}
 		if s.pastExpiry(expires) {
@@ -124,6 +130,7 @@ func (s *Service) listDevices(ctx context.Context, q querier, userID int64) ([]D
 		if c.App != "" {
 			d.Client = &c
 		}
+		d.Accepts = accepts.Kinds()
 		if lastSeen.Valid {
 			d.LastSeen = &lastSeen.String
 		}

@@ -155,18 +155,32 @@ func TestPodcastClientGateMatrix(t *testing.T) {
 	for _, tc := range []struct {
 		name, header, kind string
 		admin, allowed     bool
+		accepts            *string // the X-AudioSilo-Accepts header, nil for none
 	}{
-		{"dev", "AudioSilo/dev (web)", auth.KindSession, false, true},
-		{"console", "AudioSilo Admin (web)", auth.KindSession, true, true},
-		{"released", "AudioSilo/2.2.0 (ios)", auth.KindSession, false, true},
-		{"released admin", "AudioSilo/2.2.0 (web)", auth.KindSession, true, true},
-		{"newer", "AudioSilo/2.3.0 (android)", auth.KindSession, false, true},
-		{"just below", "AudioSilo/2.1.9 (ios)", auth.KindSession, false, false},
-		{"old", "AudioSilo/2.1.0 (web)", auth.KindSession, false, false},
-		{"old admin", "AudioSilo/2.1.0 (web)", auth.KindSession, true, false},
-		{"missing", "", auth.KindSession, false, false},
-		{"api key", "", auth.KindAPI, false, false},
-		{"manager", "AudioSilo Manager/dev (desktop)", auth.KindSession, true, false},
+		{"dev", "AudioSilo/dev (web)", auth.KindSession, false, true, nil},
+		{"console", "AudioSilo Admin (web)", auth.KindSession, true, true, nil},
+		{"released", "AudioSilo/2.2.0 (ios)", auth.KindSession, false, true, nil},
+		{"released admin", "AudioSilo/2.2.0 (web)", auth.KindSession, true, true, nil},
+		{"newer", "AudioSilo/2.3.0 (android)", auth.KindSession, false, true, nil},
+		{"just below", "AudioSilo/2.1.9 (ios)", auth.KindSession, false, false, nil},
+		{"old", "AudioSilo/2.1.0 (web)", auth.KindSession, false, false, nil},
+		{"old admin", "AudioSilo/2.1.0 (web)", auth.KindSession, true, false, nil},
+		{"missing", "", auth.KindSession, false, false, nil},
+		{"api key", "", auth.KindAPI, false, false, nil},
+		{"manager", "AudioSilo Manager/dev (desktop)", auth.KindSession, true, false, nil},
+		// A client's own list (server#736), whatever app sends it.
+		{"another app", "Earmark/1.0.0 (ios)", auth.KindSession, false, false, nil},
+		{"another app, podcasts", "Earmark/1.0.0 (ios)", auth.KindSession, false, true, new("podcasts")},
+		{"another app, both kinds", "Earmark/1.0.0 (ios)", auth.KindSession, false, true, new("narration-ebooks, Podcasts")},
+		{"another app, the other kind", "Earmark/1.0.0 (ios)", auth.KindSession, false, false, new("narration-ebooks")},
+		{"another app, unknown kinds", "Earmark/1.0.0 (ios)", auth.KindSession, true, false, new("podcasts-v2, *")},
+		{"another app, an endless list", "Earmark/1.0.0 (ios)", auth.KindSession, false, false, new("podcasts" + strings.Repeat(",x", 100))},
+		{"another app, an empty list", "Earmark/1.0.0 (ios)", auth.KindSession, false, false, new("")},
+		{"a list alone", "", auth.KindSession, false, true, new("podcasts")},
+		{"api key, podcasts", "", auth.KindAPI, false, true, new("podcasts")},
+		{"an old player, podcasts", "AudioSilo/2.1.0 (web)", auth.KindSession, false, true, new("podcasts")},
+		{"a current player, an empty list", "AudioSilo/2.8.0 (web)", auth.KindSession, false, true, new("")},
+		{"a watch", "audiosilo-watch/2.8.0 (watchos)", auth.KindSession, false, false, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			id := uid
@@ -180,6 +194,9 @@ func TestPodcastClientGateMatrix(t *testing.T) {
 			headers := map[string]string{}
 			if tc.header != "" {
 				headers[auth.ClientHeader] = tc.header
+			}
+			if tc.accepts != nil {
+				headers[auth.AcceptsHeader] = *tc.accepts
 			}
 			resp, body := b.doHeaders(t, "GET", "/api/v1/libraries", tok, "", headers)
 			if resp.StatusCode != 200 {
@@ -220,7 +237,7 @@ func TestPodcastClientGateMatrix(t *testing.T) {
 			if strings.Contains(body, episode) != tc.allowed {
 				t.Fatalf("me/progress %s", body)
 			}
-			// Headerless media inherits this token's stored app.
+			// Headerless media inherits this token's stored app and list.
 			resp, body = b.do(t, "GET", podcastRoute(b.lib.ID, "stream?path="+url.QueryEscape(episode)+"&token="+url.QueryEscape(tok)), "", "")
 			want := 403
 			if tc.allowed {

@@ -670,8 +670,9 @@ func TestKosyncNarrationEbook(t *testing.T) {
 	scanFixture(t, n.testEnv, n.lib)
 	matches := func(client string) int {
 		t.Helper()
-		info, _ := auth.ParseClient(client)
-		got, err := n.cat.BooksByEbookHash(catalog.WithNarrationEbooks(ctx, auth.SeesNarrationEbooks(info)), narrationDoc)
+		cred := auth.Credential{Kind: auth.KindSession}
+		cred.Client, _ = auth.ParseClient(client)
+		got, err := n.cat.BooksByEbookHash(catalog.WithNarrationEbooks(ctx, cred.Sees(auth.ContentNarrationEbooks)), narrationDoc)
 		if err != nil {
 			t.Fatal(err)
 		}
