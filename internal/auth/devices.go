@@ -55,8 +55,8 @@ type Presence struct {
 // Credential is the token that authenticated a request: its id (what the admin
 // console calls a device), its kind, the device name given at sign-in, and the
 // app and content kinds (AcceptsHeader) it last reported. DeviceID is the device
-// the request acts for: ID itself, or for a cast token (KindCast) the sender's token that minted it, so what a
-// receiver streams counts toward the sender's listening session. Book is a cast
+// the request acts for: ID itself, or for a cast token (KindCast) the sender's
+// token that minted it, so what a receiver streams counts toward the sender's listening session. Book is a cast
 // token's book (its grant's library-relative path), "" for every other kind,
 // and Editor marks a cast token minted for the console's chapter editor
 // (IssueEditorToken), not a Cast receiver.

@@ -338,7 +338,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   disabled account's is refused while it is disabled; a switch to kid keeps it (`clearKidCredentials`)
   and its requests then act as the kid (their own grants). **The book** is the document id's
   (`BooksByEbookHash`: every effective ebook's partial MD5 in `ebook_hashes`, the narration EPUB included,
-  which an e-reader token sees, `seesNarrationEbooks`) kept where the owner's scope allows (`PickKosyncBook`:
+  which an e-reader token sees, `auth.Credential.Sees`) kept where the owner's scope allows (`PickKosyncBook`:
   a book holding the owner's reading place first, the newest, then the current ebook, the newest
   `last_seen`, the lowest library and path); none, and the PUT stores nothing, the GET is `{}`. **A push**
   (one `WithUserStateTx`, `SaveKosyncPush`) converts KOReader's XPointer to a CFI (`epubpos` over the
@@ -387,7 +387,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   take no other. **What a feed shows** is `catalog.ebookScope`, the one filter: the token owner's
   `CallerScopes` (podcasts off), as their session's (a kid's grants, a household member's rule, shares), books
   libraries only, and a book with an effective ebook the caller sees (`hasEbookSQL`; an e-reader token sees the
-  narration EPUB, `seesNarrationEbooks`); the authors and series lists are `People` and `Series` over it
+  narration EPUB, `auth.Credential.Sees`); the authors and series lists are `People` and `Series` over it
   (`people`, `series`), so a name with no reachable ebook book is not listed and every count is of reachable
   ones. A book outside it, with no ebook, a part path, a folder above or a path that isn't exactly the book's is
   404 on `/opds/ebook` and `/opds/cover` (`opdsBookAt`: no 403, an unreachable book is no different from none;
@@ -2491,8 +2491,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   by the book (`library.OpenBookEbook` / `OpenBookEbookBounded`: a real ebook through `OpenEbook`, a
   narration one through `metadata.OpenAttachmentFile`, the same regular-file, below-the-root and
   same-file checks); `RefreshEbook` leaves a narration EPUB to the scan. **Old players never see one**:
-  `api.withCredential` puts `auth.Credential.Sees` (kind `narration-ebooks`, our players from
-  `NarrationEbookPlayerMinVersion` 2.8.0; see Old-client gates) in
+  `api.withCredential` puts `auth.Credential.Sees` (kind `narration-ebooks`; see Old-client gates) in
   the context (`catalog.WithNarrationEbooks`; no value counts as visible, for background callers), and
   the book readers (`bookDest`, `BookEbookAt`) drop it there, so an older player gets no `ebook`, a
   404 from `/ebook` and no read-along for that book; the list cache keys on it. A library's
@@ -3691,6 +3690,8 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   the console's Devices page, for another developer's app only.
   **A new gate** is a new `ContentKind` in `ContentKinds`, and a `playerMin` case only if a released
   player already shows it: with none, our players see it by listing it (they send the header from 2.8.0).
+  Add its answer to `listCacheKey` unless the scopes carry it, and its name to the console's `SHOWS_KEYS`
+  (`devices-page.tsx`).
   Tests: `auth/contentgate_test.go`, `TestPodcastClientGateMatrix`, `api/accepts_test.go`,
   `store/migration_0106_test.go`.
 - **Sessions, devices, Activity stats (admin redesign Phase 4a, `catalog/sessions.go`,
@@ -4522,9 +4523,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   and restart; a manual or setting-change scan, also one that joined a waiting scheduled or startup job
   (`Job.asked`), still records a failed run, and its alert, naming the cause.
   `catalog.Caller.Podcasts` comes from this request's credential via `api.callerOf(ctx)` and
-  `auth.Credential.Sees` (kind `podcasts`; see Old-client gates): our released players need
-  `PodcastPlayerMinVersion` (2.2.0, the first with podcast views), so 2.1.x and older see none, and
-  another app sees them by listing the kind. The stored app and list cover headerless media requests.
+  `auth.Credential.Sees` (kind `podcasts`; see Old-client gates).
   The catalog applies this gate before admin shortcuts, on single and multiple library scopes
   and library lists. The console's views of another person (user detail, a progress edit) take
   that person's access under the viewing request's gate. Background callers and cast tokens keep

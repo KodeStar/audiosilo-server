@@ -559,10 +559,10 @@ const touchInterval = time.Minute
 // the device (Presence): its address, and its app and content kinds when the
 // request named them, so a request without the headers (a browser's <audio>
 // fetching a stream) never erases what an earlier request reported. It skips
-// that write when the token's last_seen is under touchInterval old and the request reports nothing
-// the row doesn't already hold (needsTouch). Middleware uses it to accept a
-// session OR an api key on the same route while never accepting a pairing token
-// there, and uses the returned kind to bar an api key from routes that mint a
+// that write when the token's last_seen is under touchInterval old and the
+// request reports nothing the row doesn't already hold (needsTouch). Middleware
+// uses it to accept a session OR an api key on the same route while never
+// accepting a pairing token there, and uses the returned kind to bar an api key from routes that mint a
 // fresh durable credential (see denyAPIKey). It never accepts a cast token, whose
 // check needs the path the request reads: that is ResolveCastRequest.
 func (s *Service) ResolveRequest(ctx context.Context, secret string, p Presence, kinds ...string) (*User, Credential, error) {
@@ -640,11 +640,11 @@ func (s *Service) resolve(ctx context.Context, secret string, p Presence, media 
 // without the header racing one with it (covers loading beside an API call)
 // never writes back the stale app; the content kinds the same way, when the
 // request listed any or none (?12, NULL when it didn't say); and a cast token's
-// sliding expiry (?7, "" for none: castExpiry), which never shortens it and never revives one already
-// past (?8, now as s.ts() writes it; expires_at is RFC3339 UTC, so it compares
-// as text). A token signed out since its read is left as it is. The address is
-// written only while the account's member kind is still the one the request
-// was read under (?9, NULL for no household member) in the household it was
+// sliding expiry (?7, "" for none: castExpiry), which never shortens it and
+// never revives one already past (?8, now as s.ts() writes it; expires_at is
+// RFC3339 UTC, so it compares as text). A token signed out since its read is
+// left as it is. The address is written only while the account's member kind is
+// still the one the request was read under (?9, NULL for no household member) in the household it was
 // read under (?11, the owner's id; NULL for none): a grown-up switched to a
 // kid between a request's read and its touch has their addresses forgotten
 // (clearKidCredentials), and the touch must not write back the one the
