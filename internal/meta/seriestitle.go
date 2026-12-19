@@ -49,6 +49,7 @@ func NumberWord(w string) int { return slices.Index(numberWords, w) + 1 }
 // separators is the inside of a class: what sets a title's parts apart (a
 // hyphen too, but only before a space, so it is written out where it counts).
 const (
+	wordChar   = `[\p{L}\p{M}\p{N}]`
 	notWord    = `[^\p{L}\p{M}\p{N}]`
 	titleSpace = `[\t-\r\x{85}\p{Z}]`
 	separators = `,:;|(\[{–—`
@@ -69,9 +70,18 @@ var (
 		`(?:` + titleSpace + `|[)\]}.` + separators + `-])*$`)
 	// titlePart ends one part of a title and starts another.
 	titlePart = regexp.MustCompile(`[` + separators + `]|-` + titleSpace)
-	// otherCount is a second count in a title, or a word for several volumes in
-	// one: the title's "Book <n>" then isn't plainly the place of one volume.
-	otherCount = regexp.MustCompile(`(?i)(?:^|` + notWord + `)(?:(?:books?|vols?|volumes?|parts?)` + notWord + `*(?:[0-9]+|` + spelled + `)|omnibus|box(?:ed)?` + notWord + `*set)(?:` + notWord + `|$)`)
+	// partStart ends what comes before a title's part: a name after it is that
+	// part's, "Dune" in "Prelude to Dune" isn't.
+	partStart = regexp.MustCompile(`(?:[)\]}` + separators + `]|-` + titleSpace + `)` + titleSpace + `*$`)
+	// otherPart is words after the series' name beginning a title that may be
+	// another series': a bracket left open before the "Book <n>" ("Star Wars:
+	// Dark Force Rising (The Thrawn Trilogy, Book 2)"), or a second part. A comma
+	// starts none: a book's own title may hold one.
+	otherPart = regexp.MustCompile(`(?s)[(\[{][^)\]}]*$|` + wordChar + `.*(?:[:;|–—]|-` + titleSpace + `).*` + wordChar)
+	// otherCount is a second count in a title (a split release's "1 of 5" and a
+	// later run's "Era 2" too), or a word for several volumes in one: the title's
+	// "Book <n>" then isn't plainly the place of one volume.
+	otherCount = regexp.MustCompile(`(?i)(?:^|` + notWord + `)(?:(?:arcs?|books?|cycles?|eras?|parts?|seasons?|series|vols?|volumes?)` + notWord + `*(?:[0-9]+|` + spelled + `)|[0-9]+` + titleSpace + `+of` + titleSpace + `+[0-9]+|omnibus|box(?:ed)?` + notWord + `*set)(?:` + notWord + `|$)`)
 )
 
 // isWordRune reports whether r is part of a word. A mark counts, so a
@@ -184,10 +194,13 @@ func bookCount(title string, m []int) int64 {
 //     is a whole number alone ("Book 2.5", "Book 1 & 2", "Books 1-3" are none);
 //   - it is set off by a separator or by the series' name before it: "The
 //     Jungle Book 2" is a title, "Diary of a Wimpy Kid Book 8" a place;
-//   - a title of several parts names the series first or last before it, else
-//     the number may be another series' ("The Way of Kings (The Stormlight
-//     Archive, Book 1)" in the series "Cosmere");
-//   - no other count, box set or omnibus comes before it (otherCount).
+//   - a title of several parts names the series in the whole of its last part
+//     before it, or first with the book's own title alone between them, else the
+//     number may be another series' ("The Way of Kings (The Stormlight Archive,
+//     Book 1)" in the series "Cosmere", "The Scions of Shannara: The Heritage of
+//     Shannara, Book 1" in "Shannara", otherPart's in "Star Wars");
+//   - no other count, box set or omnibus comes before it (otherCount), but in
+//     the series' own name ("Mistborn: Era 2").
 func TitlePosition(title, series string) int {
 	prefixes := SeriesPrefixes(series)
 	m := findBook(placeNumber, title, prefixes)
@@ -195,16 +208,23 @@ func TitlePosition(title, series string) int {
 		return 0
 	}
 	head := title[:m[0]]
-	if otherCount.MatchString(head) {
-		return 0
+	if !strings.ContainsFunc(head, isWordRune) {
+		return int(bookCount(title, m))
 	}
-	if strings.ContainsFunc(head, isWordRune) {
-		begins := seriesPrefix(head, prefixes)
-		ends := seriesSuffix(head, prefixes) > 0 || slices.Contains(prefixes, match.SeriesKey(head))
-		spaced := strings.TrimSpace(title[m[2]:m[3]]) == ""
-		if !ends && (spaced || (begins == 0 && titlePart.MatchString(head))) {
-			return 0
-		}
+	// rest is head without the series' name, beginning it or the whole of its
+	// last part; named is whether that part is the name.
+	begins, unclear := seriesPrefix(head, prefixes), titlePart
+	if begins > 0 {
+		unclear = otherPart
+	}
+	rest := head[begins:]
+	named := !strings.ContainsFunc(rest, isWordRune)
+	if at := seriesSuffix(head, prefixes); at > 0 && at >= begins && partStart.MatchString(head[:at]) {
+		rest, named = head[begins:at], true
+	}
+	spaced := strings.TrimSpace(title[m[2]:m[3]]) == ""
+	if otherCount.MatchString(rest) || (!named && (spaced || unclear.MatchString(rest))) {
+		return 0
 	}
 	return int(bookCount(title, m))
 }
