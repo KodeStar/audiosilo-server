@@ -1,6 +1,9 @@
 {
   "route": "GET /api/v1/server (signed in, single sign-on on, a Bridge online)",
   "shape": {
+    "accepts": [
+      "string"
+    ],
     "api": "string",
     "auth": {
       "methods": [

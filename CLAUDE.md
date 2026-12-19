@@ -393,6 +393,8 @@ stays in `shared_with` and may be sent back; capabilities `queue`, `collections`
 
 `0104` (server#678) adds `upcoming_held` (the works a book holds by title or position in a local series, beyond its own work key, as the upcoming job last classified it; derived, path-keyed, no FK to `books`, cascaded with the library, user-state writes); see Upcoming releases in CONVENTIONS.md.
 
+`0106` (server#736) adds `tokens.client_accepts` (the gated content kinds the token's app last listed in `X-AudioSilo-Accepts`) and `client_accepts_build` (the app/version that listed them, the only one they hold for); see Old-client gates in CONVENTIONS.md.
+
 Book identity carries `author`/`series`/`title` plus optional `asin`/`isbn` so a
 future metadata site can attach enrichment without reshaping the schema. The
 `books` metadata columns are the effective values (scan, then an Audiobookshelf
@@ -419,6 +421,7 @@ keep this index in step (one line per topic).
   - Personal API keys (`tokens.kind='api'`)
   - KOReader sync (v2.8.0 B1, capability `kosync`: e-reader tokens `tokens.kind='reader'`, `/kosync` routes, `/me/reader-tokens`, the book from a document id, push and pull, `kosync_places`, `koreader:` device ids)
   - OPDS catalog (v2.8.0 B2, capability `opds`: `/opds` feeds and their paging, the e-reader token as HTTP Basic, `catalog.ebookScope`, the ebook and cover routes, entries, `opds_path`)
+  - Old-client gates (security-critical: `X-AudioSilo-Accepts`, `auth.Credential.Sees`, the content kinds `podcasts` and `narration-ebooks`, the version rule for our own players, the list stored per token, a later gate; server#736)
   - Single sign-on, Sign in with OpenID Connect (server#235, `internal/oidc`, `auth/identities.go`, `0077`: config `auth.oidc` and settings `signin`, the secret, public_url, Decide, pending sign-ins, the flow and its cookies, finish, role sync, the admin routes)
   - Web player at `/web`
   - Admin console (`admin-ui/` + `internal/web/adminui`)
@@ -532,7 +535,8 @@ served in a top-level `"renditions": ["watch"]` beside `auth` (`[]` while off; s
 renditions in CONVENTIONS.md). `oidc` is single sign-on configured (`auth.oidc.enabled`, a
 public_url and a valid provider config at start; `false`, not absent, while off), with `"oidc"` in
 `auth.methods` and `auth.oidc: {name}` beside it (see Single sign-on in CONVENTIONS.md). `unauthorized_mark`
-is true (every 401 the server writes carries `X-AudioSilo-Unauthorized`; see The server's own 401s are marked in CONVENTIONS.md).
+is true (every 401 the server writes carries `X-AudioSilo-Unauthorized`; see The server's own 401s are marked in CONVENTIONS.md). A
+top-level `accepts` lists the gated content kinds a client may name in `X-AudioSilo-Accepts` (`["podcasts", "narration-ebooks"]`; see Old-client gates in CONVENTIONS.md).
 
 ## API surface
 

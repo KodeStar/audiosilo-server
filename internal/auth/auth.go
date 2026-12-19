@@ -556,15 +556,17 @@ const touchInterval = time.Minute
 // ResolveRequest validates a presented secret whose kind is one of kinds and
 // returns the user with the token that matched (its id, kind, device name and
 // app). It bumps the token's last_seen and records what the request says about
-// the device (Presence): its address, and its app when the request named one, so
-// a request without the header (a browser's <audio> fetching a stream) never
-// erases the app an earlier request reported. It skips that write when the
-// token's last_seen is under touchInterval old and the request reports nothing
-// the row doesn't already hold (needsTouch). Middleware uses it to accept a
-// session OR an api key on the same route while never accepting a pairing token
-// there, and uses the returned kind to bar an api key from routes that mint a
-// fresh durable credential (see denyAPIKey). It never accepts a cast token, whose
-// check needs the path the request reads: that is ResolveCastRequest.
+// the device (Presence): its address, and its app and content kinds when the
+// request named them, so a request without the headers (a browser's <audio>
+// fetching a stream) never erases what an earlier request reported. A stored
+// list holds only for the app and version that sent it (acceptsFor). It skips
+// that write when the token's last_seen is under touchInterval old and the
+// request reports nothing the row doesn't already hold (needsTouch).
+// Middleware uses it to accept a session OR an api key on the same route while
+// never accepting a pairing token there, and uses the returned kind to bar an
+// api key from routes that mint a fresh durable credential (see denyAPIKey). It
+// never accepts a cast token, whose check needs the path the request reads: that
+// is ResolveCastRequest.
 func (s *Service) ResolveRequest(ctx context.Context, secret string, p Presence, kinds ...string) (*User, Credential, error) {
 	return s.resolve(ctx, secret, p, nil, kinds)
 }
@@ -591,18 +593,21 @@ func (s *Service) resolve(ctx context.Context, secret string, p Presence, media 
 		return nil, Credential{}, err
 	}
 	cred := Credential{ID: row.id, Kind: row.kind, DeviceID: row.deviceID, DeviceName: row.deviceName, Client: row.client,
-		Book: row.grant.path, Editor: row.grant.editor}
+		Accepts: row.acceptsFor(p.Client), Book: row.grant.path, Editor: row.grant.editor}
 	if p.Client.App != "" {
 		cred.Client = p.Client
+	}
+	if p.Accepts != nil {
+		cred.Accepts = *p.Accepts
 	}
 	if neverTouched(row.kind) || !s.needsTouch(row, p) {
 		return u, cred, nil
 	}
-	// The touch drops the token's own cached row, whose last_seen, address and
-	// app it changed, so the next request reads them again (needsTouch); a
-	// lookup that read the row before the touch committed puts nothing after the
-	// drop (lookupToken's mark). A cast token's use also moves its expiry
-	// (castExpiry; "" for every other kind).
+	// The touch drops the token's own cached row, whose last_seen, address, app
+	// and content kinds it changed, so the next request reads them again
+	// (needsTouch); a lookup that read the row before the touch committed puts
+	// nothing after the drop (lookupToken's mark). A cast token's use also moves
+	// its expiry (castExpiry; "" for every other kind).
 	defer s.tokens.Delete(hash)
 	slideTo := ""
 	if row.kind == KindCast {
@@ -635,13 +640,16 @@ func (s *Service) resolve(ctx context.Context, secret string, p Presence, media 
 // request had one (?2) and the app only when the request named one (?3-?5),
 // decided in SQL rather than from the value read before it, so a request
 // without the header racing one with it (covers loading beside an API call)
-// never writes back the stale app; and a cast token's sliding expiry (?7, ""
-// for none: castExpiry), which never shortens it and never revives one already
-// past (?8, now as s.ts() writes it; expires_at is RFC3339 UTC, so it compares
-// as text). A token signed out since its read is left as it is. The address is
-// written only while the account's member kind is still the one the request
-// was read under (?9, NULL for no household member) in the household it was
-// read under (?11, the owner's id; NULL for none): a grown-up switched to a
+// never writes back the stale app; the content kinds when the request listed
+// any or none (?12, NULL when it didn't say), always with the build that listed
+// them (?13, ClientInfo.build), so whatever app the row names by then, the list
+// holds for its sender alone (acceptsFor); and a cast token's sliding expiry
+// (?7, "" for none: castExpiry), which never shortens it and never revives one
+// already past (?8, now as s.ts() writes it; expires_at is RFC3339 UTC, so it
+// compares as text). A token signed out since its read is left as it is. The
+// address is written only while the account's member kind is still the one the
+// request was read under (?9, NULL for no household member) in the household it
+// was read under (?11, the owner's id; NULL for none): a grown-up switched to a
 // kid between a request's read and its touch has their addresses forgotten
 // (clearKidCredentials), and the touch must not write back the one the
 // grown-up's request came from for their owner to see (server#217); nor may a
@@ -659,6 +667,8 @@ const touchRowSQL = `UPDATE tokens SET last_seen = ?1,
         client_app = CASE WHEN ?3 = '' THEN client_app ELSE ?3 END,
         client_version = CASE WHEN ?3 = '' THEN client_version ELSE ?4 END,
         client_platform = CASE WHEN ?3 = '' THEN client_platform ELSE ?5 END,
+        client_accepts = COALESCE(?12, client_accepts),
+        client_accepts_build = CASE WHEN ?12 IS NULL THEN client_accepts_build ELSE ?13 END,
         expires_at = CASE WHEN ?7 <> '' AND expires_at > ?8 THEN MAX(expires_at, ?7) ELSE expires_at END
   WHERE id = ?6 AND revoked = 0 AND (?10 = '' OR token_hash = ?10)`
 
@@ -686,7 +696,8 @@ func (s *Service) touch(ctx context.Context, id int64, hash, kind string, p Pres
 		}
 	}
 	res, err := s.db.ExecUserState(ctx, touchRowSQL,
-		stamp, p.IP, p.Client.App, p.Client.Version, p.Client.Platform, id, slideTo, s.ts(), memberKind, hash, owner)
+		stamp, p.IP, p.Client.App, p.Client.Version, p.Client.Platform, id, slideTo, s.ts(), memberKind, hash, owner,
+		p.Accepts, p.Client.build())
 	if err != nil {
 		return false, err
 	}
@@ -716,9 +727,10 @@ func (s *Service) checkToken(ctx context.Context, hash string, media *bookMedia,
 // needsTouch reports whether a request must write its token's row: last_seen is
 // unset, unreadable, ahead of the clock or touchInterval old (a cast token's
 // CastTouchInterval: the cap ranks them by it), or the request reports an
-// address or an app the row doesn't hold.
+// address, an app or a list of content kinds (or its sender) the row doesn't hold.
 func (s *Service) needsTouch(row tokenRow, p Presence) bool {
-	if (p.IP != "" && p.IP != row.lastIP) || (p.Client.App != "" && p.Client != row.client) || !row.lastSeen.Valid {
+	if (p.IP != "" && p.IP != row.lastIP) || (p.Client.App != "" && p.Client != row.client) ||
+		(p.Accepts != nil && (*p.Accepts != row.accepts || p.Client.build() != row.acceptsBuild)) || !row.lastSeen.Valid {
 		return true
 	}
 	seen, err := time.Parse(time.RFC3339, row.lastSeen.String)
@@ -740,13 +752,29 @@ type tokenRow struct {
 	codeID     sql.NullInt64 // parent auth code of a linked pairing token
 	deviceName string
 	client     ClientInfo
-	lastSeen   sql.NullString
-	lastIP     string
+	// accepts is the content kinds last listed and acceptsBuild the build that
+	// listed them (ClientInfo.build): read through acceptsFor.
+	accepts      Accepts
+	acceptsBuild string
+	lastSeen     sql.NullString
+	lastIP       string
 	// deviceID is the device the token acts for: its own id, or for a cast token
 	// the sender's token that minted it.
 	deviceID int64
 	// grant is a cast token's book (cast_grants), zero for every other kind.
 	grant castGrant
+}
+
+// acceptsFor is the stored list as it holds for a request naming c (zero: none)
+// and listing nothing: the list belongs to the app and version that sent it, so
+// c goes by it only as that build. A request naming no app (a stream's ?token=)
+// goes by the list of the app the token last named, or one that named no app
+// either.
+func (r tokenRow) acceptsFor(c ClientInfo) Accepts {
+	if b := c.build(); r.acceptsBuild == b || b == "" && r.acceptsBuild == r.client.build() {
+		return r.accepts
+	}
+	return ""
 }
 
 // lookupToken resolves a token hash whose kind is one of the accepted kinds to
@@ -796,12 +824,14 @@ func (s *Service) lookupToken(ctx context.Context, hash string, kinds ...string)
 	var member memberScan
 	err := s.db.QueryRowContext(ctx,
 		`SELECT u.id, u.username, u.role, u.disabled, u.is_demo, t.id, t.kind, t.expires_at, t.revoked, t.auth_code_id,
-		        t.device_name, t.client_app, t.client_version, t.client_platform, t.last_seen, t.last_ip,
+		        t.device_name, t.client_app, t.client_version, t.client_platform, t.client_accepts,
+		        t.client_accepts_build, t.last_seen, t.last_ip,
 		        `+memberColumns+`
 		   FROM tokens t JOIN users u ON u.id = t.user_id`+ownerJoin+`
 		  WHERE t.token_hash = ? AND t.kind IN (`+inPlaceholders(len(kinds))+`)`, args...).
 		Scan(append([]any{&u.ID, &u.Username, &u.Role, &u.Disabled, &u.IsDemo, &row.id, &row.kind, &expires, &revoked, &row.codeID,
-			&row.deviceName, &row.client.App, &row.client.Version, &row.client.Platform, &row.lastSeen, &row.lastIP},
+			&row.deviceName, &row.client.App, &row.client.Version, &row.client.Platform, &row.accepts,
+			&row.acceptsBuild, &row.lastSeen, &row.lastIP},
 			member.dest()...)...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, tokenRow{}, ErrInvalidToken

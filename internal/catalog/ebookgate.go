@@ -3,7 +3,7 @@ package catalog
 import "context"
 
 // The old-client gate of a book's EPUB made from its narration (Bridge Phase
-// 3d, decision 5): a player released before it (auth.SeesNarrationEbooks) would
+// 3d, decision 5): a player released before it (auth.Credential.Sees) would
 // offer Read on a book it can't tell is a transcript, so its requests see such
 // a book as one with no ebook. The api decides once per request
 // (WithNarrationEbooks, from the credential) and the catalog applies it where a

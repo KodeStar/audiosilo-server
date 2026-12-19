@@ -140,6 +140,7 @@ export function liveSession(over: Partial<ListeningSession> = {}): ListeningSess
 /** sam's paired iPhone. */
 export function device(over: Partial<Device> = {}): Device {
   return {
+    accepts: [],
     id: 7,
     user_id: 2,
     username: 'sam',

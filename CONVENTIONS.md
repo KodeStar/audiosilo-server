@@ -338,7 +338,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   disabled account's is refused while it is disabled; a switch to kid keeps it (`clearKidCredentials`)
   and its requests then act as the kid (their own grants). **The book** is the document id's
   (`BooksByEbookHash`: every effective ebook's partial MD5 in `ebook_hashes`, the narration EPUB included,
-  which an e-reader token sees, `seesNarrationEbooks`) kept where the owner's scope allows (`PickKosyncBook`:
+  which an e-reader token sees, `auth.Credential.Sees`) kept where the owner's scope allows (`PickKosyncBook`:
   a book holding the owner's reading place first, the newest, then the current ebook, the newest
   `last_seen`, the lowest library and path); none, and the PUT stores nothing, the GET is `{}`. **A push**
   (one `WithUserStateTx`, `SaveKosyncPush`) converts KOReader's XPointer to a CFI (`epubpos` over the
@@ -387,7 +387,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   take no other. **What a feed shows** is `catalog.ebookScope`, the one filter: the token owner's
   `CallerScopes` (podcasts off), as their session's (a kid's grants, a household member's rule, shares), books
   libraries only, and a book with an effective ebook the caller sees (`hasEbookSQL`; an e-reader token sees the
-  narration EPUB, `seesNarrationEbooks`); the authors and series lists are `People` and `Series` over it
+  narration EPUB, `auth.Credential.Sees`); the authors and series lists are `People` and `Series` over it
   (`people`, `series`), so a name with no reachable ebook book is not listed and every count is of reachable
   ones. A book outside it, with no ebook, a part path, a folder above or a path that isn't exactly the book's is
   404 on `/opds/ebook` and `/opds/cover` (`opdsBookAt`: no 403, an unreachable book is no different from none;
@@ -2174,7 +2174,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   /libraries/{id}/stream?path=<file>&rendition=watch[&download=1]` (same auth as the stream: session, API key,
   `?token=`, a cast token for its book) is checked in this order: scope (403/404), kind (400 code `bad_rendition`
   for anything but `watch`, and for a podcast library: the watch has no podcasts, and a watch client never
-  sees one anyway, `auth.SeesPodcasts`), `renditionsOn` (404 `rendition_unavailable`: no ffmpeg or no data dir),
+  sees one anyway, `auth.Credential.Sees`), `renditionsOn` (404 `rendition_unavailable`: no ffmpeg or no data dir),
   audio and a regular file (404); then the copy, served with Range (`http.ServeContent`), `audio/mp4`, a strong
   ETag `"rw1-<key>-<size>"` (If-Range resumes only the same encode), no Last-Modified (`serveCopy`),
   `download=1` named `<stem>.m4a`. A cold encode is waited for up to `renditionWait` (45 s, the remux's
@@ -2505,8 +2505,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   by the book (`library.OpenBookEbook` / `OpenBookEbookBounded`: a real ebook through `OpenEbook`, a
   narration one through `metadata.OpenAttachmentFile`, the same regular-file, below-the-root and
   same-file checks); `RefreshEbook` leaves a narration EPUB to the scan. **Old players never see one**:
-  `api.withCredential` puts `auth.SeesNarrationEbooks` (`NarrationEbookPlayerMinVersion` 2.8.0, the
-  podcasts gate's rule; the console and AudioSilo/dev allowed, a Bridge always, a cast token never) in
+  `api.withCredential` puts `auth.Credential.Sees` (kind `narration-ebooks`; see Old-client gates) in
   the context (`catalog.WithNarrationEbooks`; no value counts as visible, for background callers), and
   the book readers (`bookDest`, `BookEbookAt`) drop it there, so an older player gets no `ebook`, a
   404 from `/ebook` and no read-along for that book; the list cache keys on it. A library's
@@ -3686,6 +3685,41 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   (queue every library: `Scanner.EnqueueAll`, also the startup scans), `GET /admin/scan-runs`
   (`?library_id=&before=&limit=`, `next_before`) and `GET /admin/scan-runs/{id}` (with the log).
   Codes `invalid_schedule`, `invalid_pattern`, `not_indexable`.
+- **Old-client gates (`auth/contentgate.go`, `X-AudioSilo-Accepts`, server#736; security-critical:
+  scope)**: content an older player would show wrongly is hidden from a client that can't show it. One
+  gate, `auth.Credential.Sees(kind)`, and one constant per kind (`auth.ContentKind`, listed in
+  `ContentKinds`): `podcasts` (podcast libraries, `api.seesPodcasts` -> `catalog.Caller.Podcasts`) and
+  `narration-ebooks` (a book's EPUB made from its narration, `api.withCredential` ->
+  `catalog.WithNarrationEbooks`). Its order: a **cast** token never sees either; the **Bridge** and an
+  **e-reader** token always see a narration EPUB; a **session or API key** sees a kind its accepts list
+  names, whatever its app; then the version rule for our own apps alone, whose released builds can't
+  send a list (`playerAtLeast`: the console and `AudioSilo/dev` yes, `AudioSilo/X.Y.Z` from
+  `PodcastPlayerMinVersion` 2.2.0 / `NarrationEbookPlayerMinVersion` 2.8.0, a pre-release counting as
+  its base version). Anything else (a watch, no header, another app that lists nothing, a list on any
+  other token kind) sees neither. A list opens this gate only, never access: the shares, private shows
+  and a household member's rule apply after it.
+  **The list**: comma-separated kind names, any case (`ParseAccepts`); unknown names are ignored, and
+  only known ones are stored, in `ContentKinds`' order (`tokens.client_accepts`, `0106`). `resolve`
+  keeps it on the token like the app: a request with the header replaces the stored list (an empty or
+  all-unknown one clears it), a request without it (a `?token=` stream or cover, one naming the same app
+  and version) leaves it and goes by it, and one past the bounds (512 bytes, 32 names) counts as not
+  sent, like a malformed `X-AudioSilo-Client`. A stored list **belongs to the app and version that sent
+  it**, kept beside it (`tokens.client_accepts_build`, `ClientInfo.build`, the platform aside;
+  `tokenRow.acceptsFor`): a request naming another and sending no list goes by an empty one, and one
+  naming no app goes by the list of the app the token last named, or one sent with no app named (which is
+  no named app's). So an old web player tab beside an updated one on one token is never served a narration
+  EPUB, nor after a rollback, whose older server moved the token's app and left the list, and another
+  developer's app sends its list again after an update. Two such tabs write no more than their changing
+  app already did. CORS allows the header; `GET /server` names the kinds in a
+  top-level `accepts`, to anyone. The list cache keys on both answers (`listCacheKey`: the scopes carry
+  the podcasts one). `auth.Device.accepts` (`GET /admin/devices` only, not `/me/devices`) shows it on
+  the console's Devices page, for another developer's app only.
+  **A new gate** is a new `ContentKind` in `ContentKinds`, and a `playerMin` case only if a released
+  player already shows it: with none, our players see it by listing it (they send the header from 2.8.0).
+  Add its answer to `listCacheKey` unless the scopes carry it, and its name to the console's `SHOWS_KEYS`
+  (`devices-page.tsx`).
+  Tests: `auth/contentgate_test.go`, `TestPodcastClientGateMatrix`, `api/accepts_test.go`,
+  `store/migration_0106_test.go`.
 - **Sessions, devices, Activity stats (admin redesign Phase 4a, `catalog/sessions.go`,
   `activity.go`, `progress_admin.go`, `auth/devices.go`, `api/handlers_activity.go`)**: players name
   themselves in `X-AudioSilo-Client: <app>[/<version>] [(<platform>)]` (`auth.ParseClient`, strict;
@@ -3693,10 +3727,11 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   same-origin on web). `authenticate` calls `auth.ResolveRequest` (or, for the `?token=` of a book's
   cover or stream with no `Authorization` header, `auth.ResolveCastRequest`; both are `auth.resolve`),
   which records the app (only when
-  the request names one, so a headerless `<audio>` fetch keeps it) and the newest IP on the token, and
-  puts the `auth.Credential` (token id, kind, device id, device name, app; a cast token's book) in the context (`credentialFrom`; every
+  the request names one, so a headerless `<audio>` fetch keeps it), the content kinds it lists (the same
+  way; see Old-client gates) and the newest IP on the token, and
+  puts the `auth.Credential` (token id, kind, device id, device name, app, its kinds; a cast token's book) in the context (`credentialFrom`; every
   context key lives in one iota block in `respond.go`, since the IP key once collided). CORS allows the
-  header (and `Range`, and exposes Retry-After and the OPML counts: see Podcasts). **Sessions are derived from progress saves**
+  header (and `X-AudioSilo-Accepts` and `Range`, and exposes Retry-After and the OPML counts: see Podcasts). **Sessions are derived from progress saves**
   (and, since Track W1, from Sync v2's listen spans at their corrected device times: `recordSpan`, see Listening sync), not from the client-posted
   `listening_history` spans (those arrive only on stop, are dropped offline and carry no device):
   `handlePutProgress` passes every save to `catalog.RecordHeartbeat`, which extends the token's
@@ -4514,9 +4549,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   and restart; a manual or setting-change scan, also one that joined a waiting scheduled or startup job
   (`Job.asked`), still records a failed run, and its alert, naming the cause.
   `catalog.Caller.Podcasts` comes from this request's credential via `api.callerOf(ctx)` and
-  `auth.SeesPodcasts`: Admin console and AudioSilo/dev allowed; released players need
-  `PodcastPlayerMinVersion` (2.2.0, the first with podcast views; numeric X.Y.Z, a pre-release
-  counts as its base version), so 2.1.x and older stay hidden. Stored clients cover headerless media requests.
+  `auth.Credential.Sees` (kind `podcasts`; see Old-client gates).
   The catalog applies this gate before admin shortcuts, on single and multiple library scopes
   and library lists. The console's views of another person (user detail, a progress edit) take
   that person's access under the viewing request's gate. Background callers and cast tokens keep
@@ -5525,8 +5558,8 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   the single sign-on counts the matches when it links (below); the console's field is People > a
   person > Sign-in, not offered for a household member. A user's **last activity** is
   derived from `MAX(tokens.last_seen)` (bumped by authenticated requests in
-  `ResolveRequest`, at most once a minute per token unless the request's address or
-  app changed: `touchInterval`; a cast token's every `CastTouchInterval`, in milliseconds) - there is no
+  `ResolveRequest`, at most once a minute per token unless the request's address,
+  app or list of content kinds changed: `touchInterval`; a cast token's every `CastTouchInterval`, in milliseconds) - there is no
   `last_login` column; don't add one.
 - **Single sign-on, Sign in with OpenID Connect (server#235, capability `oidc`, `internal/oidc`,
   `auth/identities.go`, `api/handlers_oidc.go`, `0077`)**: config `auth.oidc.*` (`config/oidc.go`,

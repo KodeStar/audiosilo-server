@@ -156,7 +156,7 @@ func onlyParams(w http.ResponseWriter, q url.Values, allowed ...string) bool {
 }
 
 // podcastGate answers 403 no_library_access unless the request's client may
-// see podcasts (the old-client gate, auth.SeesPodcasts), no admin bypass.
+// see podcasts (the old-client gate, auth.Credential.Sees), no admin bypass.
 func podcastGate(w http.ResponseWriter, r *http.Request) bool {
 	if !callerOf(r.Context()).Podcasts {
 		writeNoStoreError(w, http.StatusForbidden, "no_library_access", "No access to podcasts.", 0)

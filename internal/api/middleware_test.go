@@ -155,7 +155,7 @@ func TestCORSAllowList(t *testing.T) {
 	if rec.Code != http.StatusNoContent {
 		t.Fatalf("allowed preflight = %d, want 204", rec.Code)
 	}
-	wantCORSList(t, rec.Header(), "Access-Control-Allow-Headers", []string{"Authorization", "Content-Type", "X-AudioSilo-Client", "Range"})
+	wantCORSList(t, rec.Header(), "Access-Control-Allow-Headers", []string{"Authorization", "Content-Type", "X-AudioSilo-Client", "X-AudioSilo-Accepts", "Range"})
 	wantCORSList(t, rec.Header(), "Access-Control-Expose-Headers", corsExposeNames)
 
 	// A non-listed origin gets no CORS grant.

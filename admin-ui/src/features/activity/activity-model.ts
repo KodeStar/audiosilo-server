@@ -333,13 +333,17 @@ export function watchDownload(s: Pick<ListeningSession, 'transcoded' | 'client'>
 }
 
 /**
- * How an app id reads: AudioSilo's own apps ("AudioSilo" from the player,
- * "audiosilo-watch" from the Apple Watch and Wear OS apps, fe#220) as
- * "AudioSilo", the platform saying which; anything else as sent.
+ * Whether an app id is one of AudioSilo's own apps: "AudioSilo" from the player,
+ * "audiosilo-watch" from the Apple Watch and Wear OS apps (fe#220).
  */
-function appLabel(app: string): string {
+export function isOwnApp(app: string): boolean {
   const key = app.toLowerCase();
-  return key === 'audiosilo' || key === WATCH_APP ? 'AudioSilo' : app;
+  return key === 'audiosilo' || key === WATCH_APP;
+}
+
+/** How an app id reads: AudioSilo's own as "AudioSilo", the platform saying which; anything else as sent. */
+function appLabel(app: string): string {
+  return isOwnApp(app) ? 'AudioSilo' : app;
 }
 
 /**

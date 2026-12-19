@@ -995,6 +995,36 @@ describe('devices', () => {
     );
   });
 
+  it("says what another developer's app can show, not our own player", async () => {
+    const other = { app: 'Earmark', version: '1.0.0', platform: 'ios' };
+    const both = ['podcasts', 'narration-ebooks'];
+    mockFetch(
+      routes({
+        'GET /admin/devices': {
+          body: {
+            devices: [
+              device({ accepts: both }),
+              device({ id: 8, name: 'all', client: other, accepts: both }),
+              device({ id: 9, name: 'one', client: other, accepts: ['podcasts', 'later'] }),
+              device({ id: 10, name: 'none', client: other }),
+            ],
+          },
+        },
+      }),
+    );
+    renderApp('/people/devices');
+    expect(
+      await screen.findByText(
+        /^Earmark 1.0.0 · iOS · can show podcasts and ebooks made from the narration · last seen/,
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/^Earmark 1.0.0 · iOS · can show podcasts · last seen/),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/^Earmark 1.0.0 · iOS · last seen/)).toBeInTheDocument();
+    expect(screen.getByText(/^AudioSilo 1.4.2 · iOS · last seen/)).toBeInTheDocument();
+  });
+
   it('has an empty state', async () => {
     mockFetch(routes());
     renderApp('/people/devices');

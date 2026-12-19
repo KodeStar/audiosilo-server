@@ -1,6 +1,9 @@
 {
   "route": "GET /api/v1/server (signed in)",
   "shape": {
+    "accepts": [
+      "string"
+    ],
     "api": "string",
     "auth": {
       "methods": [
