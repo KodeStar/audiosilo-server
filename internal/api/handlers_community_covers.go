@@ -1,10 +1,8 @@
 package api
 
 import (
-	"bytes"
 	"context"
 	"errors"
-	"image"
 	"net/http"
 	"strconv"
 	"sync"
@@ -242,9 +240,10 @@ func (f *communityFlights) do(ctx context.Context, key, rawURL string, retryFail
 }
 
 // lead is fill's thumbnail, run as c's leader for key. The call is finished
-// however fill ends: a panic in it (an image decoder's) is recovered by the
-// HTTP server, and a call it left in flight would hold every later ask for key
-// until its own request ended. Its waiters get errCoverFillPanicked.
+// however fill ends: one left in flight by a panic that something above
+// recovers (net/http, on a request's own goroutine) would hold every later ask
+// for key until its own request ended. Its waiters get errCoverFillPanicked. An
+// image decoder's panic doesn't come this far (media.DecodePanicError).
 func (f *communityFlights) lead(ctx context.Context, key, rawURL string, c *communityCall, fill func() ([]byte, error)) ([]byte, error) {
 	c.err = errCoverFillPanicked // until fill returns
 	defer func() { f.finish(key, rawURL, c, ctx.Err() != nil) }()
@@ -355,7 +354,7 @@ func (a *API) saveMatchCover(ctx context.Context, libraryID int64, path, rawURL 
 // draws from more than its pixels (CMYK, an orientation, a colour profile) would
 // otherwise come back as the same too-large bytes.
 func (a *API) keepableCover(ctx context.Context, data []byte, rawURL string) ([]byte, error) {
-	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	cfg, _, err := media.DecodeImageConfig(data)
 	switch {
 	case err != nil || cfg.Width <= 0 || cfg.Height <= 0:
 		return nil, catalog.ErrUnsupportedImage
