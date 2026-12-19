@@ -892,7 +892,7 @@ func (r *Runner) seriesOf(ctx context.Context, name string, workIDs []string, me
 	}
 	for _, fold := range []func(string) string{
 		func(n string) string { return cmp.Or(match.SeriesKey(n), n) },
-		func(n string) string { return match.SeriesKey(match.NormalizeSeries(n)) },
+		match.LooseSeriesKey,
 	} {
 		want := fold(name)
 		var primaries, variants []string

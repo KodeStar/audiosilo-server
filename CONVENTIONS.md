@@ -773,7 +773,10 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   whose series - the main one (`books.series_key`), or one their `more_series` names
   (`seriesMembers`, over `book_more_series`, migration 0041) - folds to a
   rail/ordering name by `match.SeriesKey`, the console's `seriesKey` - NFKD, case,
-  punctuation and spacing ignored; a book in several series is a candidate in each,
+  punctuation and spacing ignored; or is one of the requested book's own series that a rail is
+  give or take an article or a trailing "Series", keyed as that rail: `meta.SeriesAliases`, by
+  `match.LooseSeriesKey` as in the upcoming job's `seriesOf`, only when no rail or ordering has the
+  name itself, main names before orderings; a book in several series is a candidate in each,
   at its position there) and `meta.PlaceLocal`
   places them: the current work's entry -> the requested book; else the book whose
   work id is known (`Book.work_id`, the shared column `catalog.workIDExpr`, else what

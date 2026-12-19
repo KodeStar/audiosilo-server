@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -275,12 +276,13 @@ func writeLookupFailed(w http.ResponseWriter) {
 // localRails is env's rails placed for the caller (meta.PlaceLocal), and the
 // books it placed them from: the caller's books in every library they reach in
 // a series named like a rail, their main one or another (catalog.SeriesBooks
-// over their UserScopes), and every book whose work key is a rail's work
-// (catalog.WorkBooks: a recording filed in no series, or under another name,
-// as /item finds it, server#412), both in library order. The current
-// work's other recordings, when requested's own work key is that work, are
-// /item's other_recordings (catalog.OtherRecordings), so both name one copy of
-// each recording, the same one (server#413). A book whose work the catalog
+// over their UserScopes), or in requested's own series where that is a rail's
+// give or take an article or "Series" (meta.SeriesAliases), and every book whose
+// work key is a rail's work (catalog.WorkBooks: a recording filed in no series,
+// or under another name, as /item finds it, server#412), both in library order.
+// The current work's other recordings, when requested's own work key is that
+// work, are /item's other_recordings (catalog.OtherRecordings), so both name one
+// copy of each recording, the same one (server#413). A book whose work the catalog
 // doesn't know takes the cache's (meta.Service.WithWorkIDs); one matched in
 // the console holds its own position on a rail that doesn't list its work, as
 // in upcoming (catalog.MatchWorkIDs, meta.LocalBook.Matched), and one with no
@@ -298,7 +300,13 @@ func (a *API) localRails(ctx context.Context, requested *catalog.Book, env *meta
 	if err != nil {
 		return nil, nil, err
 	}
-	books, err := a.cat.SeriesBooks(ctx, scopes, meta.SeriesNames(env.Series))
+	var own []string
+	for _, s := range requested.AllSeries() {
+		own = append(own, s.Name)
+	}
+	aliases := meta.SeriesAliases(env.Series, own)
+	names := slices.AppendSeq(meta.SeriesNames(env.Series), maps.Keys(aliases)) // a key folds to itself
+	books, err := a.cat.SeriesBooks(ctx, scopes, names)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -371,8 +379,10 @@ func (a *API) localRails(ctx context.Context, requested *catalog.Book, env *meta
 	if err != nil {
 		return nil, nil, err
 	}
-	// A book in several series is a candidate in each, at its position there,
-	// and one in none a candidate by its work alone. requested is one too,
+	// A book in several series is a candidate in each, at its position there
+	// (under the rail's key in a series that is one by a looser name, unless it
+	// is numbered in one of that very name too), and one in none a candidate by
+	// its work alone. requested is one too,
 	// outside every series when none named it, so the pick knows its narrator;
 	// its own work id is never read (it is placed on env's work's entry).
 	cands := make([]meta.LocalBook, 0, len(books)+1)
@@ -390,9 +400,18 @@ func (a *API) localRails(ctx context.Context, requested *catalog.Book, env *meta
 			cands = append(cands, cand(&books[i]))
 		}
 		for _, s := range all {
-			c := cand(&books[i])
-			c.SeriesKey, c.SeriesIndex, c.SeriesIndexEnd, c.Titled = s.Key, s.Start, s.End, titled[books[i].ID]
-			cands = append(cands, c)
+			rails, loose := aliases[s.Key]
+			if !loose {
+				rails = []string{s.Key}
+			}
+			for _, key := range rails {
+				if loose && slices.ContainsFunc(all, func(o catalog.SeriesPosition) bool { return o.Key == key }) {
+					continue
+				}
+				c := cand(&books[i])
+				c.SeriesKey, c.SeriesIndex, c.SeriesIndexEnd, c.Titled = key, s.Start, s.End, titled[books[i].ID]
+				cands = append(cands, c)
+			}
 		}
 	}
 	cands = a.meta.WithWorkIDs(ctx, me, cands)

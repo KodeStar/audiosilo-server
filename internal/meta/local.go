@@ -69,6 +69,41 @@ func SeriesNames(rails []MetaSeries) []string {
 	return names
 }
 
+// SeriesAliases is the rails a book's series are by a looser name: for each of
+// names, the book's series, that no rail or ordering goes by (match.SeriesKey),
+// the keys of the rails it equals give or take an article or a trailing "Series"
+// (match.LooseSeriesKey), by its own key. Main names come first, the orderings'
+// only when none matches, as the upcoming job finds a series' community one
+// (seriesOf), so a book is on the rail of the series Upcoming holds it in.
+func SeriesAliases(rails []MetaSeries, names []string) map[string][]string {
+	var mains, orderings []string
+	for _, rail := range rails {
+		mains = append(mains, rail.Name)
+		for _, o := range rail.Orderings {
+			orderings = append(orderings, o.Name)
+		}
+	}
+	out := map[string][]string{}
+	for _, name := range names {
+		key, loose := match.SeriesKey(name), match.LooseSeriesKey(name)
+		exact := func(n string) bool { return match.SeriesKey(n) == key }
+		if loose == "" || slices.ContainsFunc(mains, exact) || slices.ContainsFunc(orderings, exact) {
+			continue
+		}
+		for _, group := range [][]string{mains, orderings} {
+			for _, n := range group {
+				if k := match.SeriesKey(n); match.LooseSeriesKey(n) == loose && !slices.Contains(out[key], k) {
+					out[key] = append(out[key], k)
+				}
+			}
+			if len(out[key]) > 0 {
+				break
+			}
+		}
+	}
+	return out
+}
+
 // WithWorkIDs returns a copy of books, the caller's books for PlaceLocal, with
 // each work id the catalog doesn't know (WorkID "") read from the cache by the
 // book's identifiers (CachedWorkID: memory, else the store; never upstream),
@@ -176,8 +211,9 @@ func RailWorks(rails []MetaSeries) []string {
 //  2. else the book whose work id (Book.work_id, else the cache's) is the entry's;
 //  3. else, in an alternate ordering, the book its main view placed for the
 //     same work, so the two views of one work never disagree;
-//  4. else a book of a local series named like this view (match.SeriesKey)
-//     whose position (LocalBook.SeriesIndex) equals the entry's: a range entry
+//  4. else a book of a local series named like this view (match.SeriesKey; the
+//     caller keys a looser name by the rail it is, SeriesAliases) whose
+//     position (LocalBook.SeriesIndex) equals the entry's: a range entry
 //     ("1-3") holds a book at that same range, and an entry at one number holds
 //     a book at it, else a book whose range starts there (an omnibus of 1-3
 //     owned, entry 1 not). A book only its title numbers (LocalBook.Titled)

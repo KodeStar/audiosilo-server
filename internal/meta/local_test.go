@@ -387,6 +387,38 @@ func TestSeriesNames(t *testing.T) {
 // TestWithWorkIDs: a book the cache knows is placed by its work (here a novella
 // numbered like volume 2 holds no slot), the rest by series index; the books
 // given are not modified.
+func TestSeriesAliases(t *testing.T) {
+	t.Parallel()
+	ordered := func(name string, orderings ...string) MetaSeries {
+		r := named(name, "1")
+		for _, o := range orderings {
+			r.Orderings = append(r.Orderings, MetaSeriesOrdering{Name: o})
+		}
+		return r
+	}
+	for _, tc := range []struct {
+		name  string
+		rails []MetaSeries
+		names []string
+		want  map[string][]string
+	}{
+		{"an article", []MetaSeries{ordered("Saga")}, []string{"The Saga"}, map[string][]string{"thesaga": {"saga"}}},
+		{"a trailing Series", []MetaSeries{ordered("The Saga")}, []string{"Saga Series"}, map[string][]string{"sagaseries": {"thesaga"}}},
+		{"an equal name", []MetaSeries{ordered("the  Sága!")}, []string{"The Saga"}, map[string][]string{}},
+		{"an equal name before a loose one", []MetaSeries{ordered("Saga"), ordered("The Saga")}, []string{"The Saga"}, map[string][]string{}},
+		{"an equal ordering before a loose main name", []MetaSeries{ordered("Saga"), ordered("Other", "The Saga")}, []string{"The Saga"}, map[string][]string{}},
+		{"a main name before an ordering", []MetaSeries{ordered("Other", "Saga Series"), ordered("Saga")}, []string{"The Saga"}, map[string][]string{"thesaga": {"saga"}}},
+		{"an ordering alone", []MetaSeries{ordered("Other", "Saga")}, []string{"The Saga"}, map[string][]string{"thesaga": {"saga"}}},
+		{"two rails", []MetaSeries{ordered("Saga"), ordered("Saga Series")}, []string{"The Saga"}, map[string][]string{"thesaga": {"saga", "sagaseries"}}},
+		{"another series", []MetaSeries{ordered("Saga")}, []string{"Saga Chronicles", "!!", ""}, map[string][]string{}},
+		{"another script", []MetaSeries{ordered("Метро 2033")}, []string{"Сталкер 2033"}, map[string][]string{}},
+	} {
+		if got := SeriesAliases(tc.rails, tc.names); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: SeriesAliases(%q) = %v, want %v", tc.name, tc.names, got, tc.want)
+		}
+	}
+}
+
 func TestWithWorkIDs(t *testing.T) {
 	svc := NewService("http://meta.invalid", nil)
 	cachePut(svc.cache, nsASIN.key("B0NOVELLA"), &Enrichment{Matched: true, Work: &MetaWork{ID: "novella"}}, positiveTTL)

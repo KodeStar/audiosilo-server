@@ -276,6 +276,46 @@ func TestMetaLocalByTitlePosition(t *testing.T) {
 	}
 }
 
+// TestMetaLocalLooseSeriesName: books in the requested book's local series are on
+// the rail that series is give or take an article (meta.SeriesAliases), by their
+// numbers and one matched in the console to a work the rail doesn't list among
+// them, only for a caller who can open them. A book in a series of the rail's own
+// name too is at its number there, and "Saga Chronicles" is another series.
+func TestMetaLocalLooseSeriesName(t *testing.T) {
+	t.Parallel()
+	e := newSagaEnv(t, true,
+		&catalog.Book{RelPath: "Saga/2", Series: "The Saga", SeriesIndex: 2, ASIN: "B0TWO"},
+		&catalog.Book{RelPath: "Dawn (Book 3)", Series: "The Saga"},
+		&catalog.Book{RelPath: "Edition/4", Series: "The Saga", SeriesIndex: 4},
+		&catalog.Book{RelPath: "Chronicles/1", Series: "Saga Chronicles", SeriesIndex: 1},
+	)
+	if err := e.cat.EditBook(t.Context(), e.lib.ID, "Edition/4", catalog.BookEdit{
+		Match: &catalog.MatchAnchor{WorkID: "elsewhere"}, Source: catalog.SourceCommunity}); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"one": "", "two": "Saga/2", "three": "Dawn (Book 3)", "four": "Edition/4"}
+	if got := railLocals(t, e, "Saga/2", e.adminTok); !reflect.DeepEqual(got, want) {
+		t.Fatalf("admin locals = %v, want %v", got, want)
+	}
+	if n := getNext(t, e.testEnv, e.url("next", "Saga/2"), e.adminTok); n.Source != nextCommunity || n.nextPath() != "Dawn (Book 3)" {
+		t.Fatalf("admin next = %s", n.raw)
+	}
+	// Denied: outside the member's grant none of them is placed.
+	want = map[string]string{"one": "", "two": "Saga/2", "three": "", "four": ""}
+	if got := railLocals(t, e, "Saga/2", e.memberTok); !reflect.DeepEqual(got, want) {
+		t.Fatalf("member locals = %v, want %v", got, want)
+	}
+
+	addBooks(t, e.testEnv, e.lib.ID, &catalog.Book{RelPath: "Both", Series: "The Saga", SeriesIndex: 1})
+	if got := railLocals(t, e, "Saga/2", e.adminTok); got["one"] != "Both" {
+		t.Fatalf("locals = %v, want one at Both", got)
+	}
+	setMoreSeries(t, e, "Both", `[{"name":"Saga","position":3}]`)
+	if got := railLocals(t, e, "Saga/2", e.adminTok); got["one"] != "" || got["three"] != "Both" {
+		t.Fatalf("locals = %v, want Both at three alone", got)
+	}
+}
+
 // TestMetaLocalWholeTitle: a book whose whole title is a rail entry's, number
 // included, is at that entry and not at its title's number, in /meta and /next,
 // only for a caller who can open it.
