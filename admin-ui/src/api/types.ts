@@ -318,6 +318,11 @@ export interface Device {
   name: string;
   /** null until the token makes a request naming its app. */
   client: ClientInfo | null;
+  /**
+   * The gated content kinds the app last said it can show (X-AudioSilo-Accepts,
+   * auth.ContentKinds): `podcasts`, `narration-ebooks`; [] for none.
+   */
+  accepts: string[];
   created_at: string;
   last_seen: string | null;
   /** The newest request's address ("" before any). */

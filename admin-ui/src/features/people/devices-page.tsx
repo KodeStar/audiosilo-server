@@ -14,9 +14,10 @@ import { PageHead } from '@/components/page-head';
 import { QueryError } from '@/components/query-error';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { isOwnApp } from '@/features/activity/activity-model';
 import { ClientIcon } from '@/features/activity/client-label';
 import { useClientName } from '@/features/activity/use-client-name';
-import { formatDateTime, formatRelative } from '@/lib/format';
+import { formatDateTime, formatList, formatRelative } from '@/lib/format';
 import { toast } from '@/lib/toast';
 
 /** People > Devices: every paired phone, browser and API key, each of which can be signed out. */
@@ -51,14 +52,39 @@ export function DevicesPage() {
   );
 }
 
+/** The name of each content kind an app can say it shows (Device.accepts). */
+const SHOWS_KEYS = {
+  podcasts: 'devices.shows.podcasts',
+  'narration-ebooks': 'devices.shows.narrationEbooks',
+} as const;
+
 /**
- * Devices as rows: what it is, whose, which app, when and where it was last seen,
- * and Sign out (confirmed; the console's own device can't be signed out here).
+ * What another developer's app says it can show ("can show podcasts"), so an
+ * admin can tell why one lists no podcasts; '' for an app that said nothing and
+ * for our own players, whose version decides it.
+ */
+function useShownKinds() {
+  const { t, i18n } = useTranslation();
+  return (d: Device): string => {
+    if (d.client && isOwnApp(d.client.app)) return '';
+    const kinds = Object.entries(SHOWS_KEYS)
+      .filter(([kind]) => d.accepts.includes(kind))
+      .map(([, key]) => t(key));
+    return kinds.length
+      ? t('devices.shows', { kinds: formatList(kinds, i18n.resolvedLanguage ?? 'en') })
+      : '';
+  };
+}
+
+/**
+ * Devices as rows: what it is, whose, which app and what it says it can show, when
+ * and where it was last seen, and Sign out (confirmed; the console's own device can't be signed out here).
  */
 export function DeviceList({ devices, showPerson }: { devices: Device[]; showPerson: boolean }) {
   const { t, i18n } = useTranslation();
   const lang = i18n.resolvedLanguage ?? 'en';
   const clientName = useClientName();
+  const shownKinds = useShownKinds();
   const [revoking, setRevoking] = useState<Device>();
   return (
     <div className="overflow-hidden rounded-xl border bg-card">
@@ -79,7 +105,7 @@ export function DeviceList({ devices, showPerson }: { devices: Device[]; showPer
                   {d.current ? <Badge variant="brand">{t('devices.current')}</Badge> : null}
                 </span>
                 <span className="text-[12.5px] text-muted-foreground [overflow-wrap:anywhere]">
-                  {[app, seen, d.last_ip ? t('devices.from', { ip: d.last_ip }) : '']
+                  {[app, shownKinds(d), seen, d.last_ip ? t('devices.from', { ip: d.last_ip }) : '']
                     .filter(Boolean)
                     .join(' · ')}
                 </span>
