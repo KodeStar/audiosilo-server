@@ -106,6 +106,16 @@ var suffixes = map[string]bool{
 	"jr": true, "sr": true, "ii": true, "iii": true, "iv": true, "phd": true, "md": true,
 }
 
+// WithoutSuffix is name without a suffix after its last comma: no part of the
+// surname or the given names, so it doesn't stop a "Surname, Given" read
+// (Reversed) of "King, Martin Luther, Jr.".
+func WithoutSuffix(name string) string {
+	if i := strings.LastIndex(name, ","); i >= 0 && suffixes[match.Fold(name[i+1:])] {
+		return strings.TrimSpace(name[:i])
+	}
+	return name
+}
+
 // particles join the word after them in a surname ("Ursula K. Le Guin" files
 // under Le Guin, "Ludwig van Beethoven" under van Beethoven).
 var particles = map[string]bool{
@@ -126,12 +136,7 @@ func SortKey(credit string) string {
 	if len(people) == 0 {
 		return ""
 	}
-	name := people[0]
-	// A suffix after a second comma ("King, Martin Luther, Jr.") is no part of
-	// the surname or the given names, so it doesn't stop a "Surname, Given" read.
-	if i := strings.LastIndex(name, ","); i >= 0 && suffixes[match.Fold(name[i+1:])] {
-		name = strings.TrimSpace(name[:i])
-	}
+	name := WithoutSuffix(people[0])
 	if given, surname, ok := Reversed(name); ok {
 		return match.Fold(surname) + " " + match.Fold(given)
 	}

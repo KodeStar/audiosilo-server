@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kodestar/audiosilo-meta/pkg/model"
 	"github.com/kodestar/audiosilo-server/internal/catalog"
 	"github.com/kodestar/audiosilo-server/internal/meta"
 	"github.com/kodestar/audiosilo-server/internal/names"
@@ -46,7 +47,9 @@ func sharedWith(own []Series, owned []OwnedBook, shared []sharedSeries) []borrow
 			}
 		}
 		for _, a := range sh.authors {
-			b.credits = append(b.credits, creditPeople(a)...)
+			if !model.IsGenericCredit(a) { // a tag's "Various" says nothing of who the work is by
+				b.credits = append(b.credits, creditPeople(a)...)
+			}
 		}
 		out = append(out, b)
 	}
@@ -156,19 +159,34 @@ type person struct {
 // creditPeople is the people an author credit names (names.Split, and a "/"
 // between two, as older tags join several). A credit Split leaves whole though
 // it lists several (one of them a single word: "Jeff Smith, Bob Kinney, Homer") is
-// its names of two words or more. The credit is read composed (NFC), so a name
-// an accent decomposes (a path-derived author on macOS) is still itself.
+// its names of two words or more, but one name with a suffix ("Vonnegut, Kurt,
+// Jr.") is that name. A placeholder ("Various Authors", "Unknown", "N/A":
+// model.IsGenericCredit) beside a name is nobody; as the whole credit it is
+// itself alone, for the works the community credits so ("PAW Patrol", to
+// "unknown"). The credit is read composed (NFC), so a name an accent decomposes
+// (a path-derived author on macOS) is still itself.
 func creditPeople(credit string) []person {
+	if model.IsGenericCredit(credit) { // before any split: "N/A" is no two names
+		return []person{{key: names.PersonKey(credit)}}
+	}
 	var out []person
+	add := func(name string, words int) { // of at least so many words
+		if p := newPerson(name); len(p.words) >= words && !model.IsGenericCredit(name) {
+			out = append(out, p)
+		}
+	}
 	for part := range strings.SplitSeq(norm.NFC.String(credit), "/") {
 		for _, name := range names.Split(part) {
-			if strings.Count(name, ",") < 2 {
-				out = append(out, newPerson(name))
-				continue
-			}
-			for piece := range strings.SplitSeq(name, ",") {
-				if p := newPerson(piece); len(p.words) > 1 {
-					out = append(out, p)
+			one := names.WithoutSuffix(name)
+			_, _, reversed := names.Reversed(one)
+			switch {
+			case strings.Count(name, ",") < 2:
+				add(name, 0)
+			case reversed:
+				add(one, 0)
+			default:
+				for piece := range strings.SplitSeq(name, ",") {
+					add(piece, 2)
 				}
 			}
 		}

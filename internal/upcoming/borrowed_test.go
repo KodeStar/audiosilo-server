@@ -26,6 +26,7 @@ func TestCreditPeople(t *testing.T) {
 		{"Neil Gaiman", "Terry Pratchett/Neil Gaiman", true},
 		{"Bob Kinney", "Jeff Smith, Bob Kinney, Homer", true},
 		{"Gabriel García Márquez", "Gabriel Garci\u0301a Ma\u0301rquez", true},
+		{"Vonnegut, Kurt, Jr.", "Kurt Vonnegut", true},
 
 		{"Jeff Kinney", "Jeff Smith & Bob Kinney", false},
 		{"Jeff Kinney", "Smith, Jeff; Kinney, Bob", false},
@@ -36,6 +37,13 @@ func TestCreditPeople(t *testing.T) {
 		{"Kinney", "Jeff Kinney", false},
 		{"Jeff Kinney", "", false},
 		{"...", "...", false},
+		{"Jeff Kinney", "Jeff Smith, Bob Kinney, Jr.", false},
+		// A placeholder is itself as a whole credit, nobody beside a name.
+		{"Various Authors", "Various authors", true},
+		{"N/A", "n/a", true},
+		{"N/A", "A. N. Other", false},
+		{"Various Authors", "Various Authors & Jeff Kinney", false},
+		{"Jeff Kinney & Unknown Author", "Bob Smith; Unknown Author", false},
 	} {
 		if got, back := sharePerson(creditPeople(tc.a), creditPeople(tc.b)), sharePerson(creditPeople(tc.b), creditPeople(tc.a)); got != tc.want || back != tc.want {
 			t.Errorf("%q and %q share a person = %v, %v the other way; want %v", tc.a, tc.b, got, back, tc.want)

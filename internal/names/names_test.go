@@ -123,6 +123,21 @@ func TestReversed(t *testing.T) {
 	}
 }
 
+func TestWithoutSuffix(t *testing.T) {
+	t.Parallel()
+	for in, want := range map[string]string{
+		"King, Martin Luther, Jr.": "King, Martin Luther",
+		"Kurt Vonnegut, Jr":        "Kurt Vonnegut",
+		"Kinney, Jeff":             "Kinney, Jeff",
+		"Kurt Vonnegut Jr.":        "Kurt Vonnegut Jr.",
+		"":                         "",
+	} {
+		if got := WithoutSuffix(in); got != want {
+			t.Errorf("WithoutSuffix(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestPersonKey(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ a, b string }{
