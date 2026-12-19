@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// The player's seriesTitlePosition table (series-model.test.ts), line for line:
+// The player's seriesTitlePosition table (src/lib/series-title.test.ts), line for line:
 // title, series, position.
 func TestTitlePosition(t *testing.T) {
 	t.Parallel()

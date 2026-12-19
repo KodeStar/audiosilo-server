@@ -95,8 +95,7 @@ const (
 // "Azarinth Healer: A LitRPG Adventure (Book 5)" never names the member at 1
 // of that title. A bare number is never dropped, so "Primal Hunter 15" never
 // names "Primal Hunter 16". The player's series page applies the same rule
-// (audiosilo-frontend src/components/series/series-model.ts,
-// sameSeriesTitle).
+// (audiosilo-frontend src/lib/series-title.ts, sameSeriesTitle).
 func titleMatch(b meta.SeriesTitle, member, pos string, prefixes []string) int {
 	m := meta.ReadSeriesTitle(member, prefixes)
 	switch {

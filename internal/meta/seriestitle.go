@@ -13,9 +13,9 @@ import (
 
 // What a book's title says of its series: the number of its "Book <n>", and
 // what is left of it without the series' name. The player reads titles by the
-// same rules (audiosilo-frontend src/components/series/series-model.ts), with
-// the same test vectors in the same order (TestTitlePosition here, upcoming's
-// TestTitleMatch): change the two together.
+// same rules (audiosilo-frontend src/lib/series-title.ts), with the same test
+// vectors in the same order (series-title.test.ts; TestTitlePosition here,
+// upcoming's TestTitleMatch): change the two together.
 //
 // The scan has its own, stored rule, for a title that begins with the series'
 // name (metadata.PositionInTitle): a book it numbers has an index by now.

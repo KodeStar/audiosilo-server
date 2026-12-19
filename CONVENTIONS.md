@@ -889,16 +889,20 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   `local`): its own series index always, else, for a book in one series, the whole "Book <n>" its title states
   (`meta.TitlePosition`: digits or "one" to "twenty", ending the title or followed only by the series' name, set
   off by a separator or the series' name; none when unclear: "The Jungle Book 2", a range or decimal, another
-  count or an omnibus before it, a title of several parts naming no series of the book's); a book with no known
+  count ("1 of 5", "Era 2") or an omnibus before it, a title of several parts whose last one before the number isn't the
+  book's series, unless the series begins it with one part between: "Star Wars: Dark Force Rising (The Thrawn
+  Trilogy, Book 2)" gives none in "Star Wars"); a book with no known
   work, no match and no index of its own is the first member its title names exactly in the first series naming
   one, else the first it names loosely, held in every series listing it (`titledWorks`, `titleMatch`,
   server#665: exact is equal `match.SeriesKey`s; loose is equal once `meta.ReadSeriesTitle` has cut the series
-  name, with or without "The", from the front as whole words, the "Book <n>" ("Book" a word of its own) and a
+  name, with or without "The", from the front as whole words (before any letter in a script written without
+  spaces), the "Book <n>" ("Book" a word of its own) and a
   series name ending the rest as whole words after another word ("Hard Luck - Diary of a Wimpy Kid, Book 8"),
-  and then only a member at position n or unnumbered, whose own "Book <m>" is n if it has one), but a title that
+  and then only a member at position n or unnumbered, whose own "Book <m>" is n if it has one; a title that is the
+  series and its number alone, "The Primal Hunter: Book Two", matches one that is that number alone), but a title that
   states a position names only members there (unnumbered ones when no series has one there), and one naming none
-  is placed by the number; the player's `series-model.ts` keeps the same rules, with the same vectors in the same
-  order (`TestTitleMatch`, `TestTitlePosition`): change both together); kinds in order preorder (future at the date's own precision,
+  is placed by the number; the player's `src/lib/series-title.ts` keeps the same rules, with the same vectors in
+  the same order (`series-title.test.ts`; `TestTitleMatch`, `TestTitlePosition`): change both together); kinds in order preorder (future at the date's own precision,
   `releaseIsFuture`), released (within `upcoming.window_days`, counted from the date's first day), missing
   (a whole-number interior gap below the highest held, plus the first whole non-preorder slot after it;
   never a fractional position); a work in two series is the first's); `runner.go` is the job; `list.go` the
