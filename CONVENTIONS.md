@@ -39,7 +39,8 @@ every session. CLAUDE.md keeps a one-line index of these topics.
 - **Wire goldens (`internal/api/wire_golden_test.go`, `internal/api/testdata/wire/`, audiosilo#96, server#347)**: the
   shape of each important player envelope (`/server`, the session and pairing envelopes, `/me`, the library
   lists, `/item`, `/chapters`, progress, `/me/listening/sync`, bookmarks, favourites, `/meta`, `/me/upcoming`,
-  `/household/listening`, the e-reader tokens `/me/reader-tokens` and a member's as their owner sees them), produced by the real handlers against seeded envs: each field's JSON type, never a
+  `/household/listening`, the e-reader tokens `/me/reader-tokens` and a member's as their owner sees them, `/admin/modules`,
+  which the player's Add shows page reads for an admin), produced by the real handlers against seeded envs: each field's JSON type, never a
   value, so ids and times never churn it. `TestWireGolden` fails on any change: a field removed or retyped
   breaks shipped clients (CROSS-REPO.md §15), and an addition must show in the diff. After an intended change
   run `go test ./internal/api -run TestWireGolden -update`; the player keeps a copy (`src/api/__wire__/`,

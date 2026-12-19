@@ -1,0 +1,14 @@
+{
+  "route": "GET /api/v1/admin/modules (an admin)",
+  "shape": {
+    "modules": [
+      {
+        "active": "boolean",
+        "bridge_state": "string",
+        "enabled": "boolean",
+        "id": "string",
+        "requires_bridge": "string"
+      }
+    ]
+  }
+}
