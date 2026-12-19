@@ -162,12 +162,12 @@ func findBook(re *regexp.Regexp, title string, prefixes []string) []int {
 // bookCount is the number in findBook's match m of title: its last two groups,
 // the digits or else the spelled number; 0 when neither reads as a number
 // above 0 (or it is past what the player's numbers hold exactly).
-func bookCount(title string, m []int) int {
+func bookCount(title string, m []int) int64 {
 	n := m[len(m)-4:]
 	if n[0] < 0 {
-		return NumberWord(strings.ToLower(title[n[2]:n[3]]))
+		return int64(NumberWord(strings.ToLower(title[n[2]:n[3]])))
 	}
-	count, err := strconv.Atoi(title[n[0]:n[1]])
+	count, err := strconv.ParseInt(title[n[0]:n[1]], 10, 64) // an int may be 32 bits
 	if err != nil || count > 1<<53-1 {
 		return 0
 	}
@@ -206,7 +206,7 @@ func TitlePosition(title, series string) int {
 			return 0
 		}
 	}
-	return bookCount(title, m)
+	return int(bookCount(title, m))
 }
 
 // SeriesTitle is a title as it names one book of a series: its key
@@ -220,7 +220,7 @@ func TitlePosition(title, series string) int {
 // Book" leaves "2", as "The Jungle Book 2" does.
 type SeriesTitle struct {
 	Key, Rest string
-	Book      int
+	Book      int64
 }
 
 // ReadSeriesTitle reads title with the series' names as SeriesPrefixes gives
