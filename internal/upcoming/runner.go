@@ -1160,7 +1160,8 @@ func (r *Runner) classify(ctx context.Context, locals []*localSeries, works map[
 		o := ownSeries{watched: map[string]bool{}, owned: make([]OwnedBook, len(l.books))}
 		for j, b := range l.books {
 			o.owned[j] = OwnedBook{WorkID: works[b.Ref], Matched: b.MatchWorkID != "", Position: b.Position,
-				PositionEnd: b.PositionEnd, Title: b.Title, Series: b.SeriesName, Several: b.Several, Author: b.Author}
+				PositionEnd: b.PositionEnd, Title: b.Title, Series: b.SeriesName, Several: b.Several,
+				Unnumbered: b.Unnumbered, Author: b.Author}
 		}
 		for _, row := range by[seriesKey{l.libraryID, l.key}] {
 			rec, ok := stored[row.SeriesID]

@@ -286,11 +286,12 @@ func writeLookupFailed(w http.ResponseWriter) {
 // doesn't know takes the cache's (meta.Service.WithWorkIDs); one matched in
 // the console holds its own position on a rail that doesn't list its work, as
 // in upcoming (catalog.MatchWorkIDs, meta.LocalBook.Matched), and one with no
-// number of its own sits at its title's "Book <n>" (meta.BookPosition), or at
-// the entry of that whole title (meta.WholeTitleWork). Of a work's several
-// recordings the pick (Local) is by meta's rule, which reads requested's
-// narrator and, only where the pick has a choice (meta.Contested), the caller's
-// progress (catalog.InProgress); the rest ride as LocalOthers.
+// number of its own sits at its title's "Book <n>" (meta.BookPosition; never one
+// whose number an admin cleared, Book.SeriesUnnumbered), or at the entry of that
+// whole title (meta.WholeTitleWork). Of a work's several recordings the pick
+// (Local) is by meta's rule, which reads requested's narrator and, only where
+// the pick has a choice (meta.Contested), the caller's progress
+// (catalog.InProgress); the rest ride as LocalOthers.
 // requested is the book env is for. env is shared and never modified.
 func (a *API) localRails(ctx context.Context, requested *catalog.Book, env *meta.Enrichment) ([]meta.MetaSeries, []catalog.Book, error) {
 	if len(env.Series) == 0 {
@@ -361,7 +362,7 @@ func (a *API) localRails(ctx context.Context, requested *catalog.Book, env *meta
 		if len(positions[b.ID]) > 0 || len(all) == 0 {
 			continue
 		}
-		if n := meta.BookPosition(all[0].Position, b.Title, all[0].Name, len(all) > 1); n > 0 {
+		if n := meta.BookPosition(all[0].Position, b.Title, all[0].Name, len(all) > 1 || b.SeriesUnnumbered); n > 0 {
 			positions[b.ID] = []catalog.SeriesPosition{{Key: cmp.Or(b.SeriesKey, match.SeriesKey(all[0].Name)), Start: n}}
 			titled[b.ID] = true
 		}

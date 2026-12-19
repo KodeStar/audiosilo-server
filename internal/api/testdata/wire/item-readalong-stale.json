@@ -43,6 +43,7 @@
     "rel_path": "string",
     "series": "string",
     "series_index": "number",
+    "series_unnumbered": "boolean",
     "size": "number",
     "title": "string"
   }

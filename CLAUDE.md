@@ -570,7 +570,8 @@ without it both see main series only, as a client that places books by `series_i
 needs. A player `Book` in more than one series carries `series_list` (every series, the
 main one first, with its position in each; omitted otherwise). A position that is a range
 (an omnibus) adds `series_index_end` / an entry's `position_end` (omitempty; `series_index` /
-`position` stay the start).
+`position` stay the start). `series_unnumbered: true` (omitted otherwise) is a number an admin cleared,
+so a client reads none from the title.
 The first page of several series' books in one request (capability `series_books`, the
 player's Series cards) is `GET /libraries/{id}/series/books?name=A&name=B[&limit=N]` ->
 `{"series": [{name, books, next_cursor?}]}` (authed, `browseScope` like `/books`; 400 for no

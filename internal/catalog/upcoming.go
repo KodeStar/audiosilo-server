@@ -23,7 +23,8 @@ import (
 // its recorded community match's work (book_matches, "" for none), which is
 // its work whatever its identifiers say (workIDExpr's rule), with when that
 // match was recorded (MatchedAt: set_at, a catalog timestamp). Several is a
-// book in more than one series (a row for each).
+// book in more than one series (a row for each), Unnumbered one whose number in
+// this series, its main one, an admin cleared (Book.SeriesUnnumbered).
 type UpcomingBook struct {
 	Ref
 	Title       string
@@ -33,6 +34,7 @@ type UpcomingBook struct {
 	Position    float64
 	PositionEnd float64
 	Several     bool
+	Unnumbered  bool
 	ASIN, ISBN  string
 	MatchWorkID string
 	MatchedAt   string
@@ -45,7 +47,7 @@ type UpcomingBook struct {
 // are never read.
 func (c *Catalog) UpcomingBooks(ctx context.Context) ([]UpcomingBook, error) {
 	rows, err := c.db.QueryContext(ctx, `SELECT b.library_id, b.rel_path, b.title, b.author, b.series, b.series_index,
-		       b.series_index_end, b.more_series, b.asin, b.isbn,
+		       b.series_index_end, b.more_series, `+unnumberedExpr("b")+`, b.asin, b.isbn,
 		       COALESCE(`+matchWorkIDExpr("b")+`, ''),
 		       COALESCE((SELECT ma.set_at FROM book_matches ma WHERE ma.library_id = b.library_id AND ma.path = b.rel_path), '')
 		  FROM books b JOIN libraries l ON l.id = b.library_id
@@ -60,7 +62,8 @@ func (c *Catalog) UpcomingBooks(ctx context.Context) ([]UpcomingBook, error) {
 		var ref Ref
 		var title, author, series, more, asin, isbn, matched, matchedAt string
 		var idx, end float64
-		if err := rows.Scan(&ref.LibraryID, &ref.Path, &title, &author, &series, &idx, &end, &more, &asin, &isbn, &matched, &matchedAt); err != nil {
+		var unnumbered bool
+		if err := rows.Scan(&ref.LibraryID, &ref.Path, &title, &author, &series, &idx, &end, &more, &unnumbered, &asin, &isbn, &matched, &matchedAt); err != nil {
 			return nil, err
 		}
 		n := len(out)
@@ -70,7 +73,7 @@ func (c *Catalog) UpcomingBooks(ctx context.Context) ([]UpcomingBook, error) {
 				continue
 			}
 			out = append(out, UpcomingBook{Ref: ref, Title: title, Author: author, SeriesKey: key, SeriesName: s.Name,
-				Position: s.Position, PositionEnd: s.PositionEnd, ASIN: asin, ISBN: isbn,
+				Position: s.Position, PositionEnd: s.PositionEnd, Unnumbered: unnumbered && s.Name == series, ASIN: asin, ISBN: isbn,
 				MatchWorkID: matched, MatchedAt: matchedAt})
 		}
 		if rows := out[n:]; len(rows) > 1 {

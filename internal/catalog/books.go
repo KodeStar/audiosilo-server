@@ -1084,18 +1084,31 @@ func deleteBook(ctx context.Context, tx *sql.Tx, id int64) error {
 }
 
 // bookBaseCols are the books table's own columns a Book reads; bookCols and
-// prefixCols add its community work id.
+// prefixCols add what is worked out beside them: its community work id and
+// whether its number was cleared.
 const bookBaseCols = `id, library_id, rel_path, is_folder, title, author, series, series_key,
 	series_index, series_index_end, more_series, narrator, duration, asin, isbn, cover_path, format, codec, size, mtime,
 	added_at, content_hash, published, has_cover, cover_art, cover_color, attachments_sig,
 	subtitle, publisher, language, abridged, genres, tags, ebook_path, ebook_size, narration_ebook_path, narration_ebook_size`
 
-// bookCols is a Book's columns selected FROM books (unaliased), work_id last.
+// bookCols is a Book's columns selected FROM books (unaliased), work_id and
+// series_unnumbered last.
 var bookCols = prefixCols("books.")
 
 // derivedBookCols is bookCols read off a derived table (a subquery in FROM)
-// that selected prefixCols: the work id is already its work_id column.
-const derivedBookCols = bookBaseCols + `, work_id`
+// that selected prefixCols: the work id is already its work_id column, and the
+// cleared number its series_unnumbered.
+const derivedBookCols = bookBaseCols + `, work_id, series_unnumbered`
+
+// unnumberedExpr is the SQL of whether an admin cleared book t's number in its
+// main series (Book.SeriesUnnumbered): a blank series_index of source edited,
+// never a community match's blank, nor a number simply not known. One
+// primary-key read, of a book in a series with no number alone (the CASE).
+func unnumberedExpr(t string) string {
+	return `CASE WHEN ` + t + `.series <> '' AND ` + t + `.series_index = 0
+		THEN EXISTS(SELECT 1 FROM book_overrides un WHERE un.library_id = ` + t + `.library_id AND un.path = ` + t + `.rel_path
+		   AND un.field = '` + FieldSeriesIndex + `' AND un.value = '' AND un.source = '` + SourceEdited + `') ELSE 0 END`
+}
 
 // workIDExpr is the SQL of a book's community work id, the key its other
 // recordings share (server#241): its recorded match (book_matches: the
@@ -1163,7 +1176,7 @@ func bookDest(ctx context.Context, b *Book) (dest []any, finish func()) {
 			&b.CoverPath, &b.Format, &b.Codec, &b.Size, &b.MTime, &b.AddedAt, &b.ContentHash,
 			&b.Published, &b.HasCover, &art, &color, &attachments,
 			&b.Subtitle, &b.Publisher, &b.Language, &b.Abridged, &genres, &tags, &ebookPath, &ebookSize,
-			&narrationPath, &narrationSize, &b.WorkID},
+			&narrationPath, &narrationSize, &b.WorkID, &b.SeriesUnnumbered},
 		func() {
 			b.Ebook = effectiveEbook(ebookPath, ebookSize, narrationPath, narrationSize, NarrationEbooksVisible(ctx))
 			b.Genres, b.Tags = ParseLabels(genres), ParseLabels(tags)

@@ -145,6 +145,35 @@ func TestRunnerTitlePositionHolds(t *testing.T) {
 	}
 }
 
+// A book whose number an admin cleared holds no volume by its title's, so that
+// volume is missing again at the next run, until the edit is reverted.
+func TestRunnerClearedNumberHoldsNothing(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.wimpy("2013")
+	f.book(t, f.lib, "Diary of a Wimpy Kid", 7, "A7", "w7")
+	f.plain(t, f.lib, "Wimpy/8", "Untitled (Book Eight)", "Diary of a Wimpy Kid", 8)
+	for _, step := range []struct {
+		name string
+		edit catalog.BookEdit
+		want string
+	}{
+		{"cleared", catalog.BookEdit{Set: map[string]string{catalog.FieldSeriesIndex: ""}}, "w8"},
+		{"reverted", catalog.BookEdit{Revert: []string{catalog.FieldSeriesIndex}}, "w9"},
+		{"blanked by a match", catalog.BookEdit{Set: map[string]string{catalog.FieldSeriesIndex: ""}, Source: catalog.SourceCommunity}, "w9"},
+	} {
+		if err := f.cat.EditBook(context.Background(), f.lib.ID, "Wimpy/8", step.edit); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.run(t); err != nil {
+			t.Fatal(err)
+		}
+		if got := f.listed(t, catalog.Scope{LibraryID: f.lib.ID, AllowAll: true}); !slices.Equal(got, []string{step.want}) {
+			t.Fatalf("%s: listed %v, want %s", step.name, got, step.want)
+		}
+	}
+}
+
 // A title's number that differs from its known work's place (a publisher
 // counting otherwise) proves nothing of the series: a copy elsewhere still holds
 // the work its title names there, and none by its position.
