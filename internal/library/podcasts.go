@@ -202,45 +202,41 @@ func (s *Scanner) CheckPodcastRoot(ctx context.Context, lib catalog.Library) err
 	}
 	walk, cancel := context.WithTimeout(ctx, podcastRootTime)
 	defer cancel()
-	if audioOutsideShows(s.podcastLooks(walk), lib.Root, podcastRootEntries) {
+	limit := podcastRootEntries
+	if audioOutsideShows(s.podcastLooks(walk), lib.Root, 0, &limit) {
 		return ErrFolderHasBooks
 	}
 	return ctx.Err()
 }
 
-// audioOutsideShows is CheckPodcastRoot's walk: whether root holds an audio
-// file discovery would read (isAudioEntry: none hidden, no .audiosilo) outside
-// its show folders, looking at no more than limit entries. The folders nearest
-// the root are listed first, where the audio of most layouts is. Links to
-// folders are not followed, as a scan doesn't, and a file system's own folders
-// (a NAS's recycle bin) are passed over.
-func audioOutsideShows(l podcastLooks, root string, limit int) bool {
-	level := []string{root}
-	for depth := 0; depth <= podcastRootDepth && len(level) > 0; depth++ {
-		var next []string
-		for _, dir := range level {
-			if l.ctx.Err() != nil {
-				return false
-			}
-			entries, _ := l.readDir(dir) // what was listed before an error counts
-			if depth == 1 && slices.ContainsFunc(entries, func(e fs.DirEntry) bool { return e.Name() == "feed.json" && !e.IsDir() }) {
-				continue
-			}
-			for _, e := range entries {
-				if limit--; limit < 0 {
-					return false
-				}
-				if isAudioEntry(e, "", nil) {
-					return true
-				}
-				if e.IsDir() && !isHidden(e.Name()) && !isFileSystemFolder(e.Name()) {
-					next = append(next, filepath.Join(dir, e.Name()))
-				}
-			}
-		}
-		level = next
+// audioOutsideShows is CheckPodcastRoot's walk: whether dir, depth folders below
+// the root, holds an audio file discovery would read (isAudioEntry: none hidden,
+// no .audiosilo) outside the root's show folders, looking at no more than *limit
+// entries. A folder's own files come before its folders, and those are looked
+// into one at a time, so an author and title layout is known by its first book
+// rather than after every author is listed (a listing each, on a share). Links
+// to folders are not followed, as a scan doesn't, and a file system's own
+// folders (a NAS's recycle bin) are passed over.
+func audioOutsideShows(l podcastLooks, dir string, depth int, limit *int) bool {
+	if depth > podcastRootDepth || *limit <= 0 || l.ctx.Err() != nil {
+		return false
 	}
-	return false
+	entries, _ := l.readDir(dir) // what was listed before an error counts
+	if depth == 1 && slices.ContainsFunc(entries, func(e fs.DirEntry) bool { return e.Name() == "feed.json" && !e.IsDir() }) {
+		return false
+	}
+	for _, e := range entries {
+		if *limit--; *limit < 0 {
+			return false
+		}
+		if isAudioEntry(e, "", nil) {
+			return true
+		}
+	}
+	return slices.ContainsFunc(entries, func(e fs.DirEntry) bool {
+		return e.IsDir() && !isHidden(e.Name()) && !isFileSystemFolder(e.Name()) &&
+			audioOutsideShows(l, filepath.Join(dir, e.Name()), depth+1, limit)
+	})
 }
 
 // IndexPodcastPath is the Bridge's targeted rescan. Only show folders and an

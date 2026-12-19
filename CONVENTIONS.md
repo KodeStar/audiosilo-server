@@ -4439,7 +4439,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   created on, or moved to, a folder that holds audio outside its show folders (a top-level folder with a `feed.json`)
   is 409 `folder_has_books`, nothing changed (`Scanner.CheckPodcastRoot`, server#179): an audiobook folder picked by
   mistake. A folder that overlaps another library's is `root_overlaps` whatever it holds (`catalog.CheckLibraryRoot`,
-  read before the walk and again by the write). The walk lists the nearest folders first, at
+  read before the walk and again by the write). The walk takes a folder's files, then its folders one at a time, at
   most 4 deep, 10,000 entries and 5 s, passes over hidden names
   and a file system's own folders, and refuses only on audio it saw: an empty, missing, unreadable or unanswered
   folder is taken as before. Only a new root is checked (`sameRoot`), so a library stays editable whatever its folder

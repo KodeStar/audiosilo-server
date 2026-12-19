@@ -72,9 +72,19 @@ func TestCheckPodcastRootUnreadAndBounds(t *testing.T) {
 		t.Errorf("a missing folder: %v", err)
 	}
 	writeFiles(t, root, "a.txt", "b.txt", "Author/Book.m4b")
+	seen := func(root string, limit int) bool {
+		return audioOutsideShows(s.podcastLooks(t.Context()), root, 0, &limit)
+	}
 	// Three entries at the root, then the book's: the fourth is past a limit of 3.
-	if l := s.podcastLooks(t.Context()); audioOutsideShows(l, root, 3) || !audioOutsideShows(l, root, 4) {
+	if seen(root, 3) || !seen(root, 4) {
 		t.Error("the walk does not stop at its limit of entries")
+	}
+	// Three authors, then the first one's title and its book: the other two
+	// authors are never listed.
+	many := t.TempDir()
+	writeFiles(t, many, "A/Title/Book.m4b", "B/Title/Book.m4b", "C/Title/Book.m4b")
+	if seen(many, 4) || !seen(many, 5) {
+		t.Error("the walk lists every author before the first one's book")
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
