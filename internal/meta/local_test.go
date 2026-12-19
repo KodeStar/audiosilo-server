@@ -222,6 +222,15 @@ func TestPlaceLocalWholeTitle(t *testing.T) {
 	if got := locals(out.Orderings[0].Works); !reflect.DeepEqual(got, []string{"", "L"}) {
 		t.Errorf("ordering locals = %q", got)
 	}
+
+	// One that lists a second work of that title keeps the book where the main
+	// view has it, not at its number as well.
+	main = entries(named("S", "1", "one@1", "lion@7"), "One", lion)
+	main.Orderings = []MetaSeriesOrdering{{Name: "S", Works: twice("three@3", "twin@9").Works}}
+	out = PlaceLocal([]MetaSeries{main}, "one", MetaLocal{LibraryID: 1, Path: "S/1"}, []LocalBook{titled("L", lion, 3)})[0]
+	if got := locals(out.Orderings[0].Works); !reflect.DeepEqual(got, []string{"S/1", "", "L", ""}) {
+		t.Errorf("ordering with two works locals = %q", got)
+	}
 }
 
 func TestPlaceLocalFoldedSeriesNames(t *testing.T) {

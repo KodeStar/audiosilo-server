@@ -360,6 +360,19 @@ func (p *placer) view(works []MetaSeriesWork, name string, mains map[string]plac
 			return w != "" && w != id && listed(w)
 		})
 	}
+	// Nor is one only its title numbers that an entry here takes from the main
+	// view (rule 3): its title may name one work there and, of several here, none.
+	inMains := func(b LocalBook) bool {
+		for id, pl := range mains {
+			if pl.local == b.MetaLocal && listed(id) {
+				return true
+			}
+		}
+		return false
+	}
+	if len(mains) > 0 && slices.ContainsFunc(byIndex, func(b LocalBook) bool { return b.Titled }) {
+		byIndex = slices.DeleteFunc(slices.Clone(byIndex), func(b LocalBook) bool { return b.Titled && inMains(b) })
+	}
 	out := make([]MetaSeriesWork, len(works))
 	placed := map[string]placement{}
 	for i, w := range works {
