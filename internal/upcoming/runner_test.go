@@ -226,9 +226,15 @@ func (f *fixture) announcedIDs() []string {
 // work.
 func (f *fixture) book(t *testing.T, lib *catalog.Library, series string, pos float64, asin, work string) {
 	t.Helper()
+	f.bookBy(t, lib, series, pos, asin, work, "A")
+}
+
+// bookBy is book with the book's author credit.
+func (f *fixture) bookBy(t *testing.T, lib *catalog.Library, series string, pos float64, asin, work, author string) {
+	t.Helper()
 	path := fmt.Sprintf("%s/%v", series, pos)
 	if _, err := f.cat.UpsertBook(context.Background(), &catalog.Book{LibraryID: lib.ID, RelPath: path, Title: path,
-		Author: "A", Series: series, SeriesIndex: pos, ASIN: asin, AddedAt: "2020-01-01"}); err != nil {
+		Author: author, Series: series, SeriesIndex: pos, ASIN: asin, AddedAt: "2020-01-01"}); err != nil {
 		t.Fatal(err)
 	}
 	f.md.works[asin] = work

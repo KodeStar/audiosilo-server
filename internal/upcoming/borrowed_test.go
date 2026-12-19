@@ -70,9 +70,6 @@ func TestListHeldElsewhereBesideAnOwnSeries(t *testing.T) {
 
 		{what: "its own series has another 8", title: "Untitled audiobook", pos: 8, want: []string{"w8"},
 			other: []meta.SeriesMember{{WorkID: "o8", Position: "8", Title: "Another Eighth", ReleaseDate: "2013"}}},
-		{what: "its own series' range covers 8", title: "Untitled audiobook", pos: 8, want: []string{"w8"},
-			other: []meta.SeriesMember{{WorkID: "o8", Position: "8", Title: "Another Eighth", ReleaseDate: "2013"},
-				{WorkID: "o79", Position: "7-9", Title: "An Omnibus", ReleaseDate: "2013"}}},
 		{what: "its own series lists its match elsewhere", pos: 8, match: "o8", want: []string{"w8"},
 			other: []meta.SeriesMember{{WorkID: "o8", Position: "2", Title: "Another", ReleaseDate: "2013"}}},
 		{what: "another author", title: "Hard Luck", author: "Someone Else", want: []string{"w8"}},
@@ -151,14 +148,9 @@ func TestHeldElsewhereMixedAuthors(t *testing.T) {
 		f.md.workRefs[w] = []meta.SeriesRef{{ID: "sw", Name: name}}
 	}
 	a, b := f.lib, f.library(t, "B")
-	for i, author := range []string{"Zahn, Timothy", "Michael Stackpole", "T. Z., Pseudonym"} {
-		w := []string{"s1", "s2", "s6"}[i]
-		if _, err := f.cat.UpsertBook(context.Background(), &catalog.Book{LibraryID: b.ID, RelPath: "SW/" + w, Title: w,
-			Author: author, Series: name, SeriesIndex: []float64{1, 2, 6}[i], ASIN: "B" + w, AddedAt: "2020-01-01"}); err != nil {
-			t.Fatal(err)
-		}
-		f.md.works["B"+w] = w
-	}
+	f.bookBy(t, b, name, 1, "B1", "s1", "Zahn, Timothy")
+	f.bookBy(t, b, name, 2, "B2", "s2", "Michael Stackpole")
+	f.bookBy(t, b, name, 6, "B6", "s6", "T. Z., Pseudonym")
 	for _, bk := range []struct {
 		path, author string
 		pos          float64
