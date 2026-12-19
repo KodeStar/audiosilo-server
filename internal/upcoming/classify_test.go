@@ -2,6 +2,7 @@ package upcoming
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -441,14 +442,14 @@ func TestClassifyTitleBookNumber(t *testing.T) {
 	// Without a member at 5, the unnumbered one is.
 	numbered.Members = numbered.Members[:2]
 	check(t, classified([]Series{numbered}, []OwnedBook{four, five}, now, 90))
-	// An exact title never moves the book off its number.
+	// A member's whole title, number included, is that member wherever it sits.
 	other := Series{ID: "ah", Name: "Azarinth Healer", Members: []catalog.MetaSeriesMember{
 		{WorkID: "w3", Position: "3", Title: five.Title, ReleaseDate: "2026-10-01"},
 		{WorkID: "w5", Position: "5", Title: "Azarinth Healer: Book Five", ReleaseDate: "2026-10-01"},
 	}}
-	check(t, classified([]Series{other}, []OwnedBook{five}, now, 90), "w3=released")
-	// Nor does an unnumbered member it names in an earlier series, when a later
-	// one has a member at 5.
+	check(t, classified([]Series{other}, []OwnedBook{five}, now, 90), "w5=released")
+	// An unnumbered member it names only loosely in an earlier series never
+	// takes it from a later one's member at 5.
 	unnumbered := Series{ID: "lr", Name: "LitRPG Adventures", Members: []catalog.MetaSeriesMember{
 		{WorkID: "x", Title: "A LitRPG Adventure", ReleaseDate: "2026-10-03"},
 	}}
@@ -469,6 +470,49 @@ func TestClassifyTitleBookNumber(t *testing.T) {
 		{WorkID: "w5", Position: "5", Title: origins.Title, ReleaseDate: "2026-10-01"},
 	}}
 	check(t, classified([]Series{both}, []OwnedBook{origins}, now, 90), "u=released")
+}
+
+// A member's whole title, "Book <n>" included, is that member whatever number
+// it sits at: the number may be a sub-series'. The player's "places a book at
+// the work of its whole title" (series-model.test.ts), case for case.
+func TestClassifyWholeTitle(t *testing.T) {
+	t.Parallel()
+	lion, vampire := "The Lion Mistress: Book 3", "Vampire Bound: Book One"
+	for _, tc := range []struct {
+		name, title string
+		index       float64
+		members     []string // "position|title"
+		want        string   // the position of the member held
+	}{
+		{"another number than its place", lion, 0, []string{"3|The Forever King", "7|" + lion}, "7"},
+		{"a sub-series' number, spelled", vampire, 0, []string{"1|Blood Bound", "7|" + vampire}, "7"},
+		{"the title loosely spelled", "The Lion Mistress (Book 3)", 0, []string{"3|The Forever King", "7|" + lion}, "7"},
+		{"a range", "Shift: Bear Bites, Book 5", 0, []string{"1-5|Shift: Bear Bites, Book 5", "6|Claw"}, "1-5"},
+		{"not the whole title", "Hard Luck (Book 9)", 0, []string{"8|Hard Luck", "9|The Long Haul"}, "9"},
+		{"two works, one at the number", lion, 0, []string{"3|" + lion, "7|" + lion}, "3"},
+		{"two works, the later at the number", lion, 0, []string{"2|" + lion, "3|" + lion}, "3"},
+		{"two works, neither at the number", lion, 0, []string{"3|The Forever King", "7|" + lion, "9|" + lion}, "3"},
+		{"its own index", lion, 3, []string{"3|The Forever King", "7|" + lion}, "3"},
+	} {
+		s := Series{ID: "s", Name: "The Series"}
+		for _, m := range tc.members {
+			pos, title, _ := strings.Cut(m, "|")
+			s.Members = append(s.Members, catalog.MetaSeriesMember{WorkID: pos, Position: pos, Title: title, ReleaseDate: "2015"})
+		}
+		book := OwnedBook{Title: tc.title, Series: s.Name, Position: tc.index}
+		if _, held := Classify([]Series{s}, []OwnedBook{book}, now, 90); !slices.Equal(held[0], []string{tc.want}) {
+			t.Errorf("%s: %q holds %v, want %s", tc.name, tc.title, held[0], tc.want)
+		}
+	}
+
+	// A later series' member of the whole title comes before one at the number in
+	// the first; a work both list is one work, not two of that title.
+	first := Series{ID: "a", Name: "The Series", Members: []catalog.MetaSeriesMember{{WorkID: "w3", Position: "3", Title: "The Forever King"}}}
+	second := Series{ID: "b", Name: "The Series", Members: []catalog.MetaSeriesMember{{WorkID: "lion", Position: "7", Title: lion}}}
+	third := Series{ID: "c", Name: "The Series", Members: []catalog.MetaSeriesMember{{WorkID: "lion", Position: "9", Title: lion}}}
+	if _, held := Classify([]Series{first, second, third}, []OwnedBook{{Title: lion, Series: "The Series"}}, now, 90); !slices.Equal(held[0], []string{"lion"}) {
+		t.Errorf("over three series: holds %v, want [lion]", held[0])
+	}
 }
 
 // A book with no number of its own sits at its title's "Book <n>"

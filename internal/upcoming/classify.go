@@ -8,6 +8,7 @@ import (
 
 	"github.com/kodestar/audiosilo-server/internal/catalog"
 	"github.com/kodestar/audiosilo-server/internal/meta"
+	"github.com/kodestar/audiosilo-server/pkg/match"
 )
 
 // What a local series lacks, worked out from the community series it is (pure:
@@ -32,10 +33,11 @@ import (
 // work the series lists unnumbered is listed, so holds no slot. A book with
 // neither a known work, a console match nor a position of its own (a book added
 // since the upgrade, before anything matched it) is the first member its title
-// names (titledWorks, server#665: an exact title before a loose one, never a
-// member at another number than the title's own), held as a known work is, and
-// holds its title's position only when it names none: this fallback is
-// Upcoming's and the series page's, not PlaceLocal's. A range (a box set) is
+// names (titledWorks, server#665: an exact title before a loose one, and only
+// an exact one at another number than the title's own), held as a known work
+// is, and holds its title's position only when it names none. Of this fallback
+// PlaceLocal has only the exact title with a number in it, the series page all
+// of it. A range (a box set) is
 // held too when every volume inside it is, one book each. Entries are the
 // console's railEntries: one per position, the first member there, and a range
 // entry ("1-3", an omnibus) only on a rail that numbers none of the books
@@ -238,10 +240,13 @@ func Classify(series []Series, owned []OwnedBook, now time.Time, window int) (it
 // exactly (titleMatch) in the first series naming one, else the first it
 // names loosely, so a book is one work in every series (as a work two series
 // list is the first's), never a different member in each, and a series that
-// lists that work holds it too. A title that states a position (place) names
-// only members there, or, when no series has one there, unnumbered ones: the
-// number places the book as an index does, and a name at the same place only
-// says which work it is.
+// lists that work holds it too. A title that states a position (place) and is a
+// member's whole title, number included, is that member wherever it sits, its
+// number a sub-series'; of several works of that title it is the one at the
+// position, else none (meta.WholeTitleWork, over every series). Any other title
+// stating one names only members there, or, when no series has one there,
+// unnumbered ones: the number places the book as an index does, and a name at
+// the same place only says which work it is.
 func titledWorks(series []Series, owned []OwnedBook) []string {
 	out := make([]string, len(owned))
 	for i, b := range owned {
@@ -249,6 +254,12 @@ func titledWorks(series []Series, owned []OwnedBook) []string {
 			continue
 		}
 		at, stated := b.place()
+		if stated {
+			if whole := wholeTitled(series, b.Title); len(whole) > 0 {
+				out[i] = meta.WholeTitleWork(whole, at.start)
+				continue
+			}
+		}
 		there := func(m catalog.MetaSeriesMember) bool {
 			sp, ok := parseSpan(m.Position)
 			return ok && sp.at(at.start)
@@ -277,6 +288,20 @@ func titledWorks(series []Series, owned []OwnedBook) []string {
 			}
 		}
 		out[i] = work
+	}
+	return out
+}
+
+// wholeTitled is the series' members whose whole title is title.
+func wholeTitled(series []Series, title string) []meta.TitledWork {
+	key := match.SeriesKey(title)
+	var out []meta.TitledWork
+	for _, s := range series {
+		for _, m := range s.Members {
+			if m.WorkID != "" && match.SeriesKey(m.Title) == key {
+				out = append(out, meta.TitledWork{ID: m.WorkID, Position: m.Position})
+			}
+		}
 	}
 	return out
 }

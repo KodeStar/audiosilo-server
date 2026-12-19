@@ -36,6 +36,29 @@ func BookPosition(index float64, title, series string, several bool) float64 {
 	return float64(TitlePosition(title, series))
 }
 
+// TitledWork is a series work whose whole title is a book's own (equal
+// match.SeriesKeys, the "Book <n>" in them): its id and position there.
+type TitledWork struct{ ID, Position string }
+
+// WholeTitleWork is which of named, the works of a book's whole title, is the
+// book, n the place that title states: the only one, wherever it sits ("The Lion
+// Mistress: Book 3" is number 7 of The Eburosi Chronicles, the 3 its trilogy's),
+// of several the one at n, else "" (the title doesn't say which).
+func WholeTitleWork(named []TitledWork, n float64) string {
+	if len(named) == 0 {
+		return ""
+	}
+	if !slices.ContainsFunc(named, func(w TitledWork) bool { return w.ID != named[0].ID }) {
+		return named[0].ID
+	}
+	for _, w := range named {
+		if start, end, ok := ParseSpan(w.Position); ok && SamePosition(start, n) && SamePosition(end, n) {
+			return w.ID
+		}
+	}
+	return ""
+}
+
 // numberWords are the numbers a title spells out, from one.
 var numberWords = []string{"one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
 	"eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen", "twenty"}

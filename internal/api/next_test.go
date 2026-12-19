@@ -25,6 +25,12 @@ import (
 // upstream outage and anything else is unmatched.
 func sagaMetaserve(t *testing.T) *httptest.Server {
 	t.Helper()
+	return sagaMetaserveThree(t, "Three")
+}
+
+// sagaMetaserveThree is sagaMetaserve with book 3 titled three.
+func sagaMetaserveThree(t *testing.T, three string) *httptest.Server {
+	t.Helper()
 	works := map[string]string{"B0ONE": "one", "B0TWO": "two", "B0THREE": "three", "B0FOUR": "four"}
 	positions := map[string]string{"one": "1", "two": "2", "three": "3", "four": "4"}
 	mux := http.NewServeMux()
@@ -53,7 +59,7 @@ func sagaMetaserve(t *testing.T) *httptest.Server {
 		_, _ = w.Write([]byte(`{"id":"saga","name":"Saga","authors":[],"works":[` +
 			`{"position":"1","work":{"id":"one","title":"One","authors":[]}},` +
 			`{"position":"2","work":{"id":"two","title":"Two","authors":[]}},` +
-			`{"position":"3","work":{"id":"three","title":"Three","authors":[]}},` +
+			`{"position":"3","work":{"id":"three","title":"` + three + `","authors":[]}},` +
 			`{"position":"4","work":{"id":"four","title":"Four","authors":[]}}]}`))
 	})
 	mock := httptest.NewServer(mux)
@@ -267,6 +273,27 @@ func TestMetaLocalByTitlePosition(t *testing.T) {
 	}
 	if n := getNext(t, e.testEnv, e.url("next", "Saga/2"), e.memberTok); n.Next != nil || strings.Contains(n.raw, "Book Three") {
 		t.Fatalf("member next = %s", n.raw)
+	}
+}
+
+// TestMetaLocalWholeTitle: a book whose whole title is a rail entry's, number
+// included, is at that entry and not at its title's number, in /meta and /next,
+// only for a caller who can open it.
+func TestMetaLocalWholeTitle(t *testing.T) {
+	t.Parallel()
+	e := newLibraryEnv(t, sagaMetaserveThree(t, "Dawn: Book 4"), true,
+		&catalog.Book{RelPath: "Saga/2", Series: "Saga", SeriesIndex: 2, ASIN: "B0TWO"},
+		&catalog.Book{RelPath: "Dawn (Book 4)", Series: "Saga"},
+	)
+	want := map[string]string{"one": "", "two": "Saga/2", "three": "Dawn (Book 4)", "four": ""}
+	if got := railLocals(t, e, "Saga/2", e.adminTok); !reflect.DeepEqual(got, want) {
+		t.Fatalf("admin locals = %v, want %v", got, want)
+	}
+	if n := getNext(t, e.testEnv, e.url("next", "Saga/2"), e.adminTok); n.Source != nextCommunity || n.nextPath() != "Dawn (Book 4)" {
+		t.Fatalf("admin next = %s", n.raw)
+	}
+	if got := railLocals(t, e, "Saga/2", e.memberTok); got["three"] != "" {
+		t.Fatalf("member locals = %v, want three unplaced", got)
 	}
 }
 

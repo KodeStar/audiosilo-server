@@ -34,9 +34,10 @@ type LocalBook struct {
 	SeriesKey      string
 	SeriesIndex    float64
 	SeriesIndexEnd float64
-	// Titled: SeriesIndex is the title's "Book <n>", so a book whose own index
-	// is that number comes before this one.
-	Titled     bool
+	// Title is set when SeriesIndex is this title's "Book <n>": a book whose own
+	// index is that number comes before this one, and an entry of this whole
+	// title is this book, wherever it sits (WholeTitleWork).
+	Title      string
 	ASIN, ISBN string
 	WorkID     string
 	// Matched: WorkID is the book's recorded console match's, so on a view
@@ -178,8 +179,10 @@ func RailWorks(rails []MetaSeries) []string {
 //     whose position (LocalBook.SeriesIndex) equals the entry's: a range entry
 //     ("1-3") holds a book at that same range, and an entry at one number holds
 //     a book at it, else a book whose range starts there (an omnibus of 1-3
-//     owned, entry 1 not). A book at its own index comes before one only its
-//     title numbers (LocalBook.Titled), whichever the pick's order puts first.
+//     owned, entry 1 not). A book only its title numbers (LocalBook.Title)
+//     comes after one at its own index, whichever the pick's order puts first,
+//     and when its whole title is an entry's, number included, it is at that
+//     entry instead, wherever it sits (WholeTitleWork).
 //
 // A book whose work id is known is placed by that id only, never by its index:
 // a book that is another work (a novella numbered like the next volume) holds
@@ -344,10 +347,15 @@ func (p *placer) view(works []MetaSeriesWork, name string, mains map[string]plac
 	if slices.ContainsFunc(byIndex, func(b LocalBook) bool { return b.WorkID != "" }) {
 		byIndex = slices.DeleteFunc(slices.Clone(byIndex), func(b LocalBook) bool { return b.WorkID != "" && listed(b.WorkID) })
 	}
-	if len(mains) > 0 && len(p.matched) > 0 {
+	// Nor is one whose whole title is one of this view's works' (wholeTitles).
+	titled := wholeTitles(works, byIndex)
+	if len(mains) > 0 && len(p.matched)+len(titled) > 0 {
 		mains = maps.Clone(mains)
 		maps.DeleteFunc(mains, func(id string, pl placement) bool {
 			w, ok := p.matched[pl.local]
+			if !ok {
+				w, ok = titled[pl.local]
+			}
 			return ok && w != id && listed(w)
 		})
 	}
@@ -355,7 +363,7 @@ func (p *placer) view(works []MetaSeriesWork, name string, mains map[string]plac
 	placed := map[string]placement{}
 	for i, w := range works {
 		out[i] = w
-		pl, ok := p.place(w, byIndex, mains)
+		pl, ok := p.place(w, byIndex, titled, mains)
 		if !ok {
 			continue
 		}
@@ -368,8 +376,35 @@ func (p *placer) view(works []MetaSeriesWork, name string, mains map[string]plac
 	return out, placed
 }
 
-// place is the books for one entry, by PlaceLocal's rules.
-func (p *placer) place(w MetaSeriesWork, byIndex []LocalBook, mains map[string]placement) (placement, bool) {
+// wholeTitles is the work each of books (a view's, by index) is by its whole
+// title (LocalBook.Title, WholeTitleWork); only those that are one, never one
+// matched to another work (as upcoming's titledWorks).
+func wholeTitles(works []MetaSeriesWork, books []LocalBook) map[MetaLocal]string {
+	var byTitle map[string][]TitledWork // read only when a book has a title
+	out := map[MetaLocal]string{}
+	for _, b := range books {
+		if b.Title == "" || b.WorkID != "" {
+			continue
+		}
+		if byTitle == nil {
+			byTitle = map[string][]TitledWork{}
+			for _, w := range works {
+				if w.ID != "" {
+					k := match.SeriesKey(w.Title)
+					byTitle[k] = append(byTitle[k], TitledWork{ID: w.ID, Position: w.Position})
+				}
+			}
+		}
+		if id := WholeTitleWork(byTitle[match.SeriesKey(b.Title)], b.SeriesIndex); id != "" {
+			out[b.MetaLocal] = id
+		}
+	}
+	return out
+}
+
+// place is the books for one entry, by PlaceLocal's rules; titled is
+// wholeTitles' work of each book in byIndex that has one.
+func (p *placer) place(w MetaSeriesWork, byIndex []LocalBook, titled map[MetaLocal]string, mains map[string]placement) (placement, bool) {
 	if w.ID != "" {
 		if w.ID == p.current {
 			var others []MetaLocal
@@ -385,28 +420,32 @@ func (p *placer) place(w MetaSeriesWork, byIndex []LocalBook, mains map[string]p
 			return pl, true
 		}
 	}
-	start, end, ok := ParseSpan(w.Position)
-	if !ok {
-		return placement{}, false
-	}
-	// A book at exactly this place by its own index, else by its title, else (a
-	// single entry) the first omnibus starting there.
-	var titled, omnibus *MetaLocal
+	start, end, numbered := ParseSpan(w.Position)
+	// A book at exactly this place by its own index, else one of this whole
+	// title, else one at it by its title's number, else (a single entry) the
+	// first omnibus starting there.
+	var whole, stated, omnibus *MetaLocal
 	for i := range byIndex {
 		b := &byIndex[i]
-		if !SamePosition(b.SeriesIndex, start) {
+		if id, ok := titled[b.MetaLocal]; ok {
+			if id == w.ID && whole == nil {
+				whole = &b.MetaLocal
+			}
+			continue
+		}
+		if !numbered || !SamePosition(b.SeriesIndex, start) {
 			continue
 		}
 		switch exact := SamePosition(b.last(), end); {
-		case exact && !b.Titled:
+		case exact && b.Title == "":
 			return placement{local: b.MetaLocal}, true
-		case exact && titled == nil:
-			titled = &b.MetaLocal
+		case exact && stated == nil:
+			stated = &b.MetaLocal
 		case !exact && start == end && omnibus == nil && b.SeriesIndexEnd > b.SeriesIndex:
 			omnibus = &b.MetaLocal
 		}
 	}
-	if l := cmp.Or(titled, omnibus); l != nil {
+	if l := cmp.Or(whole, stated, omnibus); l != nil {
 		return placement{local: *l}, true
 	}
 	return placement{}, false

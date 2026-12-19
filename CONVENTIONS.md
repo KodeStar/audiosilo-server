@@ -780,9 +780,10 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   else the book's position (its own series index, else its title's "Book <n>", `meta.BookPosition`: see
   Upcoming releases) == the entry's numeric position on a series named like that
   view (a range entry "1-3" holds a book at that range; an entry at one number a book at it,
-  else a book whose range starts there; `parseSpan`; one only its title numbers, `LocalBook.Titled`, comes after
-  one at its own index, whatever the pick says). A book with a known work id is never placed by index, bar one
-  matched in the console (`LocalBook.Matched`, from `catalog.MatchWorkIDs`) to a work the view doesn't list, which
+  else a book whose range starts there; `parseSpan`; one only its title numbers, `LocalBook.Title`, comes after
+  one at its own index, whatever the pick says, and one whose whole title is an entry's, "Book <n>" included, is
+  at that entry instead, wherever it sits: `meta.WholeTitleWork`). A book with a known work id is never placed by
+  index, bar one matched in the console (`LocalBook.Matched`, from `catalog.MatchWorkIDs`) to a work the view doesn't list, which
   holds its own position as in upcoming (an ordering that lists its work places it there alone, not where the
   main view placed it by index); one book per entry
   as `local`, the pick (`pickRank`, server#241): the narrator of the requested book (the
@@ -900,9 +901,13 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   series name ending the rest as whole words after another word ("Hard Luck - Diary of a Wimpy Kid, Book 8"),
   and then only a member at position n or unnumbered, whose own "Book <m>" is n if it has one; a title that is the
   series and its number alone, "The Primal Hunter: Book Two", matches one that is that number alone), but a title that
-  states a position names only members there (unnumbered ones when no series has one there), and one naming none
-  is placed by the number; the player's `src/lib/series-title.ts` keeps the same rules, with the same vectors in
-  the same order (`series-title.test.ts`; `TestTitleMatch`, `TestTitlePosition`): change both together); kinds in order preorder (future at the date's own precision,
+  states a position is the member of that whole title, "Book <n>" included, wherever it sits ("The Lion Mistress:
+  Book 3" is 7 in The Eburosi Chronicles; of several works of that title the one at the number, else none by title:
+  `meta.WholeTitleWork`, shared with `/meta`'s `local`), else names only members there (unnumbered
+  ones when no series has one there), and one naming none is placed by the number; the player's
+  `src/lib/series-title.ts` and `series-model.ts` keep the same rules, with the same vectors in the same order
+  (`series-title.test.ts`; `TestTitleMatch`, `TestTitlePosition`; `series-model.test.ts`'s
+  `TestClassifyWholeTitle`): change both together); kinds in order preorder (future at the date's own precision,
   `releaseIsFuture`), released (within `upcoming.window_days`, counted from the date's first day), missing
   (a whole-number interior gap below the highest held, plus the first whole non-preorder slot after it;
   never a fractional position); a work in two series is the first's); `runner.go` is the job; `list.go` the
