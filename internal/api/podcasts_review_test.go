@@ -243,15 +243,7 @@ func TestPodcastLibraryFolderWithAudiobooksRefused(t *testing.T) {
 	folder := func(files ...string) string {
 		t.Helper()
 		root := t.TempDir()
-		for _, f := range files {
-			p := filepath.Join(root, filepath.FromSlash(f))
-			if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-		}
+		writeTree(t, root, files...)
 		return root
 	}
 	books := folder("Author/Title/Book.m4b")
@@ -292,6 +284,13 @@ func TestPodcastLibraryFolderWithAudiobooksRefused(t *testing.T) {
 	}
 	if code, body := create("Books", "books", books); code != http.StatusCreated {
 		t.Fatalf("a books library on the same folder: %d %s", code, body)
+	}
+	// Now another library's folder: the overlap is the answer, not the books in it.
+	if code, body := create("Pods", "podcasts", books); code != http.StatusConflict || !strings.Contains(body, `"code":"root_overlaps"`) {
+		t.Errorf("create on a books library's folder: %d %s, want 409 root_overlaps", code, body)
+	}
+	if code, body := patch(b.lib.ID, map[string]any{"root": books}); code != http.StatusConflict || !strings.Contains(body, `"code":"root_overlaps"`) {
+		t.Errorf("move to a books library's folder: %d %s, want 409 root_overlaps", code, body)
 	}
 	main, err := b.cat.GetLibraryByName(t.Context(), "Main")
 	if err != nil {

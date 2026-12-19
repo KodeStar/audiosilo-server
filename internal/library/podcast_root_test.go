@@ -12,24 +12,23 @@ import (
 	"github.com/kodestar/audiosilo-server/internal/catalog"
 )
 
-// writeFiles makes each slash path under root as a small file.
+// writeFiles is writeFile for each slash path, as a small file.
 func writeFiles(t *testing.T, root string, files ...string) {
 	t.Helper()
 	for _, f := range files {
-		p := filepath.Join(root, filepath.FromSlash(f))
-		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		writeFile(t, root, f, []byte("x"))
 	}
+}
+
+func podcasts(root string) catalog.Library {
+	return catalog.Library{Root: root, Kind: catalog.KindPodcasts}
 }
 
 // server#179: a podcast library's root may hold its shows, never audiobooks.
 func TestCheckPodcastRoot(t *testing.T) {
 	t.Parallel()
-	s := NewScanner(catalog.New(nil, nil), "a-probe-that-must-never-run", slog.Default())
+	cat, _ := newHealthCatalog(t)
+	s := NewScanner(cat, "a-probe-that-must-never-run", slog.Default())
 	for _, tc := range []struct {
 		name  string
 		files []string
@@ -55,7 +54,7 @@ func TestCheckPodcastRoot(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
 			writeFiles(t, root, tc.files...)
-			err := s.CheckPodcastRoot(t.Context(), root)
+			err := s.CheckPodcastRoot(t.Context(), podcasts(root))
 			if errors.Is(err, ErrFolderHasBooks) != tc.books || (err != nil) != tc.books {
 				t.Errorf("CheckPodcastRoot = %v, want refused %t", err, tc.books)
 			}
@@ -66,9 +65,10 @@ func TestCheckPodcastRoot(t *testing.T) {
 // What can't be read is never taken for books, and the walk is bounded.
 func TestCheckPodcastRootUnreadAndBounds(t *testing.T) {
 	t.Parallel()
-	s := NewScanner(catalog.New(nil, nil), "a-probe-that-must-never-run", slog.Default())
+	cat, _ := newHealthCatalog(t)
+	s := NewScanner(cat, "a-probe-that-must-never-run", slog.Default())
 	root := t.TempDir()
-	if err := s.CheckPodcastRoot(t.Context(), filepath.Join(root, "missing")); err != nil {
+	if err := s.CheckPodcastRoot(t.Context(), podcasts(filepath.Join(root, "missing"))); err != nil {
 		t.Errorf("a missing folder: %v", err)
 	}
 	writeFiles(t, root, "a.txt", "b.txt", "Author/Book.m4b")
@@ -78,7 +78,7 @@ func TestCheckPodcastRootUnreadAndBounds(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if err := s.CheckPodcastRoot(ctx, root); !errors.Is(err, context.Canceled) {
+	if err := s.CheckPodcastRoot(ctx, podcasts(root)); !errors.Is(err, context.Canceled) {
 		t.Errorf("a request that ended: %v, want context.Canceled", err)
 	}
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
@@ -89,10 +89,10 @@ func TestCheckPodcastRootUnreadAndBounds(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(author, 0o700) })
-	if err := s.CheckPodcastRoot(t.Context(), root); err != nil {
+	if err := s.CheckPodcastRoot(t.Context(), podcasts(root)); err != nil {
 		t.Errorf("an unreadable folder below the root: %v", err)
 	}
-	if err := s.CheckPodcastRoot(t.Context(), author); err != nil {
+	if err := s.CheckPodcastRoot(t.Context(), podcasts(author)); err != nil {
 		t.Errorf("an unreadable root: %v", err)
 	}
 }

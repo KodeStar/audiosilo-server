@@ -182,18 +182,27 @@ const (
 	podcastRootTime    = 5 * time.Second
 )
 
-// CheckPodcastRoot is ErrFolderHasBooks when root, a folder a podcast library
-// is to be made on or moved to, already holds audio outside its show folders (a
-// top-level folder with a feed.json in it): an audiobook folder picked by
-// mistake, whose books the library would never list (server#179). It only
-// refuses what it saw. An empty or missing folder, a podcast folder moved in,
-// one the server can't read or a share that doesn't answer, and a tree too
-// large for its limits are all nil, for the create or the edit to go on as it
-// would without the check. The error is ctx's own when that has ended.
-func (s *Scanner) CheckPodcastRoot(ctx context.Context, root string) error {
+// CheckPodcastRoot is asked before lib, a podcast library, is made or is moved
+// to lib.Root (nil for any other kind). A root that overlaps another library's
+// is catalog.ErrRootOverlaps, read first: it needs no walk, and says more of a
+// books library's own folder. ErrFolderHasBooks is one that already holds audio
+// outside its show folders (a top-level folder with a feed.json in it): an
+// audiobook folder picked by mistake, whose books the library would never list
+// (server#179). It only refuses what it saw. An empty or missing folder, a
+// podcast folder moved in, one the server can't read or a share that doesn't
+// answer, and a tree too large for its limits are all nil, for the create or the
+// edit to go on as it would without the check. Any other error is the catalog's,
+// or ctx's own when that has ended.
+func (s *Scanner) CheckPodcastRoot(ctx context.Context, lib catalog.Library) error {
+	if lib.Kind != catalog.KindPodcasts {
+		return nil
+	}
+	if _, err := s.cat.CheckLibraryRoot(ctx, lib); err != nil {
+		return err
+	}
 	walk, cancel := context.WithTimeout(ctx, podcastRootTime)
 	defer cancel()
-	if audioOutsideShows(s.podcastLooks(walk), root, podcastRootEntries) {
+	if audioOutsideShows(s.podcastLooks(walk), lib.Root, podcastRootEntries) {
 		return ErrFolderHasBooks
 	}
 	return ctx.Err()

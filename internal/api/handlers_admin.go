@@ -930,8 +930,9 @@ func (req libraryRequest) patch() (catalog.LibraryPatch, error) {
 }
 
 // handleCreateLibrary adds a library and queues its first scan. A podcasts
-// library on a folder that already holds audiobooks is 409 folder_has_books
-// (library.CheckPodcastRoot), nothing created.
+// library on a folder that already holds audiobooks is 409 folder_has_books,
+// nothing created; one that overlaps another library's is 409 root_overlaps
+// whatever it holds (library.CheckPodcastRoot).
 func (a *API) handleCreateLibrary(w http.ResponseWriter, r *http.Request) {
 	var req libraryRequest
 	if err := decodeJSON(r, &req, 0); err != nil {
@@ -957,11 +958,9 @@ func (a *API) handleCreateLibrary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p.Apply(&lib)
-	if lib.Kind == catalog.KindPodcasts {
-		if err := a.scanner.CheckPodcastRoot(r.Context(), lib.Root); err != nil {
-			a.writeCatalogError(w, err, "create library: check folder", "could not check the folder", "name", lib.Name)
-			return
-		}
+	if err := a.scanner.CheckPodcastRoot(r.Context(), lib); err != nil {
+		a.writeCatalogError(w, err, "create library: check folder", "could not check the folder", "name", lib.Name)
+		return
 	}
 	created, err := a.cat.CreateLibrary(r.Context(), lib)
 	if err != nil {
@@ -1034,8 +1033,10 @@ func (a *API) handleUpdateLibrary(w http.ResponseWriter, r *http.Request) {
 			writeConfigNameTaken(w)
 			return
 		}
-		if cur.Kind == catalog.KindPodcasts && p.Root != "" && !sameRoot(p.Root, cur.Root) {
-			if err := a.scanner.CheckPodcastRoot(r.Context(), p.Root); err != nil {
+		if p.Root != "" && !sameRoot(p.Root, cur.Root) {
+			moved := *cur
+			moved.Root = p.Root
+			if err := a.scanner.CheckPodcastRoot(r.Context(), moved); err != nil {
 				a.writeCatalogError(w, err, "update library: check folder", "could not check the folder", "library", id)
 				return
 			}
