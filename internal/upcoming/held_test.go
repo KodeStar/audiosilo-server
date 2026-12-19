@@ -118,6 +118,33 @@ func TestListHeldElsewhereByTitleOrPosition(t *testing.T) {
 	}
 }
 
+// A book with no series number holds the volume its title states (server#679),
+// until it is in a second series: the title doesn't say which counts it.
+func TestRunnerTitlePositionHolds(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.wimpy("2013")
+	f.book(t, f.lib, "Diary of a Wimpy Kid", 7, "A7", "w7")
+	f.plain(t, f.lib, "Wimpy/8", "Untitled (Book Eight)", "Diary of a Wimpy Kid", 0)
+	in := catalog.Scope{LibraryID: f.lib.ID, AllowAll: true}
+	if err := f.run(t); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.listed(t, in); !slices.Equal(got, []string{"w9"}) {
+		t.Fatalf("in one series: listed %v, want w9", got)
+	}
+	if err := f.cat.EditBook(context.Background(), f.lib.ID, "Wimpy/8", catalog.BookEdit{
+		Set: map[string]string{catalog.FieldMoreSeries: `[{"name":"Another","position":0}]`}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.run(t); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.listed(t, in); !slices.Equal(got, []string{"w8"}) {
+		t.Fatalf("in two series: listed %v, want w8", got)
+	}
+}
+
 // A community series another library's books are filed in at no number
 // shows nothing of how it counts: a book elsewhere still holds its titled work
 // there, but none by its position alone.

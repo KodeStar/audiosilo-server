@@ -25,9 +25,10 @@ type MetaLocal struct {
 
 // LocalBook is one of the caller's books PlaceLocal may place: its handle, its
 // local series and position there (BookPosition: its own index, else its title's
-// "Book <n>"; SeriesIndexEnd: a range's end, an omnibus of books 1-3; else 0), its identifiers, and the community work it is when known ("" when
-// not; WithWorkIDs fills it from the identifiers). Narrator, Started and
-// Abridged decide which of a work's recordings is the pick (pickRank).
+// "Book <n>"; SeriesIndexEnd: a range's end, an omnibus of books 1-3; else 0),
+// its identifiers, and the community work it is when known ("" when not;
+// WithWorkIDs fills it from the identifiers). Narrator, Started and Abridged
+// decide which of a work's recordings is the pick (pickRank).
 type LocalBook struct {
 	MetaLocal
 	SeriesKey      string
