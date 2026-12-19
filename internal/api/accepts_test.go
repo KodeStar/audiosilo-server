@@ -90,6 +90,8 @@ func TestAcceptsNarrationEbooks(t *testing.T) {
 		sees("the old tab", n.samTok, oldTab, false)
 		sees("no headers after the old tab", n.samTok, nil, false)
 	}
+	sees("a list naming no app", n.samTok, map[string]string{auth.AcceptsHeader: "narration-ebooks"}, true)
+	sees("the old tab after it", n.samTok, oldTab, false)
 
 	// The console's devices list shows what an app lists.
 	if resp, _ := n.doHeaders(t, "GET", "/api/v1/me", plain, "", acceptsHeaders("narration-ebooks")); resp.StatusCode != http.StatusOK {

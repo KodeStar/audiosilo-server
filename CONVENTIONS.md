@@ -3685,11 +3685,13 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   all-unknown one clears it), a request without it (a `?token=` stream or cover, one naming the same app
   and version) leaves it and goes by it, and one past the bounds (512 bytes, 32 names) counts as not
   sent, like a malformed `X-AudioSilo-Client`. A stored list **belongs to the app and version that sent
-  it** (`ClientInfo.sameBuild`, the platform aside): a request naming another and sending no list goes by
-  an empty one, and the write that stores its app clears the stored one (`touchRowSQL`, decided against
-  the row as it is then). So an old web player tab beside an updated one on one token is never served a
-  narration EPUB, and another developer's app sends its list again after an update. Two such tabs write
-  no more than their changing app already did. CORS allows the header; `GET /server` names the kinds in a
+  it**, kept beside it (`tokens.client_accepts_build`, `ClientInfo.build`, the platform aside;
+  `tokenRow.acceptsFor`): a request naming another and sending no list goes by an empty one, and one
+  naming no app goes by the list of the app the token last named, or one sent with no app named (which is
+  no named app's). So an old web player tab beside an updated one on one token is never served a narration
+  EPUB, nor after a rollback, whose older server moved the token's app and left the list, and another
+  developer's app sends its list again after an update. Two such tabs write no more than their changing
+  app already did. CORS allows the header; `GET /server` names the kinds in a
   top-level `accepts`, to anyone. The list cache keys on both answers (`listCacheKey`: the scopes carry
   the podcasts one). `auth.Device.accepts` (`GET /admin/devices` only, not `/me/devices`) shows it on
   the console's Devices page, for another developer's app only.

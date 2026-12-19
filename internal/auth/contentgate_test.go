@@ -258,10 +258,10 @@ var (
 )
 
 // TestAcceptsBelongsToItsClient: a stored list is the app's and version's that
-// sent it. Another that lists nothing goes by none and clears it, so an old tab
-// never sees a narration EPUB by a new tab's list; the same build on another
-// platform, and a request naming no app, keep it. The clear is part of the write
-// that stores the app: a tab asking twice writes once.
+// sent it. Another that lists nothing goes by none, so an old tab never sees a
+// narration EPUB by a new tab's list; the same build on another platform, and a
+// request naming no app while the token names that build, go by it. A list sent
+// with no app named is no named app's. A tab asking twice writes once.
 func TestAcceptsBelongsToItsClient(t *testing.T) {
 	t.Parallel()
 	s, ctx, now := newTestServiceWithClock(t)
@@ -300,6 +300,10 @@ func TestAcceptsBelongsToItsClient(t *testing.T) {
 		{"the same build on another platform", app("1.0.0", "android"), true, true, true},
 		{"another app, updated, no list", app("1.1.0", "android"), false, false, true},
 		{"media after the update", Presence{}, false, false, false},
+		{"the older build again, no list", app("1.0.0", "android"), true, true, true},
+		{"a list naming no app", Presence{Accepts: newTab.Accepts}, true, true, true},
+		{"media after it", Presence{}, true, true, false},
+		{"the app beside it, no list", app("1.0.0", "android"), false, false, false},
 	} {
 		*now = now.Add(time.Second)
 		before := lastSeen()
@@ -348,6 +352,37 @@ func TestAcceptsRaceBetweenTabs(t *testing.T) {
 	}
 	if cred := resolve(Presence{}); cred.Client != oldTab.Client || cred.Accepts != "" {
 		t.Errorf("stored: %+v lists %q, want the old tab's app with no list", cred.Client, cred.Accepts)
+	}
+}
+
+// TestAcceptsAfterRollback: a server older than the list ran on the database for
+// a while. It stored the app its own web player named and left the list it
+// doesn't know, which is still the newer player's: a tab of that older player,
+// open past the next upgrade, gets nothing from it.
+func TestAcceptsAfterRollback(t *testing.T) {
+	t.Parallel()
+	s, ctx := newTestService(t)
+	u, _ := s.CreateUser(ctx, "sam", "", RoleUser)
+	tok, _ := mustSession(t, s, ctx, u.ID, "browser")
+	if _, _, err := s.ResolveRequest(ctx, tok, newTab, KindSession); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.ExecContext(ctx, `UPDATE tokens SET client_version = ? WHERE token_hash = ?`,
+		oldTab.Client.Version, hashSecret(tok)); err != nil {
+		t.Fatal(err)
+	}
+	devices, err := s.ListDevices(ctx, u.ID)
+	if err != nil || len(devices) != 1 || len(devices[0].Accepts) != 0 {
+		t.Errorf("devices = %+v (%v), want the old tab's app with no list", devices, err)
+	}
+	for _, p := range []Presence{oldTab, {}} {
+		_, cred, err := s.ResolveRequest(ctx, tok, p, KindSession)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cred.Sees(ContentNarrationEbooks) {
+			t.Errorf("a request naming %+v sees narration ebooks", p.Client)
+		}
 	}
 }
 

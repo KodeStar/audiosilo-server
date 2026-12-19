@@ -11,9 +11,9 @@ import (
 // "podcasts, narration-ebooks". Like ClientHeader's app, the newest list is kept
 // on the token (tokens.client_accepts), so a header-less ?token= request for a
 // stream or a cover goes by what its app last listed. It belongs to the app and
-// version that sent it: a request naming another and listing nothing (an old tab
-// of the web player beside an updated one, on one token) goes by an empty list
-// and clears the stored one (resolve).
+// version that sent it (tokenRow.acceptsFor): a request naming another and
+// listing nothing (an old tab of the web player beside an updated one, on one
+// token) goes by an empty list.
 const AcceptsHeader = "X-AudioSilo-Accepts"
 
 // ContentKind names one kind of content an older player would show wrongly, so

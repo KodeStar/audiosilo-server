@@ -393,7 +393,7 @@ stays in `shared_with` and may be sent back; capabilities `queue`, `collections`
 
 `0104` (server#678) adds `upcoming_held` (the works a book holds by title or position in a local series, beyond its own work key, as the upcoming job last classified it; derived, path-keyed, no FK to `books`, cascaded with the library, user-state writes); see Upcoming releases in CONVENTIONS.md.
 
-`0106` (server#736) adds `tokens.client_accepts` (the gated content kinds the token's app last listed in `X-AudioSilo-Accepts`, beside the app it named); see Old-client gates in CONVENTIONS.md.
+`0106` (server#736) adds `tokens.client_accepts` (the gated content kinds the token's app last listed in `X-AudioSilo-Accepts`) and `client_accepts_build` (the app/version that listed them, the only one they hold for); see Old-client gates in CONVENTIONS.md.
 
 Book identity carries `author`/`series`/`title` plus optional `asin`/`isbn` so a
 future metadata site can attach enrichment without reshaping the schema. The

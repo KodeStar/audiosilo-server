@@ -42,10 +42,15 @@ func ParseClient(v string) (ClientInfo, bool) {
 	return ClientInfo{App: app, Version: m[2], Platform: strings.ToLower(strings.TrimSpace(m[3]))}, true
 }
 
-// sameBuild reports whether c and o are the same app at the same version,
-// whatever the platform: the one a token's stored content kinds (Accepts) hold
-// for. touchRowSQL is the same rule at the write.
-func (c ClientInfo) sameBuild(o ClientInfo) bool { return c.App == o.App && c.Version == o.Version }
+// build is c's app and version, whatever the platform, "" for no app: what a
+// token's stored content kinds hold for (tokens.client_accepts_build). An app's
+// name holds no "/" (clientPattern).
+func (c ClientInfo) build() string {
+	if c.App == "" {
+		return ""
+	}
+	return c.App + "/" + c.Version
+}
 
 // Presence is what one authenticated request says about the device behind its
 // token: the client address (already resolved through the trusted proxies), the
@@ -87,7 +92,8 @@ type Device struct {
 	Name string `json:"name"`
 	// Client is null until the token makes a request naming its app.
 	Client *ClientInfo `json:"client"`
-	// Accepts is the content kinds the app last listed (AcceptsHeader), [] for none.
+	// Accepts is the content kinds Client last listed (AcceptsHeader), [] for
+	// none, and for a stored list that another app or version sent.
 	Accepts   []string `json:"accepts"`
 	CreatedAt string   `json:"created_at"`
 	LastSeen  *string  `json:"last_seen"`
@@ -107,7 +113,7 @@ func (s *Service) ListDevices(ctx context.Context, userID int64) ([]Device, erro
 func (s *Service) listDevices(ctx context.Context, q querier, userID int64) ([]Device, error) {
 	rows, err := q.QueryContext(ctx,
 		`SELECT t.id, t.user_id, u.username, t.kind, t.device_name, t.client_app, t.client_version,
-		        t.client_platform, t.client_accepts, t.created_at, t.last_seen, t.last_ip, t.expires_at
+		        t.client_platform, t.client_accepts, t.client_accepts_build, t.created_at, t.last_seen, t.last_ip, t.expires_at
 		   FROM tokens t JOIN users u ON u.id = t.user_id
 		  WHERE t.kind IN (?, ?) AND t.revoked = 0 AND (?3 = 0 OR t.user_id = ?3)
 		  ORDER BY COALESCE(t.last_seen, t.created_at) DESC, t.id DESC`,
@@ -122,11 +128,12 @@ func (s *Service) listDevices(ctx context.Context, q querier, userID int64) ([]D
 			d        Device
 			c        ClientInfo
 			accepts  Accepts
+			build    string
 			lastSeen sql.NullString
 			expires  sql.NullString
 		)
 		if err := rows.Scan(&d.ID, &d.UserID, &d.Username, &d.Kind, &d.Name, &c.App, &c.Version,
-			&c.Platform, &accepts, &d.CreatedAt, &lastSeen, &d.LastIP, &expires); err != nil {
+			&c.Platform, &accepts, &build, &d.CreatedAt, &lastSeen, &d.LastIP, &expires); err != nil {
 			return nil, err
 		}
 		if s.pastExpiry(expires) {
@@ -134,6 +141,9 @@ func (s *Service) listDevices(ctx context.Context, q querier, userID int64) ([]D
 		}
 		if c.App != "" {
 			d.Client = &c
+		}
+		if build != c.build() {
+			accepts = ""
 		}
 		d.Accepts = accepts.Kinds()
 		if lastSeen.Valid {

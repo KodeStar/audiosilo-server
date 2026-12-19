@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// TestMigration0106TokenAccepts: the column comes up empty on a database that
+// TestMigration0106TokenAccepts: the columns come up empty on a database that
 // already holds tokens, their app and the rest of each row kept, so every device
 // signed in before it lists nothing until it says so.
 func TestMigration0106TokenAccepts(t *testing.T) {
@@ -20,7 +20,7 @@ func TestMigration0106TokenAccepts(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	got := lines(t, db, `SELECT id || ':' || token_hash || ':' || client_app || ':' || client_version || ':[' || client_accepts || ']'
+	got := lines(t, db, `SELECT id || ':' || token_hash || ':' || client_app || ':' || client_version || ':[' || client_accepts || client_accepts_build || ']'
 	  FROM tokens ORDER BY id`)
 	if want := []string{"1:h1:AudioSilo:2.7.1:[]", "2:h2:::[]"}; !slices.Equal(got, want) {
 		t.Fatalf("tokens after the migration = %v, want %v", got, want)

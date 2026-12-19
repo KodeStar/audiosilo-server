@@ -24,7 +24,7 @@ const maxCachedTokenAge = time.Minute
 // deleted account, a changed role or membership, a password set) is an ordinary
 // write, which moves the generation, so the next request reads the row again: a
 // revoked token is refused on the very next request. A token's own touch
-// (last_seen, address, app, and a cast token's sliding expiry: resolve, and
+// (last_seen, address, app, content kinds, and a cast token's sliding expiry: resolve, and
 // KeepCastToken for a cast token, which is never held here) is the one
 // user-state write to the table: it leaves the generation, so listening never
 // empties the cache, and drops that token's row (resolve), the only one it
