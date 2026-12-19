@@ -1,10 +1,8 @@
 package api
 
 import (
-	"bytes"
 	"context"
 	"errors"
-	"image"
 	"net/http"
 	"strconv"
 	"sync"
@@ -140,6 +138,10 @@ const (
 // communityRetryAfter ago: not fetched again yet.
 var errCoverFailedRecently = errors.New("community cover failed recently; not fetched again yet")
 
+// errCoverFillPanicked is what the asks waiting on a thumbnail get when making
+// it panicked (communityFlights.lead).
+var errCoverFillPanicked = errors.New("making the cover thumbnail panicked")
+
 // communityFlights is communityThumbnail's bookkeeping: the fetches in flight, by
 // thumbnail key, that later asks for the same one wait on rather than fetch again,
 // and the URLs whose fetch failed recently. The zero value is ready to use.
@@ -220,9 +222,7 @@ func (f *communityFlights) do(ctx context.Context, key, rawURL string, retryFail
 			return nil, err
 		}
 		if lead {
-			c.jpg, c.err = fill()
-			f.finish(key, rawURL, c, ctx.Err() != nil)
-			return c.jpg, c.err
+			return f.lead(ctx, key, rawURL, c, fill)
 		}
 		select {
 		case <-c.done:
@@ -237,6 +237,18 @@ func (f *communityFlights) do(ctx context.Context, key, rawURL string, retryFail
 		}
 		// The request that led gave up before its fill did: ask again under ours.
 	}
+}
+
+// lead is fill's thumbnail, run as c's leader for key. The call is finished
+// however fill ends: one left in flight by a panic that something above
+// recovers (net/http, on a request's own goroutine) would hold every later ask
+// for key until its own request ended. Its waiters get errCoverFillPanicked. An
+// image decoder's panic doesn't come this far (media.DecodePanicError).
+func (f *communityFlights) lead(ctx context.Context, key, rawURL string, c *communityCall, fill func() ([]byte, error)) ([]byte, error) {
+	c.err = errCoverFillPanicked // until fill returns
+	defer func() { f.finish(key, rawURL, c, ctx.Err() != nil) }()
+	c.jpg, c.err = fill()
+	return c.jpg, c.err
 }
 
 // rememberFailure records rawURL as failed until communityRetryAfter from now;
@@ -342,7 +354,10 @@ func (a *API) saveMatchCover(ctx context.Context, libraryID int64, path, rawURL 
 // draws from more than its pixels (CMYK, an orientation, a colour profile) would
 // otherwise come back as the same too-large bytes.
 func (a *API) keepableCover(ctx context.Context, data []byte, rawURL string) ([]byte, error) {
-	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	cfg, _, err := media.DecodeImageConfig(data)
+	if err != nil {
+		a.logUndecodable("community cover header failed", err, "url", rawURL)
+	}
 	switch {
 	case err != nil || cfg.Width <= 0 || cfg.Height <= 0:
 		return nil, catalog.ErrUnsupportedImage

@@ -267,7 +267,7 @@ type API struct {
 	// for it at once (sharedThumbnail; communityFlights with no failure
 	// memory: an unreadable cover is asked again at once). coverBatchWait is
 	// how long the console's batch waits for its covers (coverBatchTimeout; a
-	// field so tests can shorten it).
+	// field so tests can shorten it, or wait a loaded run's covers out).
 	libraryThumbs  communityFlights
 	coverBatchWait time.Duration
 	// coverWork counts the batch's thumbnails being made, which may outlive

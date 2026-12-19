@@ -2,6 +2,7 @@ package discovery
 
 import (
 	"context"
+	"errors"
 
 	"github.com/kodestar/audiosilo-server/internal/media"
 	"github.com/kodestar/audiosilo-server/internal/podcast/feed"
@@ -126,11 +127,18 @@ func (s *Service) queuedImage(ctx context.Context, raw string) ([]byte, *Error) 
 
 // fetchImage GETs the image (no credential, cookie or caller header: only
 // Accept and the server's User-Agent), at most maxImageBytes decoded, and
-// re-encodes it: an SVG, HTML or anything image.Decode can't read fails.
+// re-encodes it: an SVG, HTML or anything image.Decode can't read fails. A
+// decoder's panic fails the same way but is a bug, so it is logged with its
+// stack (never the image's URL, as failed).
 func (s *Service) fetchImage(ctx context.Context, raw string) ([]byte, error) {
 	data, err := s.artFetcher.Fetch(ctx, raw, maxImageBytes)
 	if err != nil {
 		return nil, err
 	}
-	return media.ThumbnailJPEG(data, ThumbnailSize)
+	jpg, err := media.ThumbnailJPEG(data, ThumbnailSize)
+	var p *media.DecodePanicError
+	if errors.As(err, &p) {
+		s.opts.Log.Error("podcast artwork failed", "err", p, "stack", string(p.Stack))
+	}
+	return jpg, err
 }

@@ -62,8 +62,10 @@ func (b *bucket) mean() rgb8 {
 }
 
 // PaletteOf reads a cover's Palette from a JPEG of it: a Thumbnail, small enough
-// that decoding it costs little.
-func PaletteOf(jpg []byte) (Palette, error) {
+// that decoding it costs little (the source's own bytes when Thumbnail kept
+// them, so a decoder's panic is a *DecodePanicError here too).
+func PaletteOf(jpg []byte) (p Palette, err error) {
+	defer recoverDecode(&err)
 	img, err := jpeg.Decode(bytes.NewReader(jpg))
 	if err != nil {
 		return Palette{}, err

@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"image/jpeg"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/kodestar/audiosilo-server/internal/auth"
 	"github.com/kodestar/audiosilo-server/internal/catalog"
+	"github.com/kodestar/audiosilo-server/internal/testwait"
 )
 
 // metaCoverEnv is a metadata-on env whose Mars rail hands out covers on a local
@@ -290,23 +293,12 @@ func TestMetaCoverDisabled(t *testing.T) {
 // waitForWaiters polls until a fetch for key is in flight with n asks waiting on it.
 func waitForWaiters(t *testing.T, f *communityFlights, key string, n int) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for {
+	testwait.Eventually(t, fmt.Sprintf("a fetch for %q with %d waiters", key, n), 5*time.Second, func() bool {
 		f.mu.Lock()
+		defer f.mu.Unlock()
 		c := f.calls[key]
-		got := -1 // none in flight yet
-		if c != nil {
-			got = c.waiters
-		}
-		f.mu.Unlock()
-		if got == n {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("waiters on %q = %d, want %d", key, got, n)
-		}
-		time.Sleep(time.Millisecond)
-	}
+		return c != nil && c.waiters == n
+	})
 }
 
 // Asks for the same thumbnail at once share one fetch.
@@ -345,44 +337,146 @@ func TestCommunityThumbnailSharesAFetch(t *testing.T) {
 }
 
 // A leading ask that gives up doesn't fail the asks waiting on it, nor mark the
-// cover as failed: the next one fetches under its own request.
+// cover as failed: the next one fetches under its own request. The leader gives
+// up either during its fetch or before it, still waiting for a communityReads
+// slot, so the waiter's fetch is then the first one (server#728: a fetch held by
+// its number rather than by whose it was hung the waiter's).
 func TestCommunityThumbnailAbandonedLeader(t *testing.T) {
 	t.Parallel()
-	e := newMetaCoverEnv(t, true)
-	url := e.host + "/small.jpg"
-	var fetches atomic.Int32
-	e.api.fetchCover = func(ctx context.Context, u string, limit int64) ([]byte, error) {
-		if fetches.Add(1) == 1 {
-			<-ctx.Done() // the first fetch hangs until its request ends
-			return nil, ctx.Err()
-		}
-		return loopbackFetch(ctx, u, limit)
+	for _, tc := range []struct {
+		name        string
+		duringFetch bool // the leader gives up during its fetch, else before it
+	}{
+		{"during its fetch", true},
+		{"before its fetch", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newMetaCoverEnv(t, true)
+			url := e.host + "/small.jpg"
+			type leaderKey struct{}
+			fetching := make(chan struct{})
+			var fetches atomic.Int32
+			e.api.fetchCover = func(ctx context.Context, u string, limit int64) ([]byte, error) {
+				fetches.Add(1)
+				if ctx.Value(leaderKey{}) != nil {
+					close(fetching)
+					<-ctx.Done() // the leader's fetch hangs until its request ends
+					return nil, ctx.Err()
+				}
+				return loopbackFetch(ctx, u, limit)
+			}
+			e.api.communityReads = make(chan struct{}, 1)
+			if !tc.duringFetch {
+				e.api.communityReads <- struct{}{} // none free: the leader waits for one
+			}
+			// Both asks end in time even when the handoff fails, so that is this
+			// test's failure, not the package's timeout.
+			ctx, stop := context.WithTimeout(t.Context(), testwait.Scaled(10*time.Second))
+			defer stop()
+			leaderCtx, cancel := context.WithCancel(context.WithValue(ctx, leaderKey{}, true))
+			defer cancel()
+			led := make(chan error, 1)
+			go func() {
+				_, err := e.api.communityThumbnail(leaderCtx, url, 160, false)
+				led <- err
+			}()
+			key := "r\x00" + url + "\x00160"
+			waitForWaiters(t, &e.api.community, key, 0)
+			if tc.duringFetch {
+				select {
+				case <-fetching:
+				case <-ctx.Done():
+					t.Fatal("the leader never fetched")
+				}
+			}
+			var jpg []byte
+			var err error
+			waited := make(chan struct{})
+			go func() {
+				defer close(waited)
+				jpg, err = e.api.communityThumbnail(ctx, url, 160, false)
+			}()
+			waitForWaiters(t, &e.api.community, key, 1)
+			cancel()
+			if leaderErr := <-led; !errors.Is(leaderErr, context.Canceled) {
+				t.Fatalf("the abandoned leader = %v, want its request's cancellation", leaderErr)
+			}
+			if !tc.duringFetch {
+				<-e.api.communityReads
+			}
+			<-waited
+			if err != nil || len(jpg) == 0 {
+				t.Fatalf("waiter = %d bytes, %v; want the thumbnail", len(jpg), err)
+			}
+			want := int32(1) // the waiter's
+			if tc.duringFetch {
+				want++ // and the abandoned one
+			}
+			if n := fetches.Load(); n != want {
+				t.Fatalf("fetched %d times, want %d", n, want)
+			}
+			e.api.community.mu.Lock()
+			failed := e.api.community.failed.Len()
+			e.api.community.mu.Unlock()
+			if failed != 0 {
+				t.Fatalf("an abandoned fetch was remembered as failed (%d)", failed)
+			}
+		})
 	}
-	leaderCtx, cancel := context.WithCancel(context.Background())
-	var leaderErr error
-	var wg sync.WaitGroup
-	wg.Go(func() { _, leaderErr = e.api.communityThumbnail(leaderCtx, url, 160, false) })
-	key := "r\x00" + url + "\x00160"
-	waitForWaiters(t, &e.api.community, key, 0)
-	var jpg []byte
-	var err error
-	wg.Go(func() { jpg, err = e.api.communityThumbnail(context.Background(), url, 160, false) })
-	waitForWaiters(t, &e.api.community, key, 1)
-	cancel()
-	wg.Wait()
-	if leaderErr == nil {
-		t.Fatal("the abandoned leader succeeded")
+}
+
+// A fill that panics (an image decoder's; the HTTP server recovers it) ends its
+// call: the ask waiting on it gets an error, and the next one fills again,
+// rather than both waiting for as long as their requests last.
+func TestCommunityFlightsPanickedFill(t *testing.T) {
+	t.Parallel()
+	ctx, stop := context.WithTimeout(t.Context(), testwait.Scaled(10*time.Second))
+	defer stop()
+	var f communityFlights
+	none := func(string) ([]byte, bool) { return nil, false }
+	ask := func(fill func() ([]byte, error)) ([]byte, error) { return f.do(ctx, "k", "", true, none, fill) }
+	made := func() ([]byte, error) { return []byte("jpg"), nil }
+
+	release := make(chan struct{})
+	panicked := make(chan any, 1)
+	go func() {
+		defer func() { panicked <- recover() }()
+		_, _ = ask(func() ([]byte, error) { <-release; panic("decoder") })
+	}()
+	waitForWaiters(t, &f, "k", 0)
+	waited := make(chan error, 1)
+	go func() {
+		_, err := ask(made)
+		waited <- err
+	}()
+	waitForWaiters(t, &f, "k", 1)
+	close(release)
+	if p := <-panicked; p != "decoder" {
+		t.Fatalf("the leader recovered %v, want its fill's panic passed on", p)
 	}
-	if err != nil || len(jpg) == 0 {
-		t.Fatalf("waiter = %d bytes, %v; want the thumbnail", len(jpg), err)
+	if err := <-waited; !errors.Is(err, errCoverFillPanicked) {
+		t.Fatalf("waiter = %v, want errCoverFillPanicked", err)
 	}
-	if n := fetches.Load(); n != 2 {
-		t.Fatalf("fetched %d times, want 2 (the abandoned one, then the waiter's)", n)
+	if jpg, err := ask(made); err != nil || string(jpg) != "jpg" {
+		t.Fatalf("next ask = %q, %v; want it filled", jpg, err)
 	}
-	e.api.community.mu.Lock()
-	failed := e.api.community.failed.Len()
-	e.api.community.mu.Unlock()
-	if failed != 0 {
-		t.Fatalf("an abandoned fetch was remembered as failed (%d)", failed)
+}
+
+// A decode that panics gives its thumbSem slot back: maxConcurrentThumbnails of
+// them would otherwise leave no thumbnail ever decoded again.
+func TestDecodeThumbnailPanicFreesItsSlot(t *testing.T) {
+	t.Parallel()
+	a := &API{thumbSem: make(chan struct{}, 1)}
+	func() {
+		defer func() {
+			if p := recover(); p != "decoder" {
+				t.Errorf("recovered %v, want the decoder's panic passed on", p)
+			}
+		}()
+		_, _ = a.decodeThumbnail(t.Context(), func([]byte, int) ([]byte, error) { panic("decoder") }, nil, 160)
+	}()
+	if n := len(a.thumbSem); n != 0 {
+		t.Fatalf("%d decode slots still held after the panic, want none", n)
 	}
 }

@@ -169,15 +169,19 @@ func TestAdminBooksCoverColor(t *testing.T) {
 	}
 }
 
-// TestColorWriteWaitDefault: the API New builds bounds a thumbnail's colour
-// write by coverColorWriteTimeout (a quarter second: the tests' env gives it
-// longer, as they read the colour back), and the bound holds: with the writer
+// TestCoverWaitDefaults: the API New builds bounds the console's batch by
+// coverBatchTimeout and a thumbnail's colour write by coverColorWriteTimeout
+// (2 s and a quarter second: the tests' env gives both longer, as they read the
+// thumbnail and its colour back), and the write's bound holds: with the writer
 // held by another write, recordCoverColors gives up and returns rather than
 // holding the images back for the writer.
-func TestColorWriteWaitDefault(t *testing.T) {
+func TestCoverWaitDefaults(t *testing.T) {
 	t.Parallel()
 	if coverColorWriteTimeout != 250*time.Millisecond {
 		t.Fatalf("coverColorWriteTimeout = %v, want production's 250ms", coverColorWriteTimeout)
+	}
+	if coverBatchTimeout != 2*time.Second {
+		t.Fatalf("coverBatchTimeout = %v, want production's 2s", coverBatchTimeout)
 	}
 	ctx := context.Background()
 	db := storetest.Open(t)
@@ -185,6 +189,9 @@ func TestColorWriteWaitDefault(t *testing.T) {
 	a := New(config.Default(t.TempDir()), auth.New(db, time.Now), cat, library.NewScanner(cat, "", slog.Default()), "", slog.Default())
 	if a.colorWriteWait != coverColorWriteTimeout {
 		t.Fatalf("colorWriteWait = %v, want coverColorWriteTimeout (%v)", a.colorWriteWait, coverColorWriteTimeout)
+	}
+	if a.coverBatchWait != coverBatchTimeout {
+		t.Fatalf("coverBatchWait = %v, want coverBatchTimeout (%v)", a.coverBatchWait, coverBatchTimeout)
 	}
 
 	held, release := make(chan struct{}), make(chan struct{})

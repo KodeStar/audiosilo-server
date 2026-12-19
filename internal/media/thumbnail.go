@@ -70,7 +70,10 @@ const (
 	storedCover
 )
 
-func thumbnail(src []byte, size int, mode thumbnailMode) ([]byte, error) {
+// thumbnail is Thumbnail, ThumbnailJPEG or StoredCoverJPEG by mode; a decoder's
+// panic is a *DecodePanicError.
+func thumbnail(src []byte, size int, mode thumbnailMode) (jpg []byte, err error) {
+	defer recoverDecode(&err)
 	cfg, format, err := image.DecodeConfig(bytes.NewReader(src))
 	if err != nil {
 		return nil, err

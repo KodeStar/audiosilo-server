@@ -3426,7 +3426,10 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   `POST /admin/meta/covers` (`{urls, size}`, <= 12) returns thumbnails as `data:` URLs in
   order (`""` = couldn't be fetched or decoded; cached in the thumbnail cache by URL, a failed
   fetch not; each holds `communityReads` from its fetch to the end of its decode; asks for the
-  same thumbnail at once share one fetch, `communityFlights`); `PUT /admin/libraries/{id}/cover/community?path=` (`{url, cover_version?}`) keeps one as the book's
+  same thumbnail at once share one fetch, `communityFlights`, whose call ends however its leader's does: a
+  request that gave up leaves the fetch to a waiter, a panic is the waiters' error; an image decoder's panic
+  is that image's failure, `media.DecodePanicError`, logged with its stack and answered as a cover that can't be decoded, as
+  the batches and the colour pass run where net/http recovers nothing); `PUT /admin/libraries/{id}/cover/community?path=` (`{url, cover_version?}`) keeps one as the book's
   custom cover through `saveCustomCover`, the upload's own path (with `cover_version`, only while the
   book's cover is still that one, `catalog.SetCoverIfVersion`, else 409 `book_changed`; without it, as before), once `keepableCover` has read its
   header (413 past `media.MaxThumbnailSourcePixels`), re-encoded within 1600 px first when it is

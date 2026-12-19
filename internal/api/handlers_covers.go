@@ -343,7 +343,7 @@ func thumbKey(libraryID int64, path string, size int, version string) string {
 func (a *API) colorRecord(libraryID int64, path string, src catalog.CoverSource, art *artSource, jpg []byte) *catalog.CoverColorRecord {
 	palette, err := media.PaletteOf(jpg)
 	if err != nil {
-		a.log.Debug("cover palette failed", "err", err, "library", libraryID, "path", path)
+		a.logUndecodable("cover palette failed", err, "library", libraryID, "path", path)
 		return nil
 	}
 	return &catalog.CoverColorRecord{LibraryID: libraryID, Path: path, Art: src.Art, Version: art.version, Color: palette}
@@ -423,13 +423,25 @@ func (a *API) decodeThumbnail(ctx context.Context, thumb func([]byte, int) ([]by
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
+	defer func() { <-a.thumbSem }() // deferred: a panic gives the slot back too
 	jpg, err := thumb(raw, size)
-	<-a.thumbSem
 	if err != nil {
-		a.log.Debug("cover thumbnail failed", append([]any{"err", err}, logArgs...)...)
+		a.logUndecodable("cover thumbnail failed", err, logArgs...)
 		return nil, nil
 	}
 	return jpg, nil
+}
+
+// logUndecodable logs art that couldn't be decoded, at debug: damaged covers
+// are common. A decoder's panic is a bug, so an error with its stack.
+func (a *API) logUndecodable(msg string, err error, logArgs ...any) {
+	args := append([]any{"err", err}, logArgs...)
+	var p *media.DecodePanicError
+	if errors.As(err, &p) {
+		a.log.Error(msg, append(args, "stack", string(p.Stack))...)
+		return
+	}
+	a.log.Debug(msg, args...)
 }
 
 // jpegDataURL is a JPEG as the data: URL the console shows it by.
