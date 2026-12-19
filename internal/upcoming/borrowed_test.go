@@ -9,10 +9,6 @@ import (
 	"github.com/kodestar/audiosilo-server/internal/meta"
 )
 
-func samePeople(a, b string) bool {
-	return slices.ContainsFunc(creditPeople(a), func(p person) bool { return slices.ContainsFunc(creditPeople(b), p.same) })
-}
-
 // Two credits share a person, not words that happen to make up a name.
 func TestCreditPeople(t *testing.T) {
 	t.Parallel()
@@ -41,7 +37,7 @@ func TestCreditPeople(t *testing.T) {
 		{"Jeff Kinney", "", false},
 		{"...", "...", false},
 	} {
-		if got, back := samePeople(tc.a, tc.b), samePeople(tc.b, tc.a); got != tc.want || back != tc.want {
+		if got, back := sharePerson(creditPeople(tc.a), creditPeople(tc.b)), sharePerson(creditPeople(tc.b), creditPeople(tc.a)); got != tc.want || back != tc.want {
 			t.Errorf("%q and %q share a person = %v, %v the other way; want %v", tc.a, tc.b, got, back, tc.want)
 		}
 	}

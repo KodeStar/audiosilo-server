@@ -4,9 +4,9 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/kodestar/audiosilo-server/internal/catalog"
+	"github.com/kodestar/audiosilo-server/internal/meta"
 	"github.com/kodestar/audiosilo-server/internal/names"
 	"golang.org/x/text/unicode/norm"
 )
@@ -17,31 +17,29 @@ import (
 // it holds nothing, and the work stays listed.
 
 // sharedSeries is a community series a library's local series resolved to,
-// with the author credits of that local series' books, and what those local
-// series show of how it numbers their books (numbering): one numbering them
-// otherwise, any numbering one at all, any filing one where it does.
+// with the author credits of that local series' books, and what those books
+// show of how it numbers them (numbering).
 type sharedSeries struct {
 	Series
-	authors                    []string
-	otherwise, numbers, agrees bool
+	authors []string
+	counts  evidence
 }
 
 // sharedWith is the community series of the same series key in the other
-// libraries that a local series' books may hold by beyond its own (own; none
-// when none of them, owned, has a known work), each by the works of their
-// authors there (borrowedSeries.by). One numbering a library's books otherwise
-// (numberedAlike) is not among them, so one of two series of that name counting
-// from another start places none; one that no library shows numbering alike (its
-// books filed at no number), or that numbers these otherwise, places books by
+// libraries (shared) that a local series' books (owned) may hold by beyond its
+// own, each by the works of their authors there (borrowedSeries.by). One another
+// library's books are filed otherwise on (evidence) is not among them, so one of
+// two series of that name counting from another start places none; one that those
+// books don't show numbering them alike, or that owned's don't, places books by
 // title alone (Series.unproven).
 func sharedWith(own []Series, owned []OwnedBook, shared []sharedSeries) []borrowedSeries {
 	var out []borrowedSeries
 	for _, sh := range shared {
-		if sh.otherwise || slices.ContainsFunc(own, func(s Series) bool { return s.ID == sh.ID }) {
+		if sh.counts.otherwise || slices.ContainsFunc(own, func(s Series) bool { return s.ID == sh.ID }) {
 			continue
 		}
 		b := borrowedSeries{Series: sh.Series, members: make([][]person, len(sh.Members))}
-		b.unproven = (sh.numbers && !sh.agrees) || !numberedAlike(workSpans(sh.Members), owned)
+		b.unproven = !sh.counts.alike() || !numberedAlike(workSpans(sh.Members), owned)
 		for i, m := range sh.Members {
 			for _, a := range m.Authors {
 				b.members[i] = append(b.members[i], creditPeople(a.Name)...)
@@ -67,48 +65,44 @@ type borrowedSeries struct {
 // by is the series as a book by people may be placed on it: their own works
 // there, so a mixed-author series ("Star Wars") never takes one author's book 3
 // for another's. People the community credits with none of them, but another
-// library's books do (a name it spells otherwise), have the whole of it. ok is
-// false when neither does: the name is all the two have in common.
-func (b borrowedSeries) by(people []person) (s Series, ok bool) {
-	theirs := func(who []person) bool {
-		return slices.ContainsFunc(people, func(p person) bool { return slices.ContainsFunc(who, p.same) })
-	}
-	s = b.Series
+// library's books do (a name it spells otherwise), have the whole of it. It has
+// no members when neither does: the name is all the two have in common.
+func (b borrowedSeries) by(people []person) Series {
+	s := b.Series
 	s.Members = nil
 	for i, m := range b.Members {
-		if theirs(b.members[i]) {
+		if sharePerson(people, b.members[i]) {
 			s.Members = append(s.Members, m)
 		}
 	}
-	if len(s.Members) == 0 && theirs(b.credits) {
+	if len(s.Members) == 0 && sharePerson(people, b.credits) {
 		s.Members = b.Members
 	}
-	return s, len(s.Members) > 0
+	return s
 }
 
-// heldElsewhere is what a local series' books hold on borrowed, the community
-// series its name is in other libraries (server#678), beyond held, what they
-// hold on its own (own, with the items made of them; held is nil when it has
-// none). authors is the books' credits, in owned's order. They hold there as
-// Classify says, with these limits (server#725):
+// heldElsewhere is held, what a local series' books (owned) hold on its own
+// community series (own, with the items made of them), with what they hold on
+// borrowed, those its name is in other libraries (server#678). They hold there
+// as Classify says, with these limits (server#725):
 //
 //   - a book holds only works by an author of its own (borrowedSeries.by);
 //   - a book its own series place (one lists its work, or has a work at its
-//     place) is that volume, so on a borrowed one it holds the work its title
-//     names, none by its position;
+//     place) is that volume, so on a borrowed one it holds at most the work its
+//     title names (titledWorks), none by its position;
 //   - no book holds a work the items list.
 func heldElsewhere(own []Series, items []catalog.UpcomingItem, held [][]string, borrowed []borrowedSeries,
-	owned []OwnedBook, authors []string, now time.Time, window int) [][]string {
-	if held == nil {
-		held = make([][]string, len(owned))
-	}
+	owned []OwnedBook, now time.Time, window int) [][]string {
 	owned = slices.Clone(owned)
 	for _, s := range own {
 		at := workSpans(s.Members)
 		for i := range owned {
 			b := &owned[i]
+			if b.settled {
+				continue
+			}
 			place, placed := b.place()
-			b.settled = b.settled || slices.ContainsFunc(s.Members, func(m catalog.MetaSeriesMember) bool {
+			b.settled = slices.ContainsFunc(s.Members, func(m catalog.MetaSeriesMember) bool {
 				sp, numbered := at[m.WorkID]
 				return m.WorkID != "" && (m.WorkID == b.WorkID || (placed && numbered && place.holds(sp)))
 			})
@@ -120,16 +114,11 @@ func heldElsewhere(own []Series, items []catalog.UpcomingItem, held [][]string, 
 	}
 	// One author's books at a time, on that author's works; the other books
 	// only as the known works they are.
-	done := map[string]bool{}
-	for _, author := range authors {
-		if done[author] {
-			continue
-		}
-		done[author] = true
+	for _, author := range distinct(owned, func(b OwnedBook) string { return b.Author }) {
 		people := creditPeople(author)
 		var series []Series
 		for _, b := range borrowed {
-			if s, ok := b.by(people); ok {
+			if s := b.by(people); len(s.Members) > 0 {
 				series = append(series, s)
 			}
 		}
@@ -137,19 +126,19 @@ func heldElsewhere(own []Series, items []catalog.UpcomingItem, held [][]string, 
 			continue
 		}
 		books := slices.Clone(owned)
-		for i, b := range books {
-			if authors[i] != author && b.WorkID == "" {
+		for i, b := range owned {
+			if b.Author != author && b.WorkID == "" {
 				books[i] = OwnedBook{}
 			}
 		}
 		_, more := Classify(series, books, now, window)
 		for i, works := range more {
-			if authors[i] != author {
+			if owned[i].Author != author {
 				continue
 			}
 			for _, w := range works {
-				if !listed[w] && !slices.Contains(held[i], w) {
-					held[i] = append(held[i], w)
+				if !listed[w] {
+					held[i] = appendNew(held[i], w)
 				}
 			}
 		}
@@ -158,7 +147,7 @@ func heldElsewhere(own []Series, items []catalog.UpcomingItem, held [][]string, 
 }
 
 // person is one name of an author credit: its key (names.PersonKey) and its
-// set of lowercase words.
+// words (meta.Words).
 type person struct {
 	key   string
 	words map[string]bool
@@ -188,16 +177,15 @@ func creditPeople(credit string) []person {
 }
 
 func newPerson(name string) person {
-	p := person{key: names.PersonKey(name), words: map[string]bool{}}
-	for _, w := range strings.FieldsFunc(strings.ToLower(name), func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
-	}) {
-		p.words[w] = true
-	}
-	return p
+	return person{key: names.PersonKey(name), words: meta.Words(name)}
 }
 
-// same reports whether two credits' names are one person: they fold alike
+// sharePerson reports whether a person of a is one of b.
+func sharePerson(a, b []person) bool {
+	return slices.ContainsFunc(a, func(p person) bool { return slices.ContainsFunc(b, p.same) })
+}
+
+// same reports whether two names are one person: they fold alike
 // ("J.R.R. Tolkien" / "Tolkien, JRR"), or every word of one, a name of two words
 // or more, is in the other ("Arthur Clarke" / "Arthur C. Clarke").
 func (p person) same(q person) bool {

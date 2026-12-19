@@ -1122,9 +1122,9 @@ func datePrefix(v string) string {
 // whose holds changed (and forgetting those of a series no longer held). Every
 // local series is also placed, for its holds alone, on the community series
 // the same name is in the other libraries and not here, by an author of its
-// own (sharedWith, heldElsewhere): with no community series of its own (none of
-// its books has a known work) it has no items, but its "Hard Luck (Book 8)"
-// holds volume 8 for a caller who sees the series elsewhere too.
+// own (sharedWith, heldElsewhere): with no community series of its own it has
+// no items, but its "Hard Luck (Book 8)" holds volume 8 for a caller who sees
+// the series elsewhere too.
 func (r *Runner) classify(ctx context.Context, locals []*localSeries, works map[catalog.Ref]string,
 	rows []catalog.UpcomingSeries, stored map[string]catalog.MetaSeriesRecord, now time.Time) error {
 	all, err := r.cat.UpcomingItemsAll(ctx)
@@ -1151,16 +1151,14 @@ func (r *Runner) classify(ctx context.Context, locals []*localSeries, works map[
 		unclassified []string
 		watched      map[string]bool
 		owned        []OwnedBook
-		authors      []string // owned's credits, in its order
 	}
 	own := make([]ownSeries, len(locals))
 	shared := map[string][]sharedSeries{} // by series key: every library's own, once each
 	for i, l := range locals {
-		o := ownSeries{watched: map[string]bool{}, owned: make([]OwnedBook, len(l.books)), authors: make([]string, len(l.books))}
+		o := ownSeries{watched: map[string]bool{}, owned: make([]OwnedBook, len(l.books))}
 		for j, b := range l.books {
 			o.owned[j] = OwnedBook{WorkID: works[b.Ref], Matched: b.MatchWorkID != "", Position: b.Position,
-				PositionEnd: b.PositionEnd, Title: b.Title, Series: b.SeriesName, Several: b.Several}
-			o.authors[j] = b.Author
+				PositionEnd: b.PositionEnd, Title: b.Title, Series: b.SeriesName, Several: b.Several, Author: b.Author}
 		}
 		for _, row := range by[seriesKey{l.libraryID, l.key}] {
 			rec, ok := stored[row.SeriesID]
@@ -1177,14 +1175,11 @@ func (r *Runner) classify(ctx context.Context, locals []*localSeries, works map[
 			// A series this library numbers otherwise (numberedAlike) places no
 			// other library's book; one no library shows numbering alike places
 			// them by title alone (its books filed at no number say nothing).
-			numbers, agrees, otherwise := numbering(workSpans(s.Members), o.owned)
 			sh := &shared[l.key][j]
-			sh.otherwise = sh.otherwise || otherwise
-			sh.numbers = sh.numbers || numbers
-			sh.agrees = sh.agrees || agrees
+			sh.counts = sh.counts.or(numbering(workSpans(s.Members), o.owned))
 			for _, b := range l.books {
-				if b.Author != "" && !slices.Contains(shared[l.key][j].authors, b.Author) {
-					shared[l.key][j].authors = append(shared[l.key][j].authors, b.Author)
+				if b.Author != "" {
+					sh.authors = appendNew(sh.authors, b.Author)
 				}
 			}
 			if !row.Classified {
@@ -1205,13 +1200,9 @@ func (r *Runner) classify(ctx context.Context, locals []*localSeries, works map[
 		k := seriesKey{l.libraryID, l.key}
 		live[k] = true
 		o := own[i]
-		var items []catalog.UpcomingItem
-		var held [][]string
-		if len(o.series) > 0 {
-			items, held = Classify(o.series, o.owned, now, window)
-		}
+		items, held := Classify(o.series, o.owned, now, window)
 		if borrowed := sharedWith(o.series, o.owned, shared[l.key]); len(borrowed) > 0 {
-			held = heldElsewhere(o.series, items, held, borrowed, o.owned, o.authors, now, window)
+			held = heldElsewhere(o.series, items, held, borrowed, o.owned, now, window)
 		}
 		if fresh := holdsOf(l, held); !sameHolds(fresh, prevHeld[k]) {
 			heldChanged = append(heldChanged, catalog.UpcomingSeries{LibraryID: l.libraryID, SeriesKey: l.key})

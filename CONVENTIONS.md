@@ -964,13 +964,14 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   (one row per local series, book and work it holds by title or position; every run's step (5) rewrites
   the series whose holds changed and forgets those of a series gone; every local series is also placed,
   for its holds alone, on the community series the same series key is in other libraries and not its own
-  (`borrowed.go`, server#725), bar one that numbers a library's books otherwise (`sharedWith`,
-  `numbering`; one no library's books show numbered alike, filed at no number, places by title alone).
+  (`borrowed.go`, server#725), bar one another library's books are filed otherwise on (`sharedWith`,
+  `numbering`; one that those books, or the series' own, don't show numbering them alike places by title
+  alone).
   The key is the name alone, so any doubt leaves the work listed: a book holds there only works by a
   person its own credit names (`borrowedSeries.by`: by the members' authors, or, for one the community
   credits with none of them, by the other libraries' books; `creditPeople` splits the credits, so "Jeff
   Kinney" never meets "Jeff Smith & Bob Kinney"), a book its own community series place (its work listed,
-  or a work at its position) holds there only the work its title names, and none holds a work the local
+  or a work at its position) holds there at most the work its title names, and none holds a work the local
   series' items list. One with no community series of its own has no items, its holds still count for a
   caller who also sees the series there;
   read joined to `books`, so a removed book holds nothing); the run's status is

@@ -1294,8 +1294,8 @@ func authorSimilarity(credit, name string) float64 {
 	if f := match.Fold(name); f != "" && f == match.Fold(credit) {
 		return 1
 	}
-	if nw := words(name); len(nw) > 1 {
-		cw := words(credit)
+	if nw := Words(name); len(nw) > 1 {
+		cw := Words(credit)
 		all := true
 		for w := range nw {
 			all = all && cw[w]
@@ -1309,7 +1309,7 @@ func authorSimilarity(credit, name string) float64 {
 
 // tokenSimilarity is the Jaccard overlap of two strings' lowercase words.
 func tokenSimilarity(a, b string) float64 {
-	ta, tb := words(a), words(b)
+	ta, tb := Words(a), Words(b)
 	if len(ta) == 0 || len(tb) == 0 {
 		return 0
 	}
@@ -1322,9 +1322,9 @@ func tokenSimilarity(a, b string) float64 {
 	return float64(inter) / float64(len(ta)+len(tb)-inter)
 }
 
-// words is a string's set of lowercase words: runs of letters and digits, in any
+// Words is a string's set of lowercase words: runs of letters and digits, in any
 // script.
-func words(s string) map[string]bool {
+func Words(s string) map[string]bool {
 	out := map[string]bool{}
 	for _, w := range strings.FieldsFunc(strings.ToLower(s), func(r rune) bool {
 		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
