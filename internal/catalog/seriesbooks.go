@@ -213,7 +213,7 @@ func titleSaysBook(t string) string { return t + `.title LIKE '%book%'` }
 func (c *Catalog) NextInSeries(ctx context.Context, libraryID int64, book *Book, scope Scope, place TitlePlace) (next *Book, numbered bool, err error) {
 	all := book.AllSeries()
 	for k, s := range all { // unnumbered everywhere: no order to follow, nothing asked
-		if s.Position <= 0 && len(all) == 1 && place != nil {
+		if s.Position <= 0 && place != nil { // 0 in several series, whichever it has none in
 			s.Position, s.PositionEnd = place(book)
 		}
 		if s.Position <= 0 {

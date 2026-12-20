@@ -1098,11 +1098,11 @@ func (c *Catalog) series(ctx context.Context, frag string, fargs []any, membersh
 	q := `SELECT series, author, series_index, series_index_end, '[]', duration, ` + matchedExpr + `, '' FROM books b
 		  WHERE series <> '' AND ` + frag
 	if memberships {
-		titled := `''` // the title place reads: never of a book whose number an admin cleared
+		titleCol := `''` // the title place reads: never of a book whose number an admin cleared
 		if place != nil {
-			titled = `CASE WHEN series_index <= 0 AND ` + titleSaysBook("b") + ` AND NOT (` + unnumberedExpr("b") + `) THEN title ELSE '' END`
+			titleCol = `CASE WHEN series_index <= 0 AND ` + titleSaysBook("b") + ` AND NOT (` + unnumberedExpr("b") + `) THEN title ELSE '' END`
 		}
-		q = `SELECT series, author, series_index, series_index_end, more_series, duration, ` + matchedExpr + `, ` + titled + ` FROM books b
+		q = `SELECT series, author, series_index, series_index_end, more_series, duration, ` + matchedExpr + `, ` + titleCol + ` FROM books b
 		  WHERE (series <> '' OR more_series <> '[]') AND ` + frag
 	}
 	rows, err := c.db.QueryContext(ctx, q, fargs...)
@@ -1117,6 +1117,7 @@ func (c *Catalog) series(ctx context.Context, frag string, fargs []any, membersh
 		spellings map[string]spelling
 	}
 	bySeries := map[string]*acc{}
+	var titled Book // what place reads of a row, one for them all
 	for rows.Next() {
 		var series, author, more, title string
 		var idx, idxEnd, dur float64
@@ -1126,7 +1127,8 @@ func (c *Catalog) series(ctx context.Context, frag string, fargs []any, membersh
 		}
 		list := SeriesList(SeriesRef{Name: series, Position: idx, PositionEnd: idxEnd}, more) // each series once
 		if title != "" && len(list) == 1 && list[0].Position <= 0 {
-			list[0].Position, list[0].PositionEnd = place(&Book{Title: title, SeriesList: list})
+			titled.Title, titled.SeriesList = title, list
+			list[0].Position, list[0].PositionEnd = place(&titled)
 		}
 		for i, s := range list {
 			k := seriesKey(s.Name)

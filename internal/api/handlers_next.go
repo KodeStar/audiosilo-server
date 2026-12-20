@@ -70,7 +70,8 @@ func (a *API) handleNext(w http.ResponseWriter, r *http.Request) {
 // the series knows only the books opened so far, and the next one is still a
 // folder. Whatever Next names is in the caller's scope.
 func (a *API) resolveNext(ctx context.Context, lib *catalog.Library, scope catalog.Scope, book *catalog.Book) (*nextBook, error) {
-	work, placed, env := a.communityNext(ctx, lib.ID, book)
+	env := a.nextEnvelope(ctx, lib.ID, book)
+	work, placed := a.communityNext(ctx, lib.ID, book, env)
 	if work != nil && work.Local != nil {
 		ref := catalog.Ref(*work.Local)
 		return &nextBook{Source: nextCommunity, Next: &ref, Book: placed, Work: work}, nil
@@ -104,24 +105,13 @@ func (a *API) resolveNext(ctx context.Context, lib *catalog.Library, scope catal
 	return next, nil
 }
 
-// communityNext is the entry that decides what follows the current work
-// (meta.NextRail: in the book's own series order, the first rail with an entry
-// after the current work that doesn't step back, that rail's first such entry),
-// placed for the caller as the /meta envelope
-// places it (localRails). The deciding rail is read off the shared envelope, so
-// localRails runs only when there is one. work.Local is set when its entry is
-// one of the caller's books, and placed is then that book's indexed metadata
-// (when found); a later rail's placed entry never answers instead. work is nil
-// when there is no community answer: metadata off, the book unmatched (by its
-// identifiers and its recorded match: bookEnrichment, /meta's work) or without
-// rails, the upstream failing, or no rail deciding. When the entry can't be
-// placed, work is it without `local`, as /meta degrades. Of the caller's several
-// recordings of the next work, `local` is the pick (meta's pickRank: book's
-// narrator first), so Next follows the same reader. env is the book's envelope
-// whenever it has one with a work, for the local numbering (titlePlace).
-func (a *API) communityNext(ctx context.Context, libraryID int64, book *catalog.Book) (work *meta.MetaSeriesWork, placed *catalog.Book, env *meta.Enrichment) {
+// nextEnvelope is book's community envelope, for the rails its work is on: nil
+// for none, with metadata off, the book unmatched (by its identifiers and its
+// recorded match: bookEnrichment, /meta's work) or without rails, or the upstream
+// failing.
+func (a *API) nextEnvelope(ctx context.Context, libraryID int64, book *catalog.Book) *meta.Enrichment {
 	if !a.metadataOn() {
-		return nil, nil, nil
+		return nil
 	}
 	// /meta's work rule: a book matched only in the console (no ASIN or ISBN,
 	// or another work than theirs) follows its recorded match.
@@ -130,14 +120,33 @@ func (a *API) communityNext(ctx context.Context, libraryID int64, book *catalog.
 		if matchErr != nil || !errors.Is(err, meta.ErrNotFound) {
 			a.log.Warn("meta lookup for next book failed", "err", errors.Join(err, matchErr), "library", libraryID, "path", book.RelPath)
 		}
-		return nil, nil, nil
+		return nil
 	}
 	if env.Work == nil || len(env.Series) == 0 {
-		return nil, nil, nil
+		return nil
+	}
+	return env
+}
+
+// communityNext is the entry that decides what follows the current work
+// (meta.NextRail: in the book's own series order, the first rail with an entry
+// after the current work that doesn't step back, that rail's first such entry),
+// placed for the caller as the /meta envelope places it (localRails). The
+// deciding rail is read off env, the book's shared envelope (nextEnvelope), so
+// localRails runs only when there is one. work.Local is set when its entry is
+// one of the caller's books, and placed is then that book's indexed metadata
+// (when found); a later rail's placed entry never answers instead. work is nil
+// when there is no community answer: no envelope, or no rail deciding. When the
+// entry can't be placed, work is it without `local`, as /meta degrades. Of the
+// caller's several recordings of the next work, `local` is the pick (meta's
+// pickRank: book's narrator first), so Next follows the same reader.
+func (a *API) communityNext(ctx context.Context, libraryID int64, book *catalog.Book, env *meta.Enrichment) (work *meta.MetaSeriesWork, placed *catalog.Book) {
+	if env == nil {
+		return nil, nil
 	}
 	at, entry := meta.NextRail(env.Series, env.Work.ID, book.SeriesNames())
 	if at < 0 {
-		return nil, nil, env
+		return nil, nil
 	}
 	rails, books, err := a.localRails(ctx, book, env)
 	if err != nil {
@@ -145,7 +154,7 @@ func (a *API) communityNext(ctx context.Context, libraryID int64, book *catalog.
 			a.log.Warn("place owned books for next book failed", "err", err, "library", libraryID, "path", book.RelPath)
 		}
 		w := env.Series[at].Works[entry]
-		return &w, nil, env
+		return &w, nil
 	}
 	// The deciding entry by its indexes: placing keeps every rail and entry where
 	// it was, and the placed rail's plain next entry could be a different one (one
@@ -154,11 +163,11 @@ func (a *API) communityNext(ctx context.Context, libraryID int64, book *catalog.
 	if w.Local != nil {
 		for i := range books {
 			if books[i].LibraryID == w.Local.LibraryID && books[i].RelPath == w.Local.Path {
-				return &w, &books[i], env
+				return &w, &books[i]
 			}
 		}
 	}
-	return &w, nil, env
+	return &w, nil
 }
 
 // titlePlace is where a book with no number of its own is in its one series by

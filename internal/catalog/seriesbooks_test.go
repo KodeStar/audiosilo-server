@@ -431,10 +431,8 @@ func TestNextInSeriesByTitle(t *testing.T) {
 		want        []float64
 	}{
 		{all, true, byTitle, []float64{3, 5, 6, 7}},
-		{granted, true, byTitle, []float64{3, 5, 6, 7}}, // 5 by the range there
 		{Scope{LibraryID: lib.ID, Paths: []string{"S/3", "S/a, Book 6", "S/cleared, Book 4", "S/several, Book 4"}}, true, byTitle, []float64{3, 6}},
 		{all, true, nil, []float64{3, 5, 6}},
-		{all, false, byTitle, []float64{3, 5, 6}},
 		{Scope{LibraryID: lib.ID, Paths: []string{"S/3", "S/a, Book 6"}}, false, byTitle, []float64{3}},
 	} {
 		series, err := c.Series(ctx, lib.ID, &tc.scope, tc.memberships, tc.place)

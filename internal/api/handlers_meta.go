@@ -398,6 +398,15 @@ func (a *API) localRails(ctx context.Context, requested *catalog.Book, env *meta
 			Abridged: b.Abridged != nil && *b.Abridged}
 	}
 	cands = append(cands, cand(requested))
+	shares := map[string]bool{} // by author credit: an author in common with requested
+	sharesAuthor := func(credit string) bool {
+		ok, seen := shares[credit]
+		if !seen {
+			ok = upcoming.SharedAuthor(credit, requested.Author)
+			shares[credit] = ok
+		}
+		return ok
+	}
 	for i := range books {
 		all := positions[books[i].ID]
 		if len(all) == 0 {
@@ -406,7 +415,7 @@ func (a *API) localRails(ctx context.Context, requested *catalog.Book, env *meta
 		// Another library's series may be another one of that name: without an
 		// author in common, its books are only their own author's works there.
 		var by func(meta.MetaSeriesWork) bool
-		if len(all) > 0 && books[i].LibraryID != requested.LibraryID && !upcoming.SharedAuthor(books[i].Author, requested.Author) {
+		if len(all) > 0 && books[i].LibraryID != requested.LibraryID && !sharesAuthor(books[i].Author) {
 			by = func(w meta.MetaSeriesWork) bool {
 				return slices.ContainsFunc(w.Authors, func(p meta.MetaPersonRef) bool {
 					return upcoming.SharedAuthor(books[i].Author, p.Name)

@@ -413,10 +413,7 @@ func TestMetaLocalOtherLibrary(t *testing.T) {
 			check("Cy's number 4", "")
 			numbered.ASIN, numbered.Author = "B0THREE", "Someone Else"
 			addBooks(t, e.testEnv, other.ID, &numbered)
-			if err := e.cat.EditBook(t.Context(), other.ID, "Other/3", catalog.BookEdit{
-				Match: &catalog.MatchAnchor{WorkID: "three"}, Source: catalog.SourceCommunity}); err != nil {
-				t.Fatal(err)
-			}
+			anchorMatch(t, e.testEnv, other.ID, "Other/3", "three", "")
 			check("a known work", "Other/3")
 			// A book of the requested one's own library is in its series whoever wrote it.
 			addBooks(t, e.testEnv, e.lib.ID, &catalog.Book{RelPath: "Saga/4", Series: series, SeriesIndex: 4, Author: "Someone Else"})
