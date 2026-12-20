@@ -232,6 +232,19 @@ func (c *Catalog) MarkKosyncSeen(ctx context.Context, userID, tokenID int64, ref
 	})
 }
 
+// ForgetKosyncSeen drops the version reader token tokenID's copy document of the
+// book at ref had seen, so that copy's next push has no base. Only while the row
+// is still that copy's and says no version after upTo, the place's when the
+// caller read it: a push stored since is a place the copy has. One statement, so
+// the check holds as it writes; it makes no row.
+func (c *Catalog) ForgetKosyncSeen(ctx context.Context, tokenID int64, ref Ref, document string, upTo int64) error {
+	_, err := c.db.ExecUserState(ctx,
+		`UPDATE kosync_places SET seen_version = 0
+		  WHERE token_id = ? AND library_id = ? AND rel_path = ? AND document = ? AND seen_version BETWEEN 1 AND ?`,
+		tokenID, ref.LibraryID, ref.Path, document, upTo)
+	return err
+}
+
 // readerTokenLive reports whether tokenID is userID's live reader token, read
 // inside a kosync write's own transaction: a revoke that committed after the
 // request's check (whose trigger already deleted the token's rows) leaves the

@@ -59,6 +59,7 @@ type env struct {
 	bobReader int64
 	opened    int
 	openErr   error
+	onOpen    func() // run as the ebook is opened, when set
 	fraction  bool
 }
 
@@ -123,6 +124,9 @@ func newEnv(t *testing.T) *env {
 		Open: func(ctx context.Context, l catalog.Library, b *catalog.Book) (*Ebook, func(), error) {
 			if e.openErr != nil {
 				return nil, nil, e.openErr
+			}
+			if e.onOpen != nil {
+				e.onOpen()
 			}
 			eb, done, err := open(ctx, l, b)
 			if err != nil {
@@ -381,6 +385,34 @@ func TestPushAfterARemake(t *testing.T) {
 	}
 	if !e.push(t, e.annReader(), doc, xSpineOf, 0.5) || !e.push(t, e.annReader(), doc, xBefore, 0.2) {
 		t.Fatal("reading on past the place, then back from its own, was not stored")
+	}
+}
+
+// A superseded copy's pull answering nothing forgets only what it had seen when
+// the pull read the place: a push of its own stored while the ebook opened is
+// its place, and it may go back from there.
+func TestPushDuringASupersededPull(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.webSave(t, cfiEvils, 0.4, 0)
+	if p := e.pull(t, e.annReader(), doc); p == nil {
+		t.Fatal("setup: the pull gave nothing")
+	}
+	e.remake(t)
+	e.onOpen = func() {
+		e.onOpen = nil // the push opens the ebook too
+		if !e.push(t, e.annReader(), doc, xSpineOf, 0.5) {
+			t.Error("the push during the pull was not stored")
+		}
+	}
+	if p := e.pull(t, e.annReader(), doc); p != nil {
+		t.Fatalf("the superseded copy pulled %+v, want none", p)
+	}
+	if row := e.row(t); row == nil || row.SeenVersion != 2 || row.WroteVersion != 2 {
+		t.Fatalf("after the push during the pull: %+v, want version 2 seen", row)
+	}
+	if !e.push(t, e.annReader(), doc, xBefore, 0.2) {
+		t.Fatal("going back from its own place was not stored")
 	}
 }
 

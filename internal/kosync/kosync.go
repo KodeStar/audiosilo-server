@@ -254,7 +254,7 @@ func (s *Service) Pull(ctx context.Context, who Reader, document string) (*Place
 		}
 		done()
 		if eb.Document != document {
-			return nil, s.forgetSeen(ctx, who, ref, document)
+			return nil, s.forgetSeen(ctx, who, ref, document, r.Version)
 		}
 		if place.Progress == "" {
 			return nil, nil
@@ -287,12 +287,14 @@ func (s *Service) markSeen(ctx context.Context, who Reader, ref catalog.Ref, doc
 // own sidecar puts it, page 1 with none (another device on the token, a sidecar
 // wiped), and its next push, on a place it was answered before the remake, would
 // take that page for a move back on purpose. On no base the further place stays.
-func (s *Service) forgetSeen(ctx context.Context, who Reader, ref catalog.Ref, document string) error {
+// version is the place's as the pull read it: a push stored since (the ebook is
+// opened in between) is the copy's own place, not forgotten.
+func (s *Service) forgetSeen(ctx context.Context, who Reader, ref catalog.Ref, document string, version int64) error {
 	row, err := s.cat.GetKosyncPlace(ctx, who.TokenID, ref)
 	if err != nil || row == nil || row.Document != document || row.SeenVersion == 0 {
 		return err
 	}
-	return s.cat.MarkKosyncSeen(ctx, who.Caller.ID, who.TokenID, ref, document, 0)
+	return s.cat.ForgetKosyncSeen(ctx, who.TokenID, ref, document, version)
 }
 
 // firstOf is the first of convs' answers for in that converts to something.

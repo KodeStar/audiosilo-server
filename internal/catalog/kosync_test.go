@@ -311,6 +311,38 @@ func TestKosyncOwnPlaceOnAnOlderSeenVersion(t *testing.T) {
 	}
 }
 
+// ForgetKosyncSeen drops only what the named copy had seen up to the version a
+// pull found: never a push's stored since, nor another copy's row.
+func TestForgetKosyncSeen(t *testing.T) {
+	t.Parallel()
+	f := newKosyncFixture(t)
+	const doc, other = "ae2666c78baed5346c8084413e9ce345", "15dd3107f199ca36c96cde18893e6073"
+	forget := func(document string, upTo int64) {
+		t.Helper()
+		if err := f.c.ForgetKosyncSeen(t.Context(), f.kobo, f.ref("A/Book"), document, upTo); err != nil {
+			t.Fatal(err)
+		}
+	}
+	forget(doc, 1)
+	if p := f.place(t, f.kobo); p != nil {
+		t.Fatalf("a row made by forgetting: %+v", p)
+	}
+	for i, pct := range []float64{0.5, 0.6} {
+		if !f.push(t, f.kobo, "epubcfi(/6/20!/4/2/1:0)", pct, "x") {
+			t.Fatalf("setup push %d not stored", i)
+		}
+	}
+	forget(other, 2)
+	forget(doc, 1) // a pull that read version 1, before the second push
+	if p := f.place(t, f.kobo); p.Document != doc || p.SeenVersion != 2 || p.WroteVersion != 2 || p.Progress != "x" {
+		t.Fatalf("forgotten for another copy or an older version: %+v", p)
+	}
+	forget(doc, 2)
+	if p := f.place(t, f.kobo); p.SeenVersion != 0 || p.WroteVersion != 2 || p.Progress != "x" {
+		t.Fatalf("after forgetting: %+v, want nothing seen, the push kept", p)
+	}
+}
+
 // The book a document id means: of the matches the scopes allow, the one
 // with the user's newest reading place, then a current hash, then the newest
 // last_seen, then the lowest library and path; none allowed is none.
