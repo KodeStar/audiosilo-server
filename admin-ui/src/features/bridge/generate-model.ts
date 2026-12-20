@@ -638,22 +638,25 @@ export function generateProgress(progress: unknown): GenerateProgress {
     text(p.stage) ??
     step;
   if (stage) out.stage = stage;
-  const waits = said?.key === 'bridge.progress.asr_turn_wait';
-  if (waits) out.wait = said;
-  // The step alone is no message: it is the stage when there is none. Nor is the
-  // Bridge's wording of a stage this console labels (an English restatement of
-  // the stage and its count, already shown in the admin's language).
-  const labelled = stage !== undefined && (KNOWN_STAGES as readonly string[]).includes(stage);
-  if (words && words !== step && !labelled && !waits) {
-    out.message = words;
-    if (said) out.said = said;
+  // Nothing but a wait is said of a job waiting for its turn: the stage isn't moving.
+  if (said?.key === 'bridge.progress.asr_turn_wait') {
+    out.wait = said;
+  } else {
+    // The step alone is no message: it is the stage when there is none. Nor is the
+    // Bridge's wording of a stage this console labels (an English restatement of
+    // the stage and its count, already shown in the admin's language).
+    const labelled = stage !== undefined && (KNOWN_STAGES as readonly string[]).includes(stage);
+    if (words && words !== step && !labelled) {
+      out.message = words;
+      if (said) out.said = said;
+    }
+    if (done !== undefined && total !== undefined) {
+      out.done = done;
+      out.total = total;
+    }
+    const eta = amount(p.eta_seconds);
+    if (eta !== undefined) out.etaSeconds = eta;
   }
-  if (done !== undefined && total !== undefined && !waits) {
-    out.done = done;
-    out.total = total;
-  }
-  const eta = amount(p.eta_seconds);
-  if (eta !== undefined && !waits) out.etaSeconds = eta;
   const cost = amount(p.cost_usd);
   if (cost !== undefined) out.costUsd = cost;
   if (p.park && typeof p.park === 'object') {

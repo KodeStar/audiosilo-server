@@ -43,7 +43,8 @@ import {
  * or another book) stops the job with nothing saved. For a book with no ebook
  * whose read-along is made from its narration (Bridge Phase 3d, the estimate's
  * from_narration) it says the Bridge writes the ebook from the transcript too,
- * and whether it still keeps that transcript (until when) or transcribes it (again, for a book made before).
+ * and whether it still keeps that transcript (until when) or transcribes it
+ * (again, for a book made before).
  * Nothing can be queued while the Bridge can't write to the library, the book
  * has no ebook and none is made from the narration, or the Bridge
  * is a release too old to make read-alongs (it says which to update to). The

@@ -38,8 +38,8 @@ import { isOpen, progressCount, progressText } from './bridge-model';
  * Where a `sidecars.generate` (or `sidecars.describe`, `chapters.detect`,
  * `sidecars.contribute`, `meta.correct` or `readalong.align`) job stands, in a few lines: while it
  * works, the stage, the count, the ETA and the cost so far (with a bar when
- * there is a count), or that it waits its turn for speech recognition; parked, why and the hint, with a link into the Bridge's
- * own page; done, what it made (a generate job's description outcome too, the
+ * there is a count), or that it waits its turn for speech recognition; parked,
+ * why and the hint, with a link into the Bridge's own page; done, what it made (a generate job's description outcome too, the
  * community issues a share filed, a correction's issue and which fields apply
  * by themselves); failed, the error. The book page's Community card and the
  * Bridge page's job rows both show a job this way.
@@ -116,18 +116,19 @@ export function GenerateStatus({ job, uiUrl }: { job: BridgeJob; uiUrl?: string 
     const failure =
       job.kind === KIND_READALONG
         ? readalongFailure(job.error, generateResult(job.result))
-        : undefined;
-    const refused = failure && 'key' in failure ? failure : undefined;
+        : { text: job.error };
+    if (!failure) return null;
+    const refused = 'key' in failure;
     const text = refused
-      ? t(refused.key, { percent: formatPercent(refused.percent, lang) })
-      : failure && 'text' in failure
-        ? failure.text
-        : job.error;
+      ? t(failure.key, { percent: formatPercent(failure.percent, lang) })
+      : failure.text;
     if (!text) return null;
     return (
       <div className="flex flex-col gap-1 text-[12.5px] [overflow-wrap:anywhere]">
         <p className="text-destructive">{text}</p>
-        {refused?.warning ? <p className="text-muted-foreground">{refused.warning}</p> : null}
+        {refused && failure.warning ? (
+          <p className="text-muted-foreground">{failure.warning}</p>
+        ) : null}
       </div>
     );
   }
@@ -178,7 +179,7 @@ export function GenerateStatus({ job, uiUrl }: { job: BridgeJob; uiUrl?: string 
     job.state === 'queued'
       ? t('bridge.generate.waiting')
       : p.wait
-        ? t(p.wait.key, p.wait.values)
+        ? progressText(t, { said: p.wait }, lang)
         : label
           ? t(label.key, { defaultValue: label.fallback })
           : t('bridge.generate.starting');
