@@ -594,7 +594,7 @@ func TestAnchorIsMatched(t *testing.T) {
 	if err != nil || act.Coverage.Identified != 1 {
 		t.Errorf("coverage = %+v %v", act.Coverage, err)
 	}
-	series, err := c.Series(ctx, lib.ID, nil, false)
+	series, err := c.Series(ctx, lib.ID, nil, false, nil)
 	if err != nil || len(series) != 1 || series[0].Name != "Mars" {
 		t.Errorf("series = %+v %v, want named by the matched book's spelling", series, err)
 	}

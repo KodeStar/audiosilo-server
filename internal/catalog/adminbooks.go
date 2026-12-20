@@ -1078,28 +1078,34 @@ type SeriesCount struct {
 // author. With memberships a book
 // counts in every series it is in (its more_series too), at its position there;
 // without, only in its main series (what a client that places books by
-// series_index can show).
+// series_index can show). With memberships a book that has no number of its own
+// holds the position its title states (place; nil for none), as the player's
+// series page places it.
 //
 // A series is every spelling with one seriesKey, its counts merged and named by
 // seriesName; a series= filter on that name finds all its books (seriesFilter).
-func (c *Catalog) Series(ctx context.Context, libraryID int64, scope *Scope, memberships bool) ([]SeriesCount, error) {
+func (c *Catalog) Series(ctx context.Context, libraryID int64, scope *Scope, memberships bool, place TitlePlace) ([]SeriesCount, error) {
 	frag, fargs := aggregateScope(libraryID, scope)
-	return c.series(ctx, frag, fargs, memberships)
+	return c.series(ctx, frag, fargs, memberships, place)
 }
 
 // series is Series over the books frag (a WHERE fragment over the bare books
 // table, with its fargs) selects: aggregateScope's, or the OPDS feeds'
 // ebookScope.
-func (c *Catalog) series(ctx context.Context, frag string, fargs []any, memberships bool) ([]SeriesCount, error) {
+func (c *Catalog) series(ctx context.Context, frag string, fargs []any, memberships bool, place TitlePlace) ([]SeriesCount, error) {
 	// Without memberships, only main series: the narrower query of the books
 	// that have one, with no list to read.
-	q := `SELECT series, author, series_index, series_index_end, '[]', duration, ` + matchedExpr + ` FROM books b
-		  WHERE series <> '' AND %s`
+	q := `SELECT series, author, series_index, series_index_end, '[]', duration, ` + matchedExpr + `, '' FROM books b
+		  WHERE series <> '' AND ` + frag
 	if memberships {
-		q = `SELECT series, author, series_index, series_index_end, more_series, duration, ` + matchedExpr + ` FROM books b
-		  WHERE (series <> '' OR more_series <> '[]') AND %s`
+		titleCol := `''` // the title place reads: never of a book whose number an admin cleared
+		if place != nil {
+			titleCol = `CASE WHEN series_index <= 0 AND ` + titleSaysBook("b") + ` AND NOT (` + unnumberedExpr("b") + `) THEN title ELSE '' END`
+		}
+		q = `SELECT series, author, series_index, series_index_end, more_series, duration, ` + matchedExpr + `, ` + titleCol + ` FROM books b
+		  WHERE (series <> '' OR more_series <> '[]') AND ` + frag
 	}
-	rows, err := c.db.QueryContext(ctx, fmt.Sprintf(q, frag), fargs...)
+	rows, err := c.db.QueryContext(ctx, q, fargs...)
 	if err != nil {
 		return nil, err
 	}
@@ -1111,14 +1117,20 @@ func (c *Catalog) series(ctx context.Context, frag string, fargs []any, membersh
 		spellings map[string]spelling
 	}
 	bySeries := map[string]*acc{}
+	var titled Book // what place reads of a row, one for them all
 	for rows.Next() {
-		var series, author, more string
+		var series, author, more, title string
 		var idx, idxEnd, dur float64
 		var matched bool
-		if err := rows.Scan(&series, &author, &idx, &idxEnd, &more, &dur, &matched); err != nil {
+		if err := rows.Scan(&series, &author, &idx, &idxEnd, &more, &dur, &matched, &title); err != nil {
 			return nil, err
 		}
-		for i, s := range SeriesList(SeriesRef{Name: series, Position: idx, PositionEnd: idxEnd}, more) { // each series once
+		list := SeriesList(SeriesRef{Name: series, Position: idx, PositionEnd: idxEnd}, more) // each series once
+		if title != "" && len(list) == 1 && list[0].Position <= 0 {
+			titled.Title, titled.SeriesList = title, list
+			list[0].Position, list[0].PositionEnd = place(&titled)
+		}
+		for i, s := range list {
 			k := seriesKey(s.Name)
 			a := bySeries[k]
 			if a == nil {

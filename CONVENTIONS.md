@@ -776,8 +776,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   punctuation and spacing ignored; or is one of the requested book's own series that a rail is
   give or take an article or a trailing "Series", keyed as that rail: `meta.SeriesAliases`, by
   `meta.SeriesNamed` (`match.LooseSeriesKey`, only when no rail or ordering has the name itself, main names
-  before orderings), as the upcoming job's `seriesOf` goes by too, a book in another library only when it
-  shares an author with the requested one (`upcoming.SharedAuthor`); a book in several series is a candidate in each,
+  before orderings), as the upcoming job's `seriesOf` goes by too; a book in several series is a candidate in each,
   at its position there) and `meta.PlaceLocal`
   places them: the current work's entry -> the requested book; else the book whose
   work id is known (`Book.work_id`, the shared column `catalog.workIDExpr`, else what
@@ -787,7 +786,12 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   view (a range entry "1-3" holds a book at that range; an entry at one number a book at it,
   else a book whose range starts there; `parseSpan`; one only its title numbers, `LocalBook.Titled`, comes after
   one at its own index, whatever the pick says, and one whose whole title is an entry's, "Book <n>" included, is
-  at that entry instead, wherever it sits: `meta.WholeTitleWork`, the only place a cleared number leaves its book). A book with a known work id is never placed by
+  at that entry instead, wherever it sits: `meta.WholeTitleWork`, the only place a cleared number leaves its book).
+  **A book of another library** than the requested one's is placed by its position or title only when the two
+  share an author, or at an entry whose work is by an author of its own (`LocalBook.By`, `upcoming.SharedAuthor`,
+  accents and the order of a credit's words aside, server#733: two series may have only the name in common, and one, "Star Wars", has many authors); one with no
+  author credit shares none. Its known work places it whoever wrote it, and a book of the requested one's library
+  needs no author. A book with a known work id is never placed by
   index, bar one matched in the console (`LocalBook.Matched`, from `catalog.MatchWorkIDs`) to a work the view doesn't list, which
   holds its own position as in upcoming (an ordering that lists its work places it there alone, not where the
   main view placed it by index); one book per entry
@@ -855,7 +859,16 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   position IN THAT SERIES - those above the book's position (a range's end) first, then by
   position, then a range's end (a single book before an omnibus starting with it), ties by path (unbounded: SQLite sorts every member first anyway):
   read in that order, the first row above that doesn't step back is the next book,
-  and any row at all means numbered (the first at or below ends the walk); a UNION
+  and any row at all means numbered (the first at or below ends the walk). A book in this one series with no
+  number of its own is at its title's "Book <n>", the book asked about and the ones after it alike (server#733:
+  `catalog.TitlePlace`, the api's `titlePlace` over `meta.BookPosition`, so never a cleared number), read by a second query
+  of the members whose title holds "book" (`titledSeriesMembers`): after a book numbered there, before a range
+  starting there; but where the envelope's rail of that series files its work (the catalog's, else the cache's) or
+  its whole title at another number, it is there (`meta.RailPlaces`: after "The Lion Mistress: Book 3", number 7,
+  comes 8, not 4); a book with no envelope reads the series the upcoming job stored instead (`seriesPlaces`; before
+  the job has read it, the titles alone), so two books don't follow each other. Two copies of one book (its work, or its whole title) are at one place: the
+  number one of them in scope has of its own (`NumberedInSeries`), which a title never moves, else a copy of the book
+  asked about is where that book is. Each is a UNION
   ALL of an `idx_books_series_key` branch and a `book_more_series` branch (its key
   index, then each book by rowid); the first series with a later book that doesn't step back
   answers with the first such book (`stepsBack`: it sits at or before the current
@@ -2884,7 +2897,8 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   aside; a name with no letter or number is its own key), so "He Who Fights With Monsters",
   "...with..." and "...WIth..." are one series and nothing fuzzier merges ("The Expanse" and
   "Expanse" stay two). `catalog.Series` groups by it (counts, positions, lengths and authors
-  merged; `SeriesList` and `normalizeMoreSeries` keep a series once however a list spells it again) and names the group `seriesName`: the spelling its
+  merged; with `memberships=1` the player's list counts the numbers titles give among `positions` too (`TitlePlace`,
+  server#733; the console's doesn't); `SeriesList` and `normalizeMoreSeries` keep a series once however a list spells it again) and names the group `seriesName`: the spelling its
   matched books use most, else the most books', ties alphabetical. **The key is stored**
   (migration 0041): `refreshEffective` writes `books.series_key` (`seriesKey`, '' for no
   series; index `idx_books_series_key (library_id, series_key, series, series_index)`, which
@@ -2946,7 +2960,9 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   is the path's title; never a tag that matches its own path fact, "Dune/Dune") or a junk title/author
   (`metadata.IsGenericTitle`, "Unknown", "Various Artists")
   take the folders' facts, `metadata.FromPathLayout`, and `title_position`, omitted for none: the number players
-  read from the title (`meta.BookPosition`) while the series number is empty and not cleared; the Details card
+  read from the title (`meta.BookPosition`) while the series number is empty and not cleared, omitted too when the book is a
+  work of the community series the upcoming job found (`catalog.SeriesMembersOf`) by its work id or its whole title
+  (`meta.RailPlaces`, the rule `/next` goes by; not with community metadata off), whose place it gets and clearing the number wouldn't move; the Details card
   says so under it, and its "No number" saves the blank `series_index`);
   `GET /admin/libraries/{id}/book/match?path=` (`meta.Service.Candidates`: metaserve's
   STRUCTURED match `works/match`, then up to 6 works expanded, uncached, bounded by

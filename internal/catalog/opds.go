@@ -161,7 +161,7 @@ func (c *Catalog) EbookSeries(ctx context.Context, scopes []Scope) ([]SeriesCoun
 		return []SeriesCount{}, nil
 	}
 	frag, args := ebookScope(ctx, "", scopes)
-	return c.series(ctx, frag, args, true)
+	return c.series(ctx, frag, args, true, nil)
 }
 
 // EbookLibrary is a library holding books with an ebook the caller reaches,

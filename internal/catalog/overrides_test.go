@@ -873,7 +873,7 @@ func TestNonFiniteSeriesIndexIsNoPosition(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	series, err := c.Series(ctx, 0, nil, false)
+	series, err := c.Series(ctx, 0, nil, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

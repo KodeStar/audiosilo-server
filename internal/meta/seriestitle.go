@@ -25,8 +25,9 @@ import (
 // (TitlePosition). Only an index places a book in more than one series (several:
 // its title doesn't say which of them counts it), or one whose number an admin
 // cleared (cleared: catalog.Book.SeriesUnnumbered). Upcoming's holding
-// (upcoming.OwnedBook) and the books PlaceLocal places (api.localRails) both
-// go by it, so the two screens agree on which volumes are owned.
+// (upcoming.OwnedBook), the books PlaceLocal places (api.localRails), /next's
+// local step and the series list's positions (api.titlePlace) all go by it, so
+// they agree on which volumes are owned.
 func BookPosition(index float64, title, series string, several, cleared bool) float64 {
 	if index > 0 {
 		return index

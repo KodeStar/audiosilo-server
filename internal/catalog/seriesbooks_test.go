@@ -131,7 +131,7 @@ func TestNextInOneSeries(t *testing.T) {
 		"unnumbered series":         {"U/a", "U", 1, all, "", false},
 	} {
 		t.Run(name, func(t *testing.T) {
-			next, numbered, err := c.nextInOneSeries(ctx, lib.ID, tc.path, tc.series, tc.index, tc.scope, nil)
+			next, numbered, err := c.nextInOneSeries(ctx, lib.ID, tc.path, tc.series, tc.index, tc.scope, nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -149,7 +149,7 @@ func TestNextInOneSeries(t *testing.T) {
 	for skipped, want := range map[string]string{"Hidden/2": "S/3 a", "Hidden/2|S/3 a": "S/3 b", "Hidden/2|S/3 a|S/3 b|S/x|S/5": ""} {
 		next, numbered, err := c.nextInOneSeries(ctx, lib.ID, "S/1", "S", 1, all, func(b *Book) bool {
 			return slices.Contains(strings.Split(skipped, "|"), b.RelPath)
-		})
+		}, nil)
 		if err != nil || !numbered || (next == nil) != (want == "") || (next != nil && next.RelPath != want) {
 			t.Fatalf("skipping %q: next = %+v, numbered = %v, %v; want %q", skipped, next, numbered, err, want)
 		}
@@ -218,7 +218,7 @@ func TestNextInOneSeriesMemberships(t *testing.T) {
 		"denied: alone in scope":            {"gg", "City Watch", 1, Scope{LibraryID: lib.ID, Paths: []string{"gg"}}, "", false},
 	} {
 		t.Run(name, func(t *testing.T) {
-			next, numbered, err := c.nextInOneSeries(ctx, lib.ID, tc.path, tc.series, tc.index, tc.scope, nil)
+			next, numbered, err := c.nextInOneSeries(ctx, lib.ID, tc.path, tc.series, tc.index, tc.scope, nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -296,7 +296,7 @@ func TestNextInSeries(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		n, numbered, err := c.NextInSeries(ctx, lib.ID, book, scope)
+		n, numbered, err := c.NextInSeries(ctx, lib.ID, book, scope, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -337,6 +337,112 @@ func TestNextInSeries(t *testing.T) {
 	add("Saga/9", "Discworld", 9, "")
 	if got, _ := next("Saga/1", all); got != "Saga/9" {
 		t.Fatalf("main continuing = %q, want Saga/9", got)
+	}
+}
+
+// byTitle is a TitlePlace reading "Book <n>" at the end of a title, as the api's
+// does (meta.BookPosition): none for a book in several series, or one whose
+// number an admin cleared.
+func byTitle(b *Book) (start, end float64) {
+	_, after, ok := strings.Cut(b.Title, "Book ")
+	if !ok || len(b.AllSeries()) != 1 || b.SeriesUnnumbered {
+		return 0, 0
+	}
+	n, _ := strconv.ParseFloat(after, 64)
+	return n, 0
+}
+
+// TestNextInSeriesByTitle: a book with no number of its own is followed, and
+// follows, at the place its title gives it (TitlePlace), after a book numbered
+// there and before an omnibus starting there; a cleared one, one in several
+// series, one outside the grant and one in another library never.
+func TestNextInSeriesByTitle(t *testing.T) {
+	t.Parallel()
+	c, ctx := newTestCatalog(t)
+	lib, _ := c.CreateLibrary(ctx, Library{Name: "Main", Root: "/tmp/a"})
+	other, _ := c.CreateLibrary(ctx, Library{Name: "Other", Root: "/tmp/b"})
+	add := func(libID int64, path, series string, idx, end float64, set map[string]string) {
+		t.Helper()
+		if _, err := c.UpsertBook(ctx, &Book{LibraryID: libID, RelPath: path, Title: path, Series: series, SeriesIndex: idx,
+			SeriesIndexEnd: end, AddedAt: "2024-01-01T00:00:00Z"}); err != nil {
+			t.Fatal(err)
+		}
+		if set != nil {
+			if err := c.EditBook(ctx, libID, path, BookEdit{Set: set}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	add(lib.ID, "S/3", "Saga", 3, 0, nil)
+	add(lib.ID, "S/cleared, Book 4", "Saga", 0, 0, map[string]string{FieldSeriesIndex: ""})
+	add(lib.ID, "S/several, Book 4", "Saga", 0, 0, map[string]string{FieldMoreSeries: `[{"name":"Another","position":0}]`})
+	add(lib.ID, "S/no number", "Saga", 0, 0, nil)
+	add(other.ID, "S/other, Book 4", "Saga", 0, 0, nil)
+	add(lib.ID, "Hidden/Book 5", "Sága", 0, 0, nil)
+	add(lib.ID, "S/5-6", "Saga", 5, 6, nil)
+	add(lib.ID, "S/a, Book 6", "Saga", 0, 0, nil) // before S/b 6 by path
+	add(lib.ID, "S/b 6", "Saga", 6, 0, nil)
+	add(lib.ID, "S/listed, Book 7", "", 0, 0, map[string]string{FieldMoreSeries: `[{"name":"Saga","position":0}]`})
+	add(lib.ID, "T/Book 1", "Titles", 0, 0, nil)
+	add(lib.ID, "T/b, Book 2", "Titles", 0, 0, nil)
+	add(lib.ID, "T/a, Book 2", "Titles", 0, 0, nil)
+	all := Scope{LibraryID: lib.ID, AllowAll: true}
+	granted := Scope{LibraryID: lib.ID, Paths: []string{"S"}}
+	for _, tc := range []struct {
+		name, path   string
+		scope        Scope
+		place        TitlePlace
+		want         string
+		wantNumbered bool
+	}{
+		{"4 not owned: 5 by its title before a range from 5", "S/3", all, byTitle, "Hidden/Book 5", true},
+		{"denied: outside the grant", "S/3", granted, byTitle, "S/5-6", true},
+		{"titles not read", "S/3", all, nil, "S/5-6", true},
+		{"from a book its title numbers; its own number wins a tie", "Hidden/Book 5", all, byTitle, "S/b 6", true},
+		{"one in the series by its list", "S/b 6", all, byTitle, "S/listed, Book 7", true},
+		{"the end, from a title", "S/listed, Book 7", all, byTitle, "", true},
+		{"titles alone, ties by path", "T/Book 1", all, byTitle, "T/a, Book 2", true},
+		{"the end of titles alone", "T/b, Book 2", all, byTitle, "", true},
+		{"from a cleared number", "S/cleared, Book 4", all, byTitle, "", false},
+		{"from a book in several series", "S/several, Book 4", all, byTitle, "", false},
+		{"alone in scope", "T/Book 1", Scope{LibraryID: lib.ID, Paths: []string{"T/Book 1"}}, byTitle, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			book, err := c.GetBookByPath(ctx, lib.ID, tc.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			next, numbered, err := c.NextInSeries(ctx, lib.ID, book, tc.scope, tc.place)
+			got := ""
+			if next != nil {
+				got = next.RelPath
+			}
+			if err != nil || got != tc.want || numbered != tc.wantNumbered {
+				t.Fatalf("next = %q, numbered = %v, %v; want %q, %v", got, numbered, err, tc.want, tc.wantNumbered)
+			}
+		})
+	}
+
+	// The series list holds the same places, with memberships alone, in scope.
+	for _, tc := range []struct {
+		scope       Scope
+		memberships bool
+		place       TitlePlace
+		want        []float64
+	}{
+		{all, true, byTitle, []float64{3, 5, 6, 7}},
+		{Scope{LibraryID: lib.ID, Paths: []string{"S/3", "S/a, Book 6", "S/cleared, Book 4", "S/several, Book 4"}}, true, byTitle, []float64{3, 6}},
+		{all, true, nil, []float64{3, 5, 6}},
+		{Scope{LibraryID: lib.ID, Paths: []string{"S/3", "S/a, Book 6"}}, false, byTitle, []float64{3}},
+	} {
+		series, err := c.Series(ctx, lib.ID, &tc.scope, tc.memberships, tc.place)
+		if err != nil {
+			t.Fatal(err)
+		}
+		i := slices.IndexFunc(series, func(s SeriesCount) bool { return s.Name == "Saga" })
+		if i < 0 || !slices.Equal(series[i].Positions, tc.want) {
+			t.Errorf("Series(%+v, %v) = %+v, want Saga at %v", tc.scope, tc.memberships, series, tc.want)
+		}
 	}
 }
 
@@ -407,7 +513,7 @@ func TestNextInSeriesNeverStepsBack(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			next, numbered, err := c.NextInSeries(ctx, id, book, Scope{LibraryID: id, AllowAll: true})
+			next, numbered, err := c.NextInSeries(ctx, id, book, Scope{LibraryID: id, AllowAll: true}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -450,7 +556,14 @@ func TestNextInSeriesPlan(t *testing.T) {
 	c, _ := newTestCatalog(t)
 	for _, scope := range []Scope{{LibraryID: 1, AllowAll: true}, {LibraryID: 1, Paths: []string{"A", "B"}}} {
 		for _, series := range []string{"S", "!!"} {
-			q, args := laterSeriesMembers(1, "x", series, 1, scope)
+			q, args := titledSeriesMembers(1, "x", series, scope) // the books their titles number
+			titled := queryPlan(t, c, q, args)
+			if joined := strings.Join(titled, "\n"); !strings.Contains(joined, "SEARCH b USING INDEX idx_books_series_key (library_id=? AND series_key=?)") ||
+				!strings.Contains(joined, "SEARCH m USING COVERING INDEX idx_book_more_series_key (series_key=? AND library_id=? AND position<?)") ||
+				strings.Contains(joined, "SCAN b") {
+				t.Errorf("%s: titled members' plan:\n%s", series, joined)
+			}
+			q, args = laterSeriesMembers(1, "x", series, 1, scope)
 			plan := queryPlan(t, c, q, args)
 			joined := strings.Join(plan, "\n")
 			for _, want := range []string{
@@ -651,7 +764,7 @@ func TestSeriesUnnumbered(t *testing.T) {
 	check("Search", found, err, n, want)
 	works, err := c.WorkBooks(ctx, []Scope{all}, []string{"w"}) // a derived table
 	check("WorkBooks", works, err, n, want)
-	next, _, err := c.NextInSeries(ctx, lib.ID, &plain[n-1], all) // a derived table and a position
+	next, _, err := c.NextInSeries(ctx, lib.ID, &plain[n-1], all, nil) // a derived table and a position
 	if err != nil || next == nil {
 		t.Fatalf("next = %v, %v", next, err)
 	}

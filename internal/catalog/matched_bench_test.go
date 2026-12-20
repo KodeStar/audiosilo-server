@@ -43,7 +43,7 @@ func BenchmarkMatchedSummaries(b *testing.B) {
 			return err
 		}},
 		{"Series", func() error {
-			_, err := c.Series(ctx, lib.ID, nil, false)
+			_, err := c.Series(ctx, lib.ID, nil, false, nil)
 			return err
 		}},
 	} {

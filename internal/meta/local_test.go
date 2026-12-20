@@ -237,6 +237,84 @@ func TestPlaceLocalWholeTitle(t *testing.T) {
 	}
 }
 
+// A book limited to its own author's works (LocalBook.By) is placed by its
+// position, range or whole title only at one of those, and leaves any other entry
+// to the next book; its known work places it whoever that is by.
+func TestPlaceLocalByItsAuthor(t *testing.T) {
+	rail := named("S", "1", "one@1", "two@2", "three@3", "four@4")
+	rail.Works[2].Title = "Bob's: Book 2"
+	for i, author := range []string{"Ann", "Ann", "Bob", "Ann"} {
+		rail.Works[i].Authors = []MetaPersonRef{{Name: author}}
+	}
+	bobs := func(path string, n float64, with func(*LocalBook)) LocalBook {
+		b := mine(2, path, "S", n, "")
+		b.By = func(w MetaSeriesWork) bool { return w.Authors[0].Name == "Bob" }
+		if with != nil {
+			with(&b)
+		}
+		return b
+	}
+	titled := func(title string) func(*LocalBook) {
+		return func(b *LocalBook) { b.Titled, b.Title = true, title }
+	}
+	for _, tc := range []struct {
+		name  string
+		books []LocalBook
+		want  []string
+	}{
+		{"at another's number", []LocalBook{bobs("B", 2, nil)}, []string{"S/1", "", "", ""}},
+		{"at his own", []LocalBook{bobs("B", 3, nil)}, []string{"S/1", "", "B", ""}},
+		{"a range from another's", []LocalBook{bobs("B", 2, func(b *LocalBook) { b.SeriesIndexEnd = 3 })}, []string{"S/1", "", "", ""}},
+		{"the next book holds it", []LocalBook{bobs("B", 2, nil), mine(1, "A", "S", 2, "")}, []string{"S/1", "A", "", ""}},
+		{"his whole title", []LocalBook{bobs("B", 2, titled("Bob's, Book 2"))}, []string{"S/1", "", "B", ""}},
+		{"his known work", []LocalBook{bobs("B", 2, func(b *LocalBook) { b.WorkID = "four" })}, []string{"S/1", "", "", "B"}},
+	} {
+		out := PlaceLocal([]MetaSeries{rail}, "one", MetaLocal{LibraryID: 1, Path: "S/1"}, tc.books)[0].Works
+		if got := locals(out); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: locals = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	rail.Works[2].Authors[0].Name = "Ann" // of that whole title, but hers
+	out := PlaceLocal([]MetaSeries{rail}, "one", MetaLocal{LibraryID: 1, Path: "S/1"}, []LocalBook{bobs("B", 2, titled("Bob's, Book 2"))})[0].Works
+	if got := locals(out); !reflect.DeepEqual(got, []string{"S/1", "", "", ""}) {
+		t.Errorf("another's whole title: locals = %q", got)
+	}
+}
+
+// RailPlaces is where the rail a local series is, by a looser name too, places a
+// book its title numbers: at its work, else at the work of its whole title, as
+// PlaceLocal does, else at its title's number; nowhere at a work with no number.
+func TestRailPlaces(t *testing.T) {
+	rail := named("The Eburosi Chronicles", "1", "one@1", "lion@7", "pair@8-9", "extra@")
+	rail.ID = "eburosi"
+	for i, title := range []string{"One", "The Lion Mistress: Book 3", "Pair", "The Dragon Mistress, Book 2"} {
+		rail.Works[i].Title = title
+	}
+	another := named("Another", "1", "one@5")
+	another.ID = "another"
+	rail.Orderings = []MetaSeriesOrdering{{ID: "chrono", Name: "Eburosi Chronological", Works: named("", "", "one@4").Works}}
+	rails := []MetaSeries{another, rail}
+	for _, tc := range []struct {
+		series, work, title string
+		n, start, end       float64
+	}{
+		{"Eburosi Chronicles", "", "The Lion Mistress (Book 3)", 3, 7, 0},
+		{"Eburosi Chronicles", "", "Saga, Book 3", 3, 3, 0},
+		{"Eburosi Chronicles", "one", "Saga, Book 3", 3, 1, 0},
+		{"Eburosi Chronicles", "pair", "Saga, Book 3", 3, 8, 9},
+		{"Eburosi Chronicles", "unlisted", "Saga, Book 3", 3, 3, 0},
+		{"Eburosi Chronicles", "unlisted", "The Lion Mistress: Book 3", 3, 3, 0}, // known to be another
+		{"Eburosi Chronicles", "", "The Dragon Mistress, Book 2", 2, 0, 0},
+		{"Eburosi Chronological", "one", "Saga, Book 3", 3, 4, 0},
+		{"Elsewhere", "one", "The Lion Mistress: Book 3", 3, 3, 0},
+	} {
+		places := PlacesIn(rails, tc.series)
+		if start, end := places.Place(places.Work(tc.work, tc.title, tc.n), tc.n); start != tc.start || end != tc.end {
+			t.Errorf("%s: %q (%s) = %v-%v, want %v-%v", tc.series, tc.title, tc.work, start, end, tc.start, tc.end)
+		}
+	}
+}
+
 func TestPlaceLocalFoldedSeriesNames(t *testing.T) {
 	rails := []MetaSeries{named("The Expanse", "1", "one@1", "two@2", "three@3")}
 	books := []LocalBook{

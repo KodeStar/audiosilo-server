@@ -132,7 +132,7 @@ func TestSeriesRangeEditAndRevert(t *testing.T) {
 		t.Errorf("match subjects = %+v, want Saga/Omnibus at 1-3", unmatched)
 	}
 	// The aggregate holds every position inside a range; the export carries it.
-	series, err := c.Series(ctx, lib.ID, nil, true)
+	series, err := c.Series(ctx, lib.ID, nil, true, nil)
 	if err != nil || len(series) != 1 || !reflect.DeepEqual(series[0].Positions, []float64{1, 2, 3, 4, 5, 6}) {
 		t.Errorf("series = %+v, %v; want positions 1 to 6", series, err)
 	}
@@ -244,7 +244,7 @@ func TestNextInSeriesRanges(t *testing.T) {
 	next := func(path string) string {
 		t.Helper()
 		b := mustBook(t, c, ctx, lib.ID, path)
-		n, _, err := c.NextInSeries(ctx, lib.ID, b, all)
+		n, _, err := c.NextInSeries(ctx, lib.ID, b, all, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
