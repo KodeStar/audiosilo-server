@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { Undo2 } from 'lucide-react';
@@ -22,13 +22,7 @@ import { toastError } from '@/lib/errors';
 import { encodeLabels, parseLabels } from '@/lib/labels';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
-import {
-  displayValue,
-  shownValue,
-  undoClearNumberRequest,
-  undoRevertRequest,
-  type Drafts,
-} from './book-model';
+import { displayValue, shownValue, undoRequest, type Drafts } from './book-model';
 
 /** How much of a value a toast quotes. */
 const QUOTE = 60;
@@ -56,57 +50,87 @@ export function DetailsCard({
   const qc = useQueryClient();
   const b = detail.book;
 
-  const undo = async (field: OverrideField, request: BookEditRequest) => {
+  const undo = async (
+    field: OverrideField,
+    before: Record<OverrideField, FieldValue>,
+    after: Record<OverrideField, FieldValue>,
+  ) => {
     const label = t(`book.field.${field}`);
     try {
-      settleBookEdit(qc, await api.editBook(b.library_id, b.path, request));
+      settleBookEdit(
+        qc,
+        await api.editBook(b.library_id, b.path, undoRequest(field, before, after)),
+      );
       toast.add({ title: t('book.revert.undone', { field: label }), type: 'success' });
     } catch (err) {
       toastError(t('book.revert.undoFailed', { field: label }), err);
     }
   };
 
-  const revert = async (field: OverrideField) => {
+  // A change to one field saved at once, its toast offering to undo it.
+  const saveNow = async (
+    field: OverrideField,
+    request: BookEditRequest,
+    done: (fields: Record<OverrideField, FieldValue>) => { title: string; description?: string },
+    failed: string,
+  ) => {
     const before = detail.fields;
-    const label = t(`book.field.${field}`);
     try {
-      const next = await api.editBook(b.library_id, b.path, { revert: [field] });
+      const next = await api.editBook(b.library_id, b.path, request);
       settleBookEdit(qc, next);
-      const now = shownValue(t, field, next.fields[field]?.value ?? '');
       toast.add({
-        title: t('book.revert.done', { field: label }),
-        description: now
-          ? t('book.revert.doneBody', { value: quote(now) })
-          : t('book.revert.doneEmpty'),
+        ...done(next.fields),
         type: 'success',
         actionProps: {
           children: t('book.revert.undo'),
-          onClick: () => void undo(field, undoRevertRequest(field, before, next.fields)),
+          onClick: () => void undo(field, before, next.fields),
         },
       });
     } catch (err) {
-      toastError(t('book.revert.failed', { field: label }), err);
+      toastError(failed, err);
     }
+  };
+
+  const revert = (field: OverrideField) => {
+    const label = t(`book.field.${field}`);
+    return saveNow(
+      field,
+      { revert: [field] },
+      (fields) => {
+        const now = shownValue(t, field, fields[field]?.value ?? '');
+        return {
+          title: t('book.revert.done', { field: label }),
+          description: now
+            ? t('book.revert.doneBody', { value: quote(now) })
+            : t('book.revert.doneEmpty'),
+        };
+      },
+      t('book.revert.failed', { field: label }),
+    );
   };
 
   // The number is empty already, so a draft would change nothing: the blank is
   // saved as an edit, which stops players reading one from the title.
-  const clearNumber = async () => {
-    const before = detail.fields;
-    try {
-      settleBookEdit(qc, await api.editBook(b.library_id, b.path, { set: { series_index: '' } }));
-      toast.add({
-        title: t('book.titleNumber.cleared'),
-        type: 'success',
-        actionProps: {
-          children: t('book.revert.undo'),
-          onClick: () => void undo('series_index', undoClearNumberRequest(before)),
-        },
-      });
-    } catch (err) {
-      toastError(t('book.titleNumber.failed'), err);
-    }
-  };
+  const clearNumber = () =>
+    saveNow(
+      'series_index',
+      { set: { series_index: '' } },
+      () => ({ title: t('book.titleNumber.cleared') }),
+      t('book.titleNumber.failed'),
+    );
+
+  const titleNumber = detail.title_position ? (
+    <>
+      {t('book.titleNumber.hint', { number: detail.title_position })}{' '}
+      <button
+        type="button"
+        onClick={() => void clearNumber()}
+        className="rounded-[6px] px-1.5 py-0.5 font-semibold underline underline-offset-2 hover:bg-accent hover:text-foreground"
+      >
+        {t('book.titleNumber.clear')}
+      </button>
+    </>
+  ) : undefined;
 
   return (
     <Card aria-labelledby="details-title">
@@ -125,8 +149,7 @@ export function DetailsCard({
             error={errors[f]}
             onCommit={(raw) => onCommit(f, raw)}
             onRevert={() => void revert(f)}
-            titleNumber={f === 'series_index' ? detail.title_position : undefined}
-            onClearNumber={() => void clearNumber()}
+            note={f === 'series_index' ? titleNumber : undefined}
           />
         ))}
       </div>
@@ -161,8 +184,7 @@ function FieldRow({
   error,
   onCommit,
   onRevert,
-  titleNumber,
-  onClearNumber,
+  note,
 }: {
   field: OverrideField;
   value: FieldValue;
@@ -170,9 +192,8 @@ function FieldRow({
   error: string | undefined;
   onCommit: (raw: string) => void;
   onRevert: () => void;
-  /** The number players read from the title while the series number is empty. */
-  titleNumber: number | undefined;
-  onClearNumber: () => void;
+  /** A line under the saved value, hidden while the value is a draft. */
+  note?: ReactNode;
 }) {
   const { t } = useTranslation();
   const [editing, setEditing] = useState(false);
@@ -315,17 +336,8 @@ function FieldRow({
           </button>
         ) : null}
       </span>
-      {titleNumber && !dirty ? (
-        <p className="col-span-full text-[12.5px] text-muted-foreground md:col-start-2">
-          {t('book.titleNumber.hint', { number: titleNumber })}{' '}
-          <button
-            type="button"
-            onClick={onClearNumber}
-            className="rounded-[6px] px-1.5 py-0.5 font-semibold underline underline-offset-2 hover:bg-accent hover:text-foreground"
-          >
-            {t('book.titleNumber.clear')}
-          </button>
-        </p>
+      {note && !dirty ? (
+        <p className="col-span-full text-[12.5px] text-muted-foreground md:col-start-2">{note}</p>
       ) : null}
       {error ? (
         <p

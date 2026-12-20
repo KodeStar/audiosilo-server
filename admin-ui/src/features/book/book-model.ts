@@ -319,34 +319,25 @@ export function saveRequest(
 }
 
 /**
- * The PATCH that undoes a revert: the value it had, from the source it had.
- * before and after are the fields either side of the revert. A series revert
+ * The PATCH that undoes a change saved at once (a revert, "No number"): the value
+ * the field had, from the source it had, or a revert of one that wasn't locked.
+ * before and after are the fields either side of the change. A series revert
  * that left a series the book listed swapped them on the server (seriesSwap),
  * so its undo sends the other series and position as they were too: an edit
  * naming more_series swaps nothing, so the three come back exactly.
  */
-export function undoRevertRequest(
+export function undoRequest(
   field: OverrideField,
   before: Record<OverrideField, FieldValue>,
   after: Record<OverrideField, FieldValue>,
 ): BookEditRequest {
+  if (!before[field].locked) return { revert: [field] };
   const set: Partial<Record<OverrideField, string>> = { [field]: before[field].value };
   if (field === 'series' && after.more_series.value !== before.more_series.value) {
     set.more_series = before.more_series.value;
     set.series_index = before.series_index.value;
   }
   return { set, source: before[field].source === 'community' ? 'community' : 'edited' };
-}
-
-/**
- * The PATCH that undoes "No number", which saved a blank series number over an
- * empty one: the field reverted, or the community's blank put back when that is
- * what left it empty (a revert would bring back the scanned number under it).
- */
-export function undoClearNumberRequest(before: Record<OverrideField, FieldValue>): BookEditRequest {
-  return before.series_index.locked
-    ? undoRevertRequest('series_index', before, before)
-    : { revert: ['series_index'] };
 }
 
 // ---- files and chapters ----

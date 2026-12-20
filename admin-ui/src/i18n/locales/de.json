@@ -653,7 +653,7 @@
   "book.revert.undone": "{{field}} wiederhergestellt",
   "book.revert.failed": "{{field}} wurde nicht zurückgesetzt",
   "book.revert.undoFailed": "{{field}} wurde nicht wiederhergestellt",
-  "book.titleNumber.hint": "Player zeigen dieses Buch wegen seines Titels als Nummer {{number}}.",
+  "book.titleNumber.hint": "Player zeigen dieses Buch wegen seines Titels als Band {{number}}.",
   "book.titleNumber.clear": "Keine Nummer",
   "book.titleNumber.cleared": "Nummer in der Reihe entfernt",
   "book.titleNumber.failed": "Nummer in der Reihe wurde nicht entfernt",

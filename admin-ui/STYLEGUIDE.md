@@ -509,8 +509,7 @@ fields, whose tooltip shows the value it goes back to and its source: "File tag:
 "Audiobookshelf file: ...", "Folder and file names: ...", or "Community: ..." for the Bridge's enrichment
 an edit hides). Editing locks the field against rescans. Under an empty series number that players read
 from the title, a muted line says which, with an underlined "No number" that clears it at once (Undo
-toast). The legend
-under the Details card explains the five sources (Audiobookshelf: a
+toast). The legend under the Details card explains the five sources (Audiobookshelf: a
 `metadata.json` ABS keeps in the book's folder, over the tags). A label list (genres, tags) shows as
 secondary 24px chips and edits as a chip box (`LabelInput`: Enter or a comma adds, a chip's x removes,
 Backspace takes the last back; the bulk edit's add/remove boxes are the same component); abridged is a

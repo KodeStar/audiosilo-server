@@ -676,7 +676,7 @@
   "book.revert.undone": "{{field}} restauré",
   "book.revert.failed": "{{field}} n'a pas été rétabli",
   "book.revert.undoFailed": "{{field}} n'a pas été restauré",
-  "book.titleNumber.hint": "Les lecteurs l'affichent comme livre {{number}}, d'après son titre.",
+  "book.titleNumber.hint": "Les lecteurs l'affichent comme tome {{number}}, d'après son titre.",
   "book.titleNumber.clear": "Aucun numéro",
   "book.titleNumber.cleared": "Numéro dans la série effacé",
   "book.titleNumber.failed": "Le numéro dans la série n'a pas été effacé",

@@ -97,7 +97,7 @@ export function filterSeries(list: SeriesCount[], q: string): SeriesCount[] {
 
 /**
  * A series name without a leading article or a trailing "Series", as the
- * server's match.NormalizeSeries reads one ("The Stormlight Archive" and
+ * server's match.LooseSeriesKey reads one ("The Stormlight Archive" and
  * "Stormlight Archive Series" are one series).
  */
 function looseSeriesKey(name: string): string {
