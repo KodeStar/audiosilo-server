@@ -4419,9 +4419,15 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   (N% lined up)" (the result's `coverage.text` rounded down; the event's `coverage`) and "Read-along
   failed: <book>". The console's book page shows a **Read-along** card for a book with an ebook
   (`features/book/readalong-*`: the map's state, coverage and stale reason, Make / Make again with a
-  confirmation quoting "up to N h of transcription, less if the Bridge still has this book's transcript;
-  no agent cost", the job's status through `GenerateStatus`, an open generate or detect job's status in
-  place of the offer), `KIND_READALONG` counts in the page's job poll, the Community card's Generate
+  confirmation quoting the transcript the Bridge keeps, or "Transcribes: up to N h" ("Transcribes again"
+  only for a book that has a map or a narration EPUB, the player's rule; "less if the Bridge still has
+  this book's transcript" from a Bridge that doesn't report them), and no agent cost; the job's status
+  through `GenerateStatus`, an open generate or detect job's status in
+  place of the offer; `GenerateStatus` shows a progress coded `asr_turn_wait` in place of the stage, for
+  every kind; a refusal "the ebook and the narration don't match: N% lined up" reads as advice on the
+  edition only when its result carries neither `from_narration` (a sentence of its own) nor a `warning`,
+  which names the chapters that lost text and is shown as the Bridge wrote it, `readalongFailure`),
+  `KIND_READALONG` counts in the page's job poll, the Community card's Generate
   shows an open read-along in place of the action (`generateBlocker`), and the series batch and Health's
   Detect chapters pass a book refused `readalong_open` over by name. **From the narration** (Phase 3d,
   feature `readalong_narration`, which a Bridge sends in its heartbeat only once the reply's `accepts`
