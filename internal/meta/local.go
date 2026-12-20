@@ -46,6 +46,11 @@ type LocalBook struct {
 	// that doesn't list that work the book holds its own position (an edition
 	// the community files apart), as upcoming's slot holding does.
 	Matched bool
+	// By, when set, says whether the book is by an author of an entry's work,
+	// and it is placed by its position or whole title only where it is: a book of
+	// another library that shares a series name with requested, but no author.
+	// nil: anywhere.
+	By func(MetaSeriesWork) bool
 	// Narrator is the book's narrator credit.
 	Narrator string
 	// Started: the caller has started the book and not finished it.
@@ -53,6 +58,9 @@ type LocalBook struct {
 	// Abridged: the book is known to be abridged (unknown counts as not).
 	Abridged bool
 }
+
+// mayBe reports whether b may be w by its position or title (By).
+func (b LocalBook) mayBe(w MetaSeriesWork) bool { return b.By == nil || b.By(w) }
 
 // last is the last position b holds in its series: a range's end, else its index.
 func (b LocalBook) last() float64 { return max(b.SeriesIndex, b.SeriesIndexEnd) }
@@ -303,7 +311,9 @@ func RailWorks(rails []MetaSeries) []string {
 //     owned, entry 1 not). A book only its title numbers (LocalBook.Titled)
 //     comes after one at its own index, whichever the pick's order puts first,
 //     and when its whole title is an entry's, number included, it is at that
-//     entry instead, wherever it sits (WholeTitleWork).
+//     entry instead, wherever it sits (WholeTitleWork). One that shares only
+//     the series' name with requested (LocalBook.By) is at an entry by its own
+//     author alone.
 //
 // A book whose work id is known is placed by that id only, never by its index:
 // a book that is another work (a novella numbered like the next volume) holds
@@ -531,7 +541,7 @@ func wholeTitles(works []MetaSeriesWork, books []LocalBook) (titled map[MetaLoca
 			continue
 		}
 		id := WholeTitleWork(titles.Of(b.Title), b.SeriesIndex)
-		if id == "" {
+		if id == "" || !b.mayBe(works[slices.IndexFunc(works, func(w MetaSeriesWork) bool { return w.ID == id })]) {
 			continue
 		}
 		titled[b.MetaLocal] = id
@@ -572,7 +582,7 @@ func (p *placer) place(w MetaSeriesWork, byIndex []LocalBook, whole map[string]M
 	var titled, omnibus *MetaLocal
 	for i := range byIndex {
 		b := &byIndex[i]
-		if b.SeriesIndex <= 0 || !SamePosition(b.SeriesIndex, start) {
+		if b.SeriesIndex <= 0 || !SamePosition(b.SeriesIndex, start) || !b.mayBe(w) {
 			continue
 		}
 		switch exact := SamePosition(b.last(), end); {

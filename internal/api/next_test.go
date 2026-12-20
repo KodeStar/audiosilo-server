@@ -31,6 +31,16 @@ func sagaMetaserve(t *testing.T) *httptest.Server {
 // sagaMetaserveThree is sagaMetaserve with book 3 titled three.
 func sagaMetaserveThree(t *testing.T, three string) *httptest.Server {
 	t.Helper()
+	return sagaMetaserveBy(t, three, "")
+}
+
+// sagaMetaserveBy is sagaMetaserveThree with book 3 by an author, "" for none.
+func sagaMetaserveBy(t *testing.T, three, by string) *httptest.Server {
+	t.Helper()
+	authors := "[]"
+	if by != "" {
+		authors = `[{"id":"by","name":"` + by + `"}]`
+	}
 	works := map[string]string{"B0ONE": "one", "B0TWO": "two", "B0THREE": "three", "B0FOUR": "four"}
 	positions := map[string]string{"one": "1", "two": "2", "three": "3", "four": "4"}
 	mux := http.NewServeMux()
@@ -59,7 +69,7 @@ func sagaMetaserveThree(t *testing.T, three string) *httptest.Server {
 		_, _ = w.Write([]byte(`{"id":"saga","name":"Saga","authors":[],"works":[` +
 			`{"position":"1","work":{"id":"one","title":"One","authors":[]}},` +
 			`{"position":"2","work":{"id":"two","title":"Two","authors":[]}},` +
-			`{"position":"3","work":{"id":"three","title":"` + three + `","authors":[]}},` +
+			`{"position":"3","work":{"id":"three","title":"` + three + `","authors":` + authors + `}},` +
 			`{"position":"4","work":{"id":"four","title":"Four","authors":[]}}]}`))
 	})
 	mock := httptest.NewServer(mux)
@@ -340,25 +350,80 @@ func TestMetaLocalLooseSeriesName(t *testing.T) {
 	}
 }
 
-// TestMetaLocalLooseSeriesOtherLibrary: another library's book in the series the
-// rail is by a looser name is on it only when it shares an author with the
-// requested book, so /next never opens a stranger's book 3.
-func TestMetaLocalLooseSeriesOtherLibrary(t *testing.T) {
+// TestMetaLocalOtherLibrary: another library's book in a series of the rail's
+// name, exact or looser, is on it by its number or its title's only when it shares
+// an author with the requested book or with that entry's work, so neither the
+// series page nor /next offers a stranger's book 3; its known work places it
+// whoever wrote it, and the requested book's own library needs no author. Never
+// for a caller who can't open it.
+func TestMetaLocalOtherLibrary(t *testing.T) {
 	t.Parallel()
-	e := newSagaEnv(t, true, &catalog.Book{RelPath: "Saga/2", Series: "The Saga", SeriesIndex: 2, ASIN: "B0TWO", Author: "Ann Author"})
-	other, err := e.cat.CreateLibrary(t.Context(), catalog.Library{Name: "Other", Root: t.TempDir()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range []struct{ author, next string }{
-		{"Someone Else", ""},
-		{"", ""},
-		{"Author, Ann", "Other/3"},
-	} {
-		addBooks(t, e.testEnv, other.ID, &catalog.Book{RelPath: "Other/3", Series: "The Saga", SeriesIndex: 3, Author: tc.author})
-		if n := getNext(t, e.testEnv, e.url("next", "Saga/2"), e.adminTok); n.nextPath() != tc.next {
-			t.Fatalf("by %q: next = %s", tc.author, n.raw)
-		}
+	for _, series := range []string{"Saga", "The Saga"} {
+		t.Run(series, func(t *testing.T) {
+			t.Parallel()
+			e := newLibraryEnv(t, sagaMetaserveBy(t, "Three", "Cy Coauthor"), true,
+				&catalog.Book{RelPath: "Saga/2", Series: series, SeriesIndex: 2, ASIN: "B0TWO", Author: "Ann Author"})
+			other, err := e.cat.CreateLibrary(t.Context(), catalog.Library{Name: "Other", Root: t.TempDir()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			check := func(name, want string) {
+				t.Helper()
+				three := want
+				if want != "" {
+					three = inLibrary(other.ID, want)
+				}
+				if got := railLocals(t, e, "Saga/2", e.adminTok); got["three"] != three || got["four"] != "" {
+					t.Errorf("%s: locals = %v, want three %q", name, got, three)
+				}
+				if n := getNext(t, e.testEnv, e.url("next", "Saga/2"), e.adminTok); n.nextPath() != want {
+					t.Errorf("%s: next = %s", name, n.raw)
+				}
+				// Denied: the other library is outside the member's grant.
+				if n := getNext(t, e.testEnv, e.url("next", "Saga/2"), e.memberTok); n.Next != nil || strings.Contains(n.raw, "Other") {
+					t.Errorf("%s: member next = %s", name, n.raw)
+				}
+			}
+			numbered := catalog.Book{RelPath: "Other/3", Series: series, SeriesIndex: 3}
+			titled := catalog.Book{RelPath: "Other, Book 3", Series: series}
+			for _, tc := range []struct {
+				author string
+				placed bool
+			}{
+				{"Someone Else", false},
+				{"", false},
+				{"Author, Ann", true},
+				{"Cy Coauthor", true},
+			} {
+				for _, b := range []catalog.Book{numbered, titled} {
+					want := ""
+					if tc.placed {
+						want = b.RelPath
+					}
+					b.Author = tc.author
+					addBooks(t, e.testEnv, other.ID, &b)
+					check(b.RelPath+" by "+tc.author, want)
+					if err := e.cat.DeleteBookAt(t.Context(), other.ID, b.RelPath); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			// Cy wrote entry 3, not 4.
+			addBooks(t, e.testEnv, other.ID, &catalog.Book{RelPath: "Other/4", Series: series, SeriesIndex: 4, Author: "Cy Coauthor"})
+			check("Cy's number 4", "")
+			numbered.ASIN, numbered.Author = "B0THREE", "Someone Else"
+			addBooks(t, e.testEnv, other.ID, &numbered)
+			if err := e.cat.EditBook(t.Context(), other.ID, "Other/3", catalog.BookEdit{
+				Match: &catalog.MatchAnchor{WorkID: "three"}, Source: catalog.SourceCommunity}); err != nil {
+				t.Fatal(err)
+			}
+			check("a known work", "Other/3")
+			// A book of the requested one's own library is in its series whoever wrote it.
+			addBooks(t, e.testEnv, e.lib.ID, &catalog.Book{RelPath: "Saga/4", Series: series, SeriesIndex: 4, Author: "Someone Else"})
+			if got := railLocals(t, e, "Saga/2", e.adminTok); got["four"] != "Saga/4" {
+				t.Errorf("same library: locals = %v, want four at Saga/4", got)
+			}
+		})
 	}
 }
 

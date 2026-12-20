@@ -776,8 +776,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   punctuation and spacing ignored; or is one of the requested book's own series that a rail is
   give or take an article or a trailing "Series", keyed as that rail: `meta.SeriesAliases`, by
   `meta.SeriesNamed` (`match.LooseSeriesKey`, only when no rail or ordering has the name itself, main names
-  before orderings), as the upcoming job's `seriesOf` goes by too, a book in another library only when it
-  shares an author with the requested one (`upcoming.SharedAuthor`); a book in several series is a candidate in each,
+  before orderings), as the upcoming job's `seriesOf` goes by too; a book in several series is a candidate in each,
   at its position there) and `meta.PlaceLocal`
   places them: the current work's entry -> the requested book; else the book whose
   work id is known (`Book.work_id`, the shared column `catalog.workIDExpr`, else what
@@ -787,7 +786,12 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   view (a range entry "1-3" holds a book at that range; an entry at one number a book at it,
   else a book whose range starts there; `parseSpan`; one only its title numbers, `LocalBook.Titled`, comes after
   one at its own index, whatever the pick says, and one whose whole title is an entry's, "Book <n>" included, is
-  at that entry instead, wherever it sits: `meta.WholeTitleWork`, the only place a cleared number leaves its book). A book with a known work id is never placed by
+  at that entry instead, wherever it sits: `meta.WholeTitleWork`, the only place a cleared number leaves its book).
+  **A book of another library** than the requested one's is placed by its position or title only when the two
+  share an author, or at an entry whose work is by an author of its own (`LocalBook.By`, `upcoming.SharedAuthor`,
+  server#733: two series may have only the name in common, and one, "Star Wars", has many authors); one with no
+  author credit shares none. Its known work places it whoever wrote it, and a book of the requested one's library
+  needs no author. A book with a known work id is never placed by
   index, bar one matched in the console (`LocalBook.Matched`, from `catalog.MatchWorkIDs`) to a work the view doesn't list, which
   holds its own position as in upcoming (an ordering that lists its work places it there alone, not where the
   main view placed it by index); one book per entry

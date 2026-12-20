@@ -278,8 +278,7 @@ func writeLookupFailed(w http.ResponseWriter) {
 // books it placed them from: the caller's books in every library they reach in
 // a series named like a rail, their main one or another (catalog.SeriesBooks
 // over their UserScopes), or in requested's own series where that is a rail's
-// give or take an article or "Series" (meta.SeriesAliases; a book there in another
-// library than requested's only when they share an author), and every book whose
+// give or take an article or "Series" (meta.SeriesAliases), and every book whose
 // work key is a rail's work (catalog.WorkBooks: a recording filed in no series,
 // or under another name, as /item finds it, server#412), both in library order.
 // The current work's other recordings, when requested's own work key is that
@@ -287,13 +286,17 @@ func writeLookupFailed(w http.ResponseWriter) {
 // copy of each recording, the same one (server#413). A book whose work the catalog
 // doesn't know takes the cache's (meta.Service.WithWorkIDs); one matched in
 // the console holds its own position on a rail that doesn't list its work, as
-// in upcoming (catalog.MatchWorkIDs, meta.LocalBook.Matched), and one with no
-// number of its own sits at its title's "Book <n>" (meta.BookPosition), or at the
-// entry of that whole title (meta.WholeTitleWork), the only one for a book whose
-// number an admin cleared (Book.SeriesUnnumbered). Of a work's several
-// recordings the pick (Local) is by meta's rule, which reads requested's
-// narrator and, only where the pick has a choice (meta.Contested), the caller's
-// progress (catalog.InProgress); the rest ride as LocalOthers.
+// in upcoming (catalog.MatchWorkIDs, meta.LocalBook.Matched). A book in another
+// library than requested's is placed by its position or title only when the two
+// share an author, or at a work by the book's own author (upcoming.SharedAuthor,
+// as Upcoming borrows between libraries): two series may have only the name in
+// common, and one ("Star Wars") may have many authors. A book with no author
+// shares none. One with no number of its own sits at its title's "Book <n>"
+// (meta.BookPosition), or at the entry of that whole title (meta.WholeTitleWork),
+// the only one for a book whose number an admin cleared (Book.SeriesUnnumbered).
+// Of a work's several recordings the pick (Local) is by meta's rule, which reads
+// requested's narrator and, only where the pick has a choice (meta.Contested),
+// the caller's progress (catalog.InProgress); the rest ride as LocalOthers.
 // requested is the book env is for. env is shared and never modified.
 func (a *API) localRails(ctx context.Context, requested *catalog.Book, env *meta.Enrichment) ([]meta.MetaSeries, []catalog.Book, error) {
 	if len(env.Series) == 0 {
@@ -400,16 +403,20 @@ func (a *API) localRails(ctx context.Context, requested *catalog.Book, env *meta
 		if len(all) == 0 {
 			cands = append(cands, cand(&books[i]))
 		}
-		// Another library's series is requested's by a looser name only when
-		// an author is too: "The Saga" there may be another one.
-		rails := aliases
-		if len(aliases) > 0 && books[i].LibraryID != requested.LibraryID && !upcoming.SharedAuthor(books[i].Author, requested.Author) {
-			rails = nil
+		// Another library's series may be another one of that name: without an
+		// author in common, its books are only their own author's works there.
+		var by func(meta.MetaSeriesWork) bool
+		if len(all) > 0 && books[i].LibraryID != requested.LibraryID && !upcoming.SharedAuthor(books[i].Author, requested.Author) {
+			by = func(w meta.MetaSeriesWork) bool {
+				return slices.ContainsFunc(w.Authors, func(p meta.MetaPersonRef) bool {
+					return upcoming.SharedAuthor(books[i].Author, p.Name)
+				})
+			}
 		}
 		for _, s := range all {
-			for _, key := range railKeys(rails, s.Key, all) {
+			for _, key := range railKeys(aliases, s.Key, all) {
 				c := cand(&books[i])
-				c.SeriesKey, c.SeriesIndex, c.SeriesIndexEnd, c.Titled = key, s.Start, s.End, titled[books[i].ID]
+				c.SeriesKey, c.SeriesIndex, c.SeriesIndexEnd, c.Titled, c.By = key, s.Start, s.End, titled[books[i].ID], by
 				cands = append(cands, c)
 			}
 		}
