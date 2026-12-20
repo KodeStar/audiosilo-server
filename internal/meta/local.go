@@ -36,7 +36,8 @@ type LocalBook struct {
 	SeriesIndexEnd float64
 	// Titled: SeriesIndex is Title's "Book <n>", so a book whose own index is
 	// that number comes before this one, and an entry of that whole title is
-	// this book, wherever it sits (WholeTitleWork).
+	// this book, wherever it sits (WholeTitleWork). 0 for one whose number an
+	// admin cleared: only such an entry places it.
 	Titled     bool
 	Title      string
 	ASIN, ISBN string
@@ -301,9 +302,10 @@ type placer struct {
 	// (pickRank); of the current work's, only those its entry lists
 	// (currentOthers).
 	byWork map[string][]LocalBook
-	// byIndex are the numbered books with no known work id, and the matched
-	// ones (LocalBook.Matched, for a view that doesn't list their work), by
-	// series key, in preference order.
+	// byIndex are the numbered books with no known work id (and those a whole
+	// title alone may place: LocalBook.Titled at 0), and the matched ones
+	// (LocalBook.Matched, for a view that doesn't list their work), by series
+	// key, in preference order.
 	byIndex map[string][]LocalBook
 	// matched is the work of each matched book in byIndex, for an alternate
 	// ordering that lists the work its main view didn't (view).
@@ -361,9 +363,10 @@ func newPlacer(currentWork string, requested MetaLocal, books []LocalBook) *plac
 	return p
 }
 
-// index adds b to byIndex under its series' key, when it is numbered there.
+// index adds b to byIndex under its series' key, when it is numbered there, or
+// its whole title may still place it.
 func (p *placer) index(b LocalBook) {
-	if b.SeriesIndex <= 0 {
+	if b.SeriesIndex <= 0 && (!b.Titled || b.WorkID != "") {
 		return
 	}
 	if b.SeriesKey != "" {
@@ -514,7 +517,7 @@ func (p *placer) place(w MetaSeriesWork, byIndex []LocalBook, whole map[string]M
 	var titled, omnibus *MetaLocal
 	for i := range byIndex {
 		b := &byIndex[i]
-		if !SamePosition(b.SeriesIndex, start) {
+		if b.SeriesIndex <= 0 || !SamePosition(b.SeriesIndex, start) {
 			continue
 		}
 		switch exact := SamePosition(b.last(), end); {

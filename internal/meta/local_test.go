@@ -202,6 +202,10 @@ func TestPlaceLocalWholeTitle(t *testing.T) {
 		{"not the whole title", eburosi(), []LocalBook{titled("L", "The Lion Mistress: Book 7", 7)}, []string{"S/1", "", "L", ""}},
 		{"two entries, one at the number", twice("four@4", "twin@3"), []LocalBook{titled("L", lion, 3)}, []string{"S/1", "", "", "L"}},
 		{"two entries, neither there", twice("three@3", "twin@9"), []LocalBook{titled("L", lion, 3)}, []string{"S/1", "L", "", ""}},
+		// A number an admin cleared (0) leaves the whole title alone.
+		{"cleared, at its work's entry", eburosi(), []LocalBook{titled("L", lion, 0)}, []string{"S/1", "", "L", ""}},
+		{"cleared, no entry of its title", entries(named("S", "1", "one@1", "three@3", "nought@0", "extra@"), "One", "Three", "Nought", "Extra"),
+			[]LocalBook{titled("L", lion, 0)}, []string{"S/1", "", "", ""}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out := PlaceLocal([]MetaSeries{tc.rail}, "one", MetaLocal{LibraryID: 1, Path: "S/1"}, tc.books)[0].Works

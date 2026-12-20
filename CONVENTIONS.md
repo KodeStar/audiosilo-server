@@ -786,7 +786,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   view (a range entry "1-3" holds a book at that range; an entry at one number a book at it,
   else a book whose range starts there; `parseSpan`; one only its title numbers, `LocalBook.Titled`, comes after
   one at its own index, whatever the pick says, and one whose whole title is an entry's, "Book <n>" included, is
-  at that entry instead, wherever it sits: `meta.WholeTitleWork`). A book with a known work id is never placed by
+  at that entry instead, wherever it sits: `meta.WholeTitleWork`, the only place a cleared number leaves its book). A book with a known work id is never placed by
   index, bar one matched in the console (`LocalBook.Matched`, from `catalog.MatchWorkIDs`) to a work the view doesn't list, which
   holds its own position as in upcoming (an ordering that lists its work places it there alone, not where the
   main view placed it by index); one book per entry

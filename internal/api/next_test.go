@@ -359,6 +359,16 @@ func TestMetaLocalWholeTitle(t *testing.T) {
 	if got := railLocals(t, e, "Saga/2", e.memberTok); got["three"] != "" {
 		t.Fatalf("member locals = %v, want three unplaced", got)
 	}
+
+	// Its number cleared by an admin, its whole title still says which it is, as
+	// upcoming holds it.
+	if err := e.cat.EditBook(t.Context(), e.lib.ID, "Dawn (Book 4)", catalog.BookEdit{
+		Set: map[string]string{catalog.FieldSeriesIndex: ""}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := railLocals(t, e, "Saga/2", e.adminTok); !reflect.DeepEqual(got, want) {
+		t.Fatalf("cleared locals = %v, want %v", got, want)
+	}
 }
 
 // TestMetaLocalTitleAfterIndex: a book at a rail entry by its own number keeps
