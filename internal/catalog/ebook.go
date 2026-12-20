@@ -106,6 +106,21 @@ func (c *Catalog) EbookStateAt(ctx context.Context, libraryID int64, bookPath st
 	return st, err
 }
 
+// NarrationEbookAt is the EPUB made from the narration of the indexed book at
+// bookPath, whether or not a real ebook wins over it now (effectiveEbook); nil
+// for none, or while ctx's caller doesn't see one (NarrationEbooksVisible).
+// ErrNotFound when no book is indexed there.
+func (c *Catalog) NarrationEbookAt(ctx context.Context, libraryID int64, bookPath string) (*Ebook, error) {
+	var narration string
+	var size int64
+	err := c.db.QueryRowContext(ctx, `SELECT narration_ebook_path, narration_ebook_size FROM books WHERE library_id = ? AND rel_path = ?`,
+		libraryID, bookPath).Scan(&narration, &size)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return effectiveEbook("", 0, narration, size, NarrationEbooksVisible(ctx)), err
+}
+
 // EbookState is a book row as a scan read it (Signature.EbookSig and IndexedAt)
 // before taking an EbookReading: SetEbooks records the reading only while the row
 // still holds it (compare and set), so a reading an index of the book recorded

@@ -663,7 +663,8 @@ func TestReaderDocumentFraming(t *testing.T) {
 
 // BRIDGE-16: an EPUB replaced in place shows its new size on /item at once, no
 // scan in between, and the row follows (the list too); one replaced by a file
-// that is no readable epub is no ebook, by the scan's rule.
+// that is no readable epub (a copy still being written) is still the stored
+// ebook, never none (server#698).
 func TestItemEbookReplacedInPlace(t *testing.T) {
 	t.Parallel()
 	e := newEbookEnv(t)
@@ -693,8 +694,8 @@ func TestItemEbookReplacedInPlace(t *testing.T) {
 		t.Fatalf("again: ebook = %+v", eb)
 	}
 	replace([]byte("PK not a zip"))
-	if eb, present := e.itemEbook(t, ebookBook); present {
-		t.Fatalf("replaced by no epub: ebook = %+v, want no key", eb)
+	if eb, _ := e.itemEbook(t, ebookBook); eb == nil || eb.Path != ebookFile || eb.Size != int64(len(bigger)) {
+		t.Fatalf("replaced by no epub: ebook = %+v, want the stored {%s %d}", eb, ebookFile, len(bigger))
 	}
 	// Not recorded as none: it may be a copy still being written, which the next
 	// request reads again once it is whole (a recorded none would wait for a scan).

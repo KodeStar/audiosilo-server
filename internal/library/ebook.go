@@ -403,19 +403,25 @@ func lookEbook(root, rel string, noLink bool) (string, fs.FileInfo, error) {
 // through the scan's rule (checkEbook) and, a readable epub, is recorded
 // compare-and-set on the row as read here (SetEbooks with Was), book.Ebook set
 // to it. One that isn't a readable epub now (a copy still being written over the
-// old, as likely as a file that never will be) answers no ebook but isn't
-// recorded: a recorded none is never read again here, so Read would wait for the
-// next scan, while the next request reads the file again. A file gone, or one
-// that can't be read right now, is left for the next scan; a failure to record
-// is logged. An EPUB made from the narration is left alone: the attachments'
-// readers record it (the Bridge's rescan, the scan). The look and the check
-// are metadata.Bounded calls given wait, the
+// old, as likely as a file that never will be) isn't recorded: a recorded none
+// is never read again here, so Read would wait for the next scan, while the next
+// request reads the file again. Meanwhile book.Ebook is the EPUB made from the
+// narration when the book has one the caller sees (narrationEbookNow), else the
+// stored ebook, never none (server#698): a player drops a download's read-along
+// with an answer that has no ebook. A file gone is left for the next scan; a
+// failure to record is logged. An EPUB made from the narration is left alone:
+// the attachments' readers record it (the Bridge's rescan, the scan). The looks
+// and the check are metadata.Bounded calls given wait, the
 // caller's (a request's, well under its own time: the scan's probe time is a
 // whole request's, and a book on a share that stopped answering would then
 // answer nothing, where what is stored is right there).
-func (s *Scanner) RefreshEbook(ctx context.Context, lib catalog.Library, book *catalog.Book, wait time.Duration) {
+//
+// replaced says book.Ebook is the stored ebook while another file is at its
+// path that isn't a readable epub, or can't be read, right now: no read-along
+// map is of that file, so the caller answers one as stale without hashing it.
+func (s *Scanner) RefreshEbook(ctx context.Context, lib catalog.Library, book *catalog.Book, wait time.Duration) (replaced bool) {
 	if book.Ebook == nil || book.Ebook.Narration() {
-		return // none, or one the attachments' readers own (RefreshAttachments, the scan)
+		return false // none, or one the attachments' readers own (RefreshAttachments, the scan)
 	}
 	rel := book.Ebook.Path
 	info, err := metadata.Bounded(ctx, absOf(lib, rel), wait, func() (fs.FileInfo, error) {
@@ -423,25 +429,50 @@ func (s *Scanner) RefreshEbook(ctx context.Context, lib catalog.Library, book *c
 		return info, err
 	}, nil)
 	if err != nil {
-		return
+		return false
 	}
 	sig := catalog.EbookSig(path.Base(rel), info)
 	was, err := s.cat.EbookStateAt(ctx, lib.ID, book.RelPath)
 	if err != nil || was.Sig == sig {
-		return
+		return false
 	}
 	r, ok := checkEbook(ctx, lib.Root, catalog.EbookReading{Path: rel, Sig: sig, Size: info.Size()}, wait, nil)
 	if !ok {
-		return
+		return true
 	}
-	if r.Path == "" { // no readable epub now: none for this answer, the row left as it is
-		book.Ebook = nil
-		return
+	if r.Path == "" { // no readable epub now: the row left as it is
+		narration := s.narrationEbookNow(ctx, lib, book, wait)
+		if narration == nil {
+			return true
+		}
+		book.Ebook = narration
+		return false
 	}
 	r.Was = &was
 	if err := s.cat.SetEbooks(ctx, lib.ID, map[string]catalog.EbookReading{book.RelPath: r}); err != nil {
 		s.log.Warn("record changed ebook failed", "library", lib.Name, "path", book.RelPath, "err", err)
-		return
+		return false
 	}
 	book.Ebook = r.Ebook()
+	return false
+}
+
+// narrationEbookNow is the EPUB made from book's narration that the index holds
+// beside its real ebook (catalog.NarrationEbookAt: nil for none, or one ctx's
+// caller doesn't see), while that file is there to open; its look is one
+// metadata.Bounded call given wait.
+func (s *Scanner) narrationEbookNow(ctx context.Context, lib catalog.Library, book *catalog.Book, wait time.Duration) *catalog.Ebook {
+	e, err := s.cat.NarrationEbookAt(ctx, lib.ID, book.RelPath)
+	if err != nil {
+		s.log.Warn("read the book's narration ebook failed", "library", lib.Name, "path", book.RelPath, "err", err)
+		return nil
+	}
+	if e == nil {
+		return nil
+	}
+	b := &catalog.Book{RelPath: book.RelPath, IsFolder: book.IsFolder, Ebook: e}
+	if _, err := metadata.LookBounded(ctx, absOf(lib, e.Path), wait, func() (fs.FileInfo, error) { return statBookEbook(lib, b) }); err != nil {
+		return nil
+	}
+	return e
 }

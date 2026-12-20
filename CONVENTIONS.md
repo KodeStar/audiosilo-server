@@ -2483,8 +2483,13 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   place (another signature) is checked by the same rule (`checkEbook`) and recorded the same way
   (compare-and-set), so `ebook.size` follows it before the next scan (BRIDGE-16,
   `TestItemEbookReplacedInPlace`); one that isn't a readable epub at that moment (a copy still being
-  written) answers no ebook and isn't recorded, so the next request reads it again; a new, renamed or
-  removed file still waits for the scan. A file that can't be read right now (a
+  written) isn't recorded, so the next request reads it again, and the answer meanwhile is never no
+  ebook (server#698): the book's narration EPUB when it has one the caller sees and the file is there
+  (`narrationEbookNow`), its read-along of that EPUB, else the stored ebook with its read-along `stale`
+  (`readalongReplaced`: nothing hashed, and never absent, as a player drops its download's kept map
+  with an answer that has no `readalong`; `TestItemWhileAnEbookIsCopiedOver`). `/ebook` and `/readalong`
+  serve the stored ebook's file as it is. A new, renamed or removed file still waits for the scan, and
+  a scan that meets the cut-short copy records none until the next one. A file that can't be read right now (a
   folder that won't list, a permission, a flaky mount: `EbookReading.Unread`) keeps what is stored, in
   a backfill and an index alike (`UpsertBook`; a new row gets none), so the next scan looks again
   (`TestIndexKeepsEbookItCantRead`). Every open, the scan's and the route's, is `library.OpenEbook`: a

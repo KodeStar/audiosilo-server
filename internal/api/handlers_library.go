@@ -880,10 +880,16 @@ func (a *API) handleItem(w http.ResponseWriter, r *http.Request) {
 	// Once the warm's look was given up on, neither this nor the read-along's
 	// is tried: each would wait out its own time on the same share and answer
 	// the same (the stored ebook, no read-along), three of them the request's
-	// whole time.
+	// whole time. While another EPUB is being copied over the book's, the
+	// ebook answered is another one the book has and its read-along is of that
+	// one, or stale (readalongReplaced): never absent, which tells a player to
+	// drop the map its download keeps.
 	if answering {
-		a.scanner.RefreshEbook(r.Context(), *lib, book, a.fileWait)
-		book.Readalong = a.readalongOfBook(r.Context(), lib, book)
+		if a.scanner.RefreshEbook(r.Context(), *lib, book, a.fileWait) {
+			book.Readalong = a.readalongReplaced(r.Context(), lib, book.RelPath)
+		} else {
+			book.Readalong = a.readalongOfBook(r.Context(), lib, book)
+		}
 	}
 	book.OtherRecordings = a.otherRecordings(r.Context(), lib, book)
 	writeJSON(w, http.StatusOK, book)
