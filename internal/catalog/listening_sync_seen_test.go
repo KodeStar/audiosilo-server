@@ -126,3 +126,50 @@ func TestSavePutRaisesTheVersion(t *testing.T) {
 		t.Fatalf("a PUT sending a higher version: %+v, want 9", p)
 	}
 }
+
+// A base at the row's version can be newer than its span: a player closes a
+// span that a killed app or tab left open on the version acknowledged since, so
+// it names a place the listener had not seen. The sync corrects the span's time,
+// and a row whose own time is the server's (a sync's, an edit's) or an old app's
+// (at most 5 minutes ahead) can't have been seen by a span that ended before it:
+// refused as an older one, a Stay too.
+func TestSyncSpanEndedBeforeTheRowItNames(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		write func(*testing.T, *syncFixture) // the tablet's place or an edit, now
+		ago   time.Duration                  // how long before it the phone's spans ended
+	}{
+		{"a sync's", func(t *testing.T, f *syncFixture) {
+			wantResult(t, f.syncOne(t, "tablet", f.listen("jump", 8000, 8010, 0, base(1))), statusApplied, "")
+		}, 10 * time.Second},
+		{"an edit's", func(t *testing.T, f *syncFixture) {
+			pos := 8010.0
+			if _, err := f.c.EditProgress(f.ctx, f.user, f.book, ProgressEdit{Position: &pos}, Scope{AllowAll: true}); err != nil {
+				t.Fatal(err)
+			}
+		}, 10 * time.Second},
+		{"an old app's PUT", func(t *testing.T, f *syncFixture) {
+			if _, err := f.c.SaveProgress(f.ctx, f.user, Progress{Ref: f.book, Position: 8010, Duration: syncBookLen,
+				PlaybackSpeed: 1, DeviceID: "tablet", UpdatedAt: f.clock.Format(time.RFC3339Nano)}); err != nil {
+				t.Fatal(err)
+			}
+		}, 10 * time.Minute},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			f := newSyncFixture(t)
+			wantResult(t, f.syncOne(t, "tablet", f.listen("resume", 7000, 7010, time.Hour, base(0))), statusApplied, "")
+			row.write(t, f)
+			for _, to := range []float64{1000, 20000} { // behind the row and ahead of it
+				wantResult(t, f.syncOne(t, "phone", f.listen("jump", to-10, to, row.ago, base(2))), statusNotApplied, reasonOlder)
+			}
+			wantResult(t, f.syncOne(t, "phone", f.stay(1000, row.ago+staySlack, base(2))), statusNotApplied, reasonOlder)
+			if p := f.progress(t); p.Position != 8010 || p.Version != 2 || f.stayVersion(t, f.book) != 0 {
+				t.Fatalf("after the spans from before it: %+v stay %d", p, f.stayVersion(t, f.book))
+			}
+			// One that ended after the row did see it.
+			wantResult(t, f.syncOne(t, "phone", f.listen("jump", 990, 1000, 0, base(2))), statusApplied, "")
+		})
+	}
+}

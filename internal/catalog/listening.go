@@ -349,9 +349,12 @@ func finishChangeAt(saved, now time.Time) string {
 // permanently wedge the book's progress at that write; the caller substitutes
 // server time (now) instead.
 func plausibleUpdatedAt(t, now time.Time) bool {
-	const maxSkew = 5 * time.Minute
-	return !t.After(now.Add(maxSkew))
+	return !t.After(now.Add(maxClockAhead))
 }
+
+// maxClockAhead is how far ahead of the server's clock a client's updated_at is
+// still believed (plausibleUpdatedAt), so how far ahead a stored one may be.
+const maxClockAhead = 5 * time.Minute
 
 // IsNewer reports whether candidate should replace current under last-write-wins
 // (newer updated_at wins; version breaks ties for same-timestamp updates).
