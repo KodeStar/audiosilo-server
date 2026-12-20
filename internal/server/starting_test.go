@@ -268,7 +268,9 @@ func TestStartingPageFraming(t *testing.T) {
 		"/web":                  "'none'",
 		"/web/":                 "'none'",
 		"/web/read":             "'none'",
+		"/web/%72eader.html":    "'self'", // the mux reads it as the reader's path too
 		"/web/book/reader.html": "'none'",
+		"/web/demo/reader.html": "'none'",
 		"/webreader.html":       "'none'",
 		"/reader.html":          "'none'",
 		"/admin/reader.html":    "'none'",
