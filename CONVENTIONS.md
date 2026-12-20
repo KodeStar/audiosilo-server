@@ -433,7 +433,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   **The reader document** (Bridge Phase 3b, `web.readerDocument`): `GET /web/reader.html` is the
   export's `reader.html` (the frontend's `public/reader.html`: foliate-js and the reader in ONE inline
   script plus an inline style, no subresources), which the player's reader screen frames. The `/web/`
-  handler sends every path that would name it (`web.isReaderPath`: `reader.html` or `reader`, any
+  handler sends every path that would name it (`web.IsReaderPath`: `reader.html` or `reader` under `/web/`, any
   case, a trailing slash) to it, so it is never served under the player's policy, and a player route
   must never be named `reader`. It gets its own policy (`web.readerCSP`, READ-ALONG-RESEARCH "Reader
   recipe"; `TestReaderCSP` pins it): `default-src 'none'`, `script-src` only the sha256 of the
@@ -441,6 +441,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   none), `style-src 'unsafe-inline' blob:`, `img-src`/`font-src blob: data:`, `frame-src blob:` (the
   EPUB's section frames, which inherit it), `media-src`/`connect-src`/`object-src`/`base-uri`/`form-action
   'none'`, `frame-ancestors 'self'`; `X-Frame-Options: SAMEORIGIN` replaces the site-wide `DENY`;
+  the "is starting" page allows the same frame at those paths alone, `server.startingCSP`, server#513;
   `Cache-Control: no-cache` with the ETag (`spa.Files.ServeDocument`). No `reader.html` in the export
   (an older web build) is a 404, never the app shell. `/web/`'s own policy is unchanged
   (`TestHTMLCSPCastSender`, `TestReaderDocument`). foliate never runs in the `/web` document.

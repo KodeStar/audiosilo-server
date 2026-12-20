@@ -251,6 +251,40 @@ func TestStartGateAnswersBrowsersWithAPage(t *testing.T) {
 	}
 }
 
+// Only the reader document's path may be framed, and only by this origin (the
+// player's reader screen): every other starting page, and a path that only
+// looks like the reader's, refuses every frame (server#513).
+func TestStartingPageFraming(t *testing.T) {
+	t.Parallel()
+	g := NewStartGate(nil)
+	for path, want := range map[string]string{
+		"/web/reader.html":      "'self'",
+		"/web/reader":           "'self'",
+		"/web/Reader.html":      "'self'",
+		"/web/reader.html/":     "'self'",
+		"/":                     "'none'",
+		"/admin":                "'none'",
+		"/connect":              "'none'",
+		"/web":                  "'none'",
+		"/web/":                 "'none'",
+		"/web/read":             "'none'",
+		"/web/book/reader.html": "'none'",
+		"/webreader.html":       "'none'",
+		"/reader.html":          "'none'",
+		"/admin/reader.html":    "'none'",
+		"/api/v1/server":        "'none'",
+	} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Accept", "text/html")
+		rec := httptest.NewRecorder()
+		g.ServeHTTP(rec, req)
+		csp := rec.Header().Get("Content-Security-Policy")
+		if strings.Count(csp, "frame-ancestors") != 1 || !strings.HasSuffix(csp, "; frame-ancestors "+want) {
+			t.Errorf("%s: %q, want frame-ancestors %s", path, csp, want)
+		}
+	}
+}
+
 func TestPrefersHTML(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
