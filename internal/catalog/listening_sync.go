@@ -927,7 +927,14 @@ func (s *syncRun) resolveListen(ctx context.Context, p syncPrepared, stored *syn
 	if stored != nil {
 		rowAt = laterStamp(rowAt, stored.updatedAt)
 	}
-	if p.ev.Start == startStay && s.staysWin(p, stored) {
+	wins := false
+	if p.ev.Start == startStay {
+		var err error
+		if wins, err = s.staysWin(ctx, p, stored); err != nil {
+			return SyncResult{}, err
+		}
+	}
+	if wins {
 		reset, err := s.resetSince(ctx, p)
 		if err != nil {
 			return SyncResult{}, err
@@ -960,8 +967,14 @@ func (s *syncRun) resolveListen(ctx context.Context, p syncPrepared, stored *syn
 		}
 	}
 	seen := base
-	if stored != nil && stored.deviceID != s.b.DeviceID && base != nil && *base == stored.version && !s.sawRow(p, stored) {
-		seen = nil // raised past what the span saw: ordered by time, as one sent without
+	if stored != nil && stored.deviceID != s.b.DeviceID && base != nil && *base == stored.version {
+		saw, err := s.sawRow(ctx, p, stored)
+		if err != nil {
+			return SyncResult{}, err
+		}
+		if !saw {
+			seen = nil // raised past what the span saw: ordered by time, as one sent without
+		}
 	}
 	outcome := ResolvePlace(storedPlace, in, seen)
 	if (outcome == PlaceApply || outcome == PlaceApplyDiverged) && s.heldByStay(stored, base) {
@@ -1134,34 +1147,41 @@ func nameAudibleDevice(ctx context.Context, tx *sql.Tx, userID int64, key Ref, d
 // that base, and either the row is the very version the Stay answered, written
 // by another device before the Stay ended (sawRow: nothing was written since, so
 // a row dated later says only that a clock is wrong: server#746), or its time is
-// no more than staySlack after the Stay's end: listening that went on longer after the Stay, or a Stay
-// made offline long ago, is not beaten. On this device's own row its base is
-// not taken at its word (ResolvePlace): a Stay on the row's version is measured
-// from the end of the device's own last span there (chainOf), which another
-// device's clock never dated. Otherwise the row's time is its updated_at, which
-// never moves back and is never before its device's last span end (writePlace,
-// finish), not that end (span_at): a place that ended long ago and was applied
-// over newer listening (a late backlog further on, an Audible place) leaves
-// span_at old on a row heard since, which an old Stay must not beat. A PUT is an
-// old app's listening, not an edit, so only its time counts.
-func (s *syncRun) staysWin(p syncPrepared, stored *syncRow) bool {
+// no more than staySlack after the Stay's end: listening that went on longer
+// after the Stay, or a Stay made offline long ago, is not beaten. On this
+// device's own row its base is not taken at its word (ResolvePlace): a Stay on
+// the row's version is measured from when the server had the span that wrote it
+// (writtenAt), which another device's clock never dated. Otherwise the row's
+// time is its updated_at, which never moves back and is never before its
+// device's last span end (writePlace, finish), not that end (span_at): a place
+// that ended long ago and was applied over newer listening (a late backlog
+// further on, an Audible place) leaves span_at old on a row heard since, which
+// an old Stay must not beat. A PUT is an old app's listening, not an edit, so
+// only its time counts.
+func (s *syncRun) staysWin(ctx context.Context, p syncPrepared, stored *syncRow) (bool, error) {
 	sent := p.ev.BaseVersion
 	switch {
 	case stored == nil || sent == nil || *sent <= 0 || *sent > stored.version || stored.finished:
-		return false
+		return false, nil
 	case s.heldByStay(stored, sent):
-		return false
+		return false, nil
 	case stored.editVersion.Valid && stored.editVersion.Int64 > *sent:
-		return false
-	case *sent == stored.version && stored.deviceID != s.b.DeviceID && s.sawRow(p, stored):
-		return true
+		return false, nil
 	}
-	rowAt := stored.updatedAt
-	if chainAt, chained := s.chainOf(stored); chained && *sent == stored.version {
-		rowAt = chainAt
+	t, ok := ParseStamp(stored.updatedAt)
+	if *sent == stored.version {
+		if stored.deviceID != s.b.DeviceID {
+			if saw, err := s.sawRow(ctx, p, stored); err != nil || saw {
+				return saw, err
+			}
+		} else if _, chained := s.chainOf(stored); chained {
+			var err error
+			if t, err = s.writtenAt(ctx, p.target.Key, stored); err != nil {
+				return false, err
+			}
+		}
 	}
-	t, ok := ParseStamp(rowAt)
-	return ok && !t.After(p.ended.Add(staySlack))
+	return ok && !t.After(p.ended.Add(staySlack)), nil
 }
 
 // sawRow reports whether a span whose base is the version of another device's
@@ -1169,20 +1189,44 @@ func (s *syncRun) staysWin(p syncPrepared, stored *syncRow) bool {
 // base alone doesn't say so: players (to 2.7.1 at least) close a span a killed
 // app or tab left open on the version acknowledged since (baseAtClose), so a
 // span from before the row can name it. Unlike a reading save's, a span's time
-// is corrected to the server's clock, as is a row's that a sync wrote (span_at);
-// an edit's is the server's own. Those two may be off by the time of a request
-// (historyJoinOverlap); any other row's (an old app's PUT) is its device's, at
-// most maxClockAhead ahead.
-func (s *syncRun) sawRow(p syncPrepared, stored *syncRow) bool {
-	at, ahead := stored.updatedAt, maxClockAhead
-	switch {
-	case stored.spanAt.Valid:
-		at, ahead = stored.spanAt.String, historyJoinOverlap
-	case stored.editVersion.Valid && stored.editVersion.Int64 >= stored.version:
-		ahead = historyJoinOverlap
+// is corrected to the server's clock, which also stamps when a row was written
+// (writtenAt): the two may be off by the time of a request (historyJoinOverlap).
+// A span no older than the row's own time is ordered after it either way.
+func (s *syncRun) sawRow(ctx context.Context, p syncPrepared, stored *syncRow) (bool, error) {
+	if t, ok := ParseStamp(stored.updatedAt); !ok || !p.ended.Before(t) {
+		return true, nil
 	}
-	t, ok := ParseStamp(at)
-	return !ok || !p.ended.Before(t.Add(-ahead))
+	at, err := s.writtenAt(ctx, p.target.Key, stored)
+	return !p.ended.Before(at.Add(-historyJoinOverlap)), err
+}
+
+// writtenAt is when the server wrote the row's place, by its own clock: the
+// receipt of the newest event of the row's device that took the row (one
+// applied, or a span that diverged and was kept: it ended at span_at). The row's
+// own times don't say it: an old app's PUT is dated by its device, up to
+// maxClockAhead ahead, and a late backlog further on, applied over newer
+// listening, ended long before the server had it. A row an edit, an import or a
+// move wrote (editVersion, with no span_at: those are in no log) has the time it
+// was given, its updated_at; one whose event the log no longer holds, or that is
+// from before the log, that time less maxClockAhead (it may be a PUT's).
+func (s *syncRun) writtenAt(ctx context.Context, key Ref, stored *syncRow) (time.Time, error) {
+	at, _ := ParseStamp(stored.updatedAt)
+	if !stored.spanAt.Valid && stored.editVersion.Valid && stored.editVersion.Int64 >= stored.version {
+		return at, nil
+	}
+	var received sql.NullString
+	if err := s.tx.QueryRowContext(ctx,
+		`SELECT MAX(received_at) FROM listening_events
+		  WHERE library_id = ? AND rel_path = ? AND user_id = ? AND device_id = ? AND kind <> ?
+		    AND (status = ? OR (status = ? AND ended_at = ?))`,
+		key.LibraryID, key.Path, s.b.UserID, stored.deviceID, eventReset,
+		statusApplied, statusDiverged, stored.spanAt).Scan(&received); err != nil {
+		return time.Time{}, err
+	}
+	if !received.Valid {
+		return at.Add(-maxClockAhead), nil
+	}
+	return parseSessionTime(received.String), nil
 }
 
 // beforeStay reports whether a Stay holds the row (stay_version) and the span

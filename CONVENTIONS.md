@@ -6005,9 +6005,12 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   import's apply and undo, a move or join). An Audible account's batch is furthest only (`SyncBatch.FurthestOnly`, see Audible sync).
   **A base is not proof in listening** (`sawRow`, server#746): a player closes a span a killed app or tab left open
   on the version acknowledged since (`baseAtClose`, up to 2.7.1 at least), so a span from before another device's
-  row can name that row's version. Its time is corrected, so one that ended before the row was written (its
-  `span_at`, or an edit's `updated_at`, less 2 s; an old app's `PUT` less the 5 minutes its clock may be ahead)
-  did not see it and is ordered by time (`older`), a Stay too.
+  row can name that row's version. Its time is corrected, so one that ended before the server wrote the row's place
+  (`writtenAt`, less 2 s) did not see it and is ordered by time (`older`), a Stay too. `writtenAt` is the `received_at`
+  of the newest event of the row's device in the log that took the row, not a time on the row: an old app's `PUT` is
+  dated by its device (up to 5 minutes ahead), and a late backlog further on, applied over newer listening, ended
+  long before it was received. A row an edit, an import or a move wrote has no event: its `updated_at`; one whose
+  event is pruned, `updated_at` less those 5 minutes.
   **Stay wins** (row 9c-2, capability `listening_stay`, migration `0080`, `listening_sync_stay_test.go`): a listen's
   `start` may be `stay`, the listener's Stay on another device's offer (a player sends it only when `/server` says
   `listening_stay`: an older server's strict decoder refuses the start as `invalid`). In `resolveListen`, never
@@ -6017,8 +6020,8 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   explicit non-listening write came after that base (`progress.edit_version`: the version an `EditProgress`, an
   import's apply or undo (`progressUpsert`), a move or join (`carryProgress`) or a sync finish or unfinish wrote;
   `explicitWriteSet`), and either its base is the version of a row another device wrote before the Stay ended
-  (`sawRow`; nothing was written since, so a row dated later is a clock's fault, server#746; on the device's own row it is measured from its
-  chain's end, `chainOf`) or the row's time (`updated_at`, never `span_at`: an old place applied over newer listening,
+  (`sawRow`; nothing was written since, so a row dated later is a clock's fault, server#746; on the device's own row it is measured from
+  when the server had its last span, `writtenAt`) or the row's time (`updated_at`, never `span_at`: an old place applied over newer listening,
   a late backlog further on or an Audible place, keeps the later `updated_at`) is no more than `staySlack`
   (2 min) after the Stay's corrected end; otherwise it resolves as a `jump`. A `PUT` is an old app's listening, not
   an edit: it sets no `edit_version`, so a PUT since the offer does not stop a Stay (only its time counts). **S2**

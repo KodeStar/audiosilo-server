@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"strconv"
 	"testing"
 	"time"
 )
@@ -9,15 +10,16 @@ import (
 // after the row, so it applies though the row is dated later. The sync corrects
 // its device's clock, but an old app's PUT keeps its own, up to 5 minutes ahead.
 
-// aheadFixture is a row the tablet's old app wrote at 18000 with a clock 4
-// minutes fast (version 1), which the phone has then seen.
+// aheadFixture is a row the tablet's old app wrote at 18000 with a clock 5
+// minutes fast (version 1), which the phone has then seen: it is a minute later.
 func aheadFixture(t *testing.T) *syncFixture {
 	t.Helper()
 	f := newSyncFixture(t)
 	if _, err := f.c.SaveProgress(f.ctx, f.user, Progress{Ref: f.book, Position: 18000, Duration: syncBookLen,
-		PlaybackSpeed: 1, DeviceID: "tablet", UpdatedAt: f.clock.Add(4 * time.Minute).Format(time.RFC3339)}); err != nil {
+		PlaybackSpeed: 1, DeviceID: "tablet", UpdatedAt: f.clock.Add(5 * time.Minute).Format(time.RFC3339)}); err != nil {
 		t.Fatal(err)
 	}
+	f.clock = f.clock.Add(time.Minute)
 	if p := f.progress(t); p.Version != 1 || p.DeviceID != "tablet" {
 		t.Fatalf("setup: %+v", p)
 	}
@@ -56,7 +58,7 @@ func TestSyncSpanOnARowDatedAhead(t *testing.T) {
 }
 
 // A Stay on the very version the row has wins and holds it, whatever the row's
-// time (here 4 minutes ahead, past staySlack); one on a version the row has
+// time (here 4 minutes ahead by now, past staySlack); one on a version the row has
 // left still needs the slack.
 func TestSyncStayOnARowDatedAhead(t *testing.T) {
 	t.Parallel()
@@ -130,9 +132,9 @@ func TestSavePutRaisesTheVersion(t *testing.T) {
 // A base at the row's version can be newer than its span: a player closes a
 // span that a killed app or tab left open on the version acknowledged since, so
 // it names a place the listener had not seen. The sync corrects the span's time,
-// and a row whose own time is the server's (a sync's, an edit's) or an old app's
-// (at most 5 minutes ahead) can't have been seen by a span that ended before it:
-// refused as an older one, a Stay too.
+// and a row can't have been seen by a span that ended before the server wrote it
+// (an old app's PUT too, though its own clock may be ahead): refused as an older
+// one, a Stay too.
 func TestSyncSpanEndedBeforeTheRowItNames(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -150,11 +152,11 @@ func TestSyncSpanEndedBeforeTheRowItNames(t *testing.T) {
 			}
 		}, 10 * time.Second},
 		{"an old app's PUT", func(t *testing.T, f *syncFixture) {
-			if _, err := f.c.SaveProgress(f.ctx, f.user, Progress{Ref: f.book, Position: 8010, Duration: syncBookLen,
-				PlaybackSpeed: 1, DeviceID: "tablet", UpdatedAt: f.clock.Format(time.RFC3339Nano)}); err != nil {
-				t.Fatal(err)
-			}
-		}, 10 * time.Minute},
+			f.put(t, 8010, 0)
+		}, 10 * time.Second},
+		{"an old app's PUT on a fast clock", func(t *testing.T, f *syncFixture) {
+			f.put(t, 8010, 4*time.Minute)
+		}, 10 * time.Second},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -171,5 +173,95 @@ func TestSyncSpanEndedBeforeTheRowItNames(t *testing.T) {
 			// One that ended after the row did see it.
 			wantResult(t, f.syncOne(t, "phone", f.listen("jump", 990, 1000, 0, base(2))), statusApplied, "")
 		})
+	}
+}
+
+// put is the tablet's old app saving pos now, its clock ahead by ahead.
+func (f *syncFixture) put(t *testing.T, pos float64, ahead time.Duration) {
+	t.Helper()
+	if _, err := f.c.SaveProgress(f.ctx, f.user, Progress{Ref: f.book, Position: pos, Duration: syncBookLen,
+		PlaybackSpeed: 1, DeviceID: "tablet", UpdatedAt: f.clock.Add(ahead).Format(time.RFC3339Nano)}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A row can be heard later than its device's last span (span_at) says: an old
+// backlog further on, landing after newer listening, keeps that listening's
+// later updated_at. A span from in between, its base raised to that row's
+// version, did not see it: a plain older one, and a Stay holds nothing, the
+// backlog device's own neither. One made after the backlog landed did see it.
+func TestSyncSpanFromBeforeALateBacklog(t *testing.T) {
+	t.Parallel()
+	backlog := func(t *testing.T) *syncFixture {
+		t.Helper()
+		f := newSyncFixture(t)
+		wantResult(t, f.syncOne(t, "desktop", f.listen("resume", 5000, 5010, 0, base(0))), statusApplied, "")
+		if res := f.syncOne(t, "tablet", f.listen("jump", 9000, 9010, 2*time.Hour, base(0))); res.Status != statusDiverged || res.Kept != "event" {
+			t.Fatalf("setup: %+v", res)
+		}
+		return f
+	}
+	f := backlog(t)
+	for _, ago := range []time.Duration{time.Hour, 3 * time.Minute} {
+		wantResult(t, f.syncOne(t, "phone", f.listen("jump", 990, 1000, ago, base(2))), statusNotApplied, reasonOlder)
+		wantResult(t, f.syncOne(t, "phone", f.stay(1000, ago, base(2))), statusNotApplied, reasonOlder)
+	}
+	if p := f.progress(t); p.Position != 9010 || p.Version != 2 || p.OtherPlace == nil || f.stayVersion(t, f.book) != 0 {
+		t.Fatalf("after the spans from before the backlog landed: %+v stay %d", p, f.stayVersion(t, f.book))
+	}
+	f.clock = f.clock.Add(time.Minute)
+	wantResult(t, f.syncOne(t, "phone", f.stay(1000, 0, base(2))), statusApplied, "")
+	if p := f.progress(t); p.Position != 1000 || f.stayVersion(t, f.book) != 3 {
+		t.Fatalf("after a Stay on the backlog's place: %+v stay %d", p, f.stayVersion(t, f.book))
+	}
+
+	// The tablet's own Stay from between the two: a plain jump, holding nothing.
+	g := backlog(t)
+	wantResult(t, g.syncOne(t, "tablet", g.stay(1000, time.Hour, base(2))), statusApplied, "")
+	if p := g.progress(t); p.Position != 1000 || g.stayVersion(t, g.book) != 0 {
+		t.Fatalf("after the tablet's old Stay: %+v stay %d", p, g.stayVersion(t, g.book))
+	}
+}
+
+// A phone with a wrong clock, slow or fast, on a server that has the tablet's
+// newer place (a sync's, or an old app's PUT): its span from before that place,
+// closed on the version acknowledged since, is refused; its Stay and the
+// listening after it, or a move back, are kept. The batch's sent_at corrects the
+// phone's clock, so how wrong it is makes no difference.
+func TestSyncFromAWrongClock(t *testing.T) {
+	t.Parallel()
+	for _, skew := range []time.Duration{-10 * time.Minute, -3 * time.Minute, 4 * time.Minute, time.Hour} {
+		for _, put := range []bool{false, true} {
+			t.Run(skew.String()+" put "+strconv.FormatBool(put), func(t *testing.T) {
+				t.Parallel()
+				f := newSyncFixture(t)
+				phone := func(ev SyncEvent) SyncResult {
+					t.Helper()
+					for _, at := range []*string{&ev.StartedAt, &ev.EndedAt} {
+						made, _ := time.Parse(time.RFC3339Nano, *at)
+						*at = made.Add(skew).Format(time.RFC3339Nano)
+					}
+					b := f.batch(t, "phone", ev)
+					sent := f.clock.Add(skew)
+					b.SentAt = &sent
+					return f.sync(t, b).Results[0]
+				}
+				if put {
+					f.put(t, 8010, 0)
+				} else {
+					wantResult(t, f.syncOne(t, "tablet", f.listen("jump", 8000, 8010, 0, base(0))), statusApplied, "")
+				}
+				f.clock = f.clock.Add(time.Minute)
+				wantResult(t, phone(f.listen("jump", 990, 1000, 70*time.Second, base(1))), statusNotApplied, reasonOlder)
+				wantResult(t, phone(f.stay(1000, 0, base(1))), statusApplied, "")
+				f.clock = f.clock.Add(time.Minute)
+				wantResult(t, phone(f.listen("continue", 1000, 1060, 0, base(2))), statusApplied, "")
+				f.clock = f.clock.Add(time.Minute)
+				wantResult(t, phone(f.listen("moved_back", 490, 500, 0, base(3))), statusApplied, "")
+				if p := f.progress(t); p.Position != 500 || p.Version != 4 || f.stayVersion(t, f.book) != 2 {
+					t.Fatalf("after the phone's: %+v stay %d", p, f.stayVersion(t, f.book))
+				}
+			})
+		}
 	}
 }

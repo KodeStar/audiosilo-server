@@ -259,6 +259,34 @@ func TestSaveReadingProgressFastClock(t *testing.T) {
 	}
 }
 
+// How slow the phone's clock is makes no difference once it has seen the
+// tablet's place: 3 minutes, or 10.
+func TestSaveReadingProgressSlowBy(t *testing.T) {
+	t.Parallel()
+	for _, slow := range []time.Duration{3 * time.Minute, 10 * time.Minute} {
+		t.Run(slow.String(), func(t *testing.T) {
+			t.Parallel()
+			f := newReadingFixture(t)
+			save := func(device string, pct float64, at time.Duration, b int64) (*ReadingProgress, *OtherPlace) {
+				t.Helper()
+				return f.save(t, f.ann, ReadingSave{CFI: "epubcfi(/6/4!/4/2/1:0)", Progression: pct, DeviceID: device,
+					UpdatedAt: f.clock.Add(at).Format(time.RFC3339Nano), BaseVersion: &b})
+			}
+			save("tablet", 0.5, 0, 0)
+			f.clock = f.clock.Add(10 * time.Second)
+			if kept, other := save("phone", 0.3, -slow, 0); kept.DeviceID != "tablet" || other == nil {
+				t.Fatalf("before it saw the tablet's place: %+v, other %+v", kept, other)
+			}
+			for i, pct := range []float64{0.3, 0.31, 0.2} { // Stay, reading on, back
+				f.clock = f.clock.Add(10 * time.Second)
+				if kept, other := save("phone", pct, -slow, int64(1+i)); kept.DeviceID != "phone" || kept.Progression != pct || other != nil {
+					t.Fatalf("save %d: %+v, other %+v", i, kept, other)
+				}
+			}
+		})
+	}
+}
+
 func TestCheckReadingSave(t *testing.T) {
 	t.Parallel()
 	ok := ReadingSave{CFI: "epubcfi(/6/4!/4/2/1:0)", Progression: 0.5, DeviceID: "d", UpdatedAt: "2026-10-25T10:00:00Z"}
