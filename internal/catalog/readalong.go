@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"math"
 	"path"
 	"strings"
@@ -121,6 +122,16 @@ type ReadalongIndexed struct {
 	// AttachmentsSig is the book's attachments signature (attachments_sig):
 	// Head was read from the map whose metadata.AttachmentSignature it lists.
 	AttachmentsSig string
+}
+
+// StoredDigest is the stored digest of e's file, for an answer while that file
+// can't be looked at: "" when the one stored is of another (by its signature's
+// name and size: a real ebook's beside the one made from the narration).
+func (x ReadalongIndexed) StoredDigest(e *Ebook) string {
+	if strings.HasPrefix(x.HashedSig, fmt.Sprintf("%d:", e.Size)) && strings.HasSuffix(x.HashedSig, ":"+path.Base(e.Path)) {
+		return x.EbookSHA256
+	}
+	return ""
 }
 
 // BookReadalongAt is the read-along map the index holds for the book at

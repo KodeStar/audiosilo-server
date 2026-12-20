@@ -80,13 +80,11 @@ const digestReadSize = 1 << 20
 func (s *Scanner) EbookDigestNow(ctx context.Context, lib catalog.Library, idx catalog.ReadalongIndexed, book *catalog.Book, wait time.Duration) (string, error) {
 	bookPath, ebookPath := book.RelPath, book.Ebook.Path
 	liveSig := func() (string, error) {
-		return metadata.Bounded(ctx, absOf(lib, ebookPath), wait, func() (string, error) {
-			info, err := statBookEbook(lib, book)
-			if err != nil {
-				return "", err
-			}
-			return catalog.EbookSig(path.Base(ebookPath), info), nil
-		}, nil)
+		info, err := statBookEbookBounded(ctx, lib, book, wait)
+		if err != nil {
+			return "", err
+		}
+		return catalog.EbookSig(path.Base(ebookPath), info), nil
 	}
 	current, err := liveSig()
 	if err != nil {

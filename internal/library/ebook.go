@@ -348,6 +348,12 @@ func statBookEbook(lib catalog.Library, book *catalog.Book) (fs.FileInfo, error)
 	return statAttachment(lib, book.RelPath, book.IsFolder, metadata.AttachmentNarrationEbook, ErrNoEbook)
 }
 
+// statBookEbookBounded is statBookEbook as one metadata.Bounded call (ctx, at most
+// timeout, counted on the ebook's mount).
+func statBookEbookBounded(ctx context.Context, lib catalog.Library, book *catalog.Book, timeout time.Duration) (fs.FileInfo, error) {
+	return metadata.Bounded(ctx, absOf(lib, book.Ebook.Path), timeout, func() (fs.FileInfo, error) { return statBookEbook(lib, book) }, nil)
+}
+
 // openEbook is OpenEbook opening the file it found with open (a test's swaps the
 // file as it is opened).
 func openEbook(root, rel string, noLink bool, open func(full string) (*os.File, error)) (*os.File, fs.FileInfo, error) {
@@ -433,10 +439,7 @@ func (s *Scanner) RefreshEbook(ctx context.Context, lib catalog.Library, book *c
 		return false // none, or one the attachments' readers own (RefreshAttachments, the scan)
 	}
 	rel := book.Ebook.Path
-	info, err := metadata.Bounded(ctx, absOf(lib, rel), wait, func() (fs.FileInfo, error) {
-		_, info, err := lookEbook(lib.Root, rel, book.IsFolder)
-		return info, err
-	}, nil)
+	info, err := statBookEbookBounded(ctx, lib, book, wait)
 	if err != nil {
 		return false
 	}
@@ -468,8 +471,7 @@ func (s *Scanner) RefreshEbook(ctx context.Context, lib catalog.Library, book *c
 
 // narrationEbookNow is the EPUB made from book's narration that the index holds
 // beside its real ebook (catalog.NarrationEbookAt: nil for none, or one ctx's
-// caller doesn't see), while that file is there to open; its look is one
-// metadata.Bounded call given wait.
+// caller doesn't see), while that file is there to open (one look, given wait).
 func (s *Scanner) narrationEbookNow(ctx context.Context, lib catalog.Library, book *catalog.Book, wait time.Duration) *catalog.Ebook {
 	e, err := s.cat.NarrationEbookAt(ctx, lib.ID, book.RelPath)
 	if err != nil {
@@ -480,7 +482,7 @@ func (s *Scanner) narrationEbookNow(ctx context.Context, lib catalog.Library, bo
 		return nil
 	}
 	b := &catalog.Book{RelPath: book.RelPath, IsFolder: book.IsFolder, Ebook: e}
-	if _, err := metadata.LookBounded(ctx, absOf(lib, e.Path), wait, func() (fs.FileInfo, error) { return statBookEbook(lib, b) }); err != nil {
+	if _, err := statBookEbookBounded(ctx, lib, b, wait); err != nil {
 		return nil
 	}
 	return e

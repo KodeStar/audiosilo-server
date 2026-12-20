@@ -1535,8 +1535,11 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   `readalong_stale` with `reason` (`ebook_changed`, `audio_changed`); outside scope 403. The player's
   `Book.readalong` (`{state: ready, coverage, generated_at}` or `{state: stale, reason}`;
   `catalog.Readalong`) is on `GET /libraries/{id}/item` and the console's book detail only, never a
-  list row, omitted with no ebook or no valid map (`api.readalongOf`, from the indexed head; a failure
-  is logged and reads as none; its digest checked the same way, so an ebook edit shows before any scan).
+  list row, omitted with no ebook or no valid map (`api.readalongOf`, from the indexed head; its digest
+  checked the same way, so an ebook edit shows before any scan; an ebook gone is none, one that can't
+  be read right now, or a share given up on before the look (`readalongStored`), keeps the state by the
+  digest the index holds for that ebook (`ReadalongIndexed.StoredDigest`), else `stale`: a player drops
+  its download's map on an answer with none, `TestItemOnAHeldShareKeepsTheReadalong`).
 - **Path spelling (server#210, `catalog/pathspelling.go`, `0083`)**: a name with an accent has two
   Unicode spellings, NFC (precomposed) and NFD (decomposed); a disk keeps either and a hand-typed or
   shared link may carry the other. The index keeps every path as the disk spells it and compares by
