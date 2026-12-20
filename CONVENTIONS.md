@@ -351,7 +351,8 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   file's: diverged, the further place kept), stamped with
   the server's clock but after the stored place (`kosyncStamp`: a player's clock may run ahead, and a push
   ordered by time came after the place it saw). A push whose CFI is before the stored place's in the same
-  spine item (`epubpos.CFIBefore`) is not saved when its copy never saw that place, or is superseded and
+  spine item (`epubpos.CFIBefore`) is not saved when its copy never saw that place (as `ResolvePlace` has it:
+  no base, or an older one over another device's place), or is superseded and
   another device wrote it (`behindInChapter`, server#748): a place that only resolves to its chapter's start
   still carries KOReader's own percentage, so the rule would take it for further on. Either way the
   token's `kosync_places` row keeps KOReader's words (progress, percentage, device); `wrote_version` and

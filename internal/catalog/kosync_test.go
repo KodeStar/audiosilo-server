@@ -280,6 +280,37 @@ func TestKosyncSeenInAnotherCopy(t *testing.T) {
 	}
 }
 
+// A pull answered just before the token's own push lands marks the older version
+// seen after it. The place is still the pushing device's own, so it may go back
+// within the chapter (last-write-wins, as ResolvePlace has it); another device's
+// place since is one it never saw.
+func TestKosyncOwnPlaceOnAnOlderSeenVersion(t *testing.T) {
+	t.Parallel()
+	f := newKosyncFixture(t)
+	const doc = "ae2666c78baed5346c8084413e9ce345"
+	seen := func(version int64) {
+		t.Helper()
+		if err := f.c.MarkKosyncSeen(t.Context(), f.ann, f.kobo, f.ref("A/Book"), doc, version); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.save(t, f.ann, ReadingSave{CFI: "epubcfi(/6/20!/4/2/1:0)", Progression: 0.6, DeviceID: "web",
+		UpdatedAt: "2026-10-25T12:00:00Z", BaseVersion: base(0)})
+	seen(1)
+	if !f.push(t, f.kobo, "epubcfi(/6/20!/4/20/1:0)", 0.62, "x") {
+		t.Fatal("setup push not stored")
+	}
+	seen(1)
+	if !f.push(t, f.kobo, "epubcfi(/6/20!/4/10/1:0)", 0.61, "y") {
+		t.Fatal("going back within the chapter from its own place was not stored")
+	}
+	f.save(t, f.ann, ReadingSave{CFI: "epubcfi(/6/20!/4/30/1:0)", Progression: 0.6, DeviceID: "web",
+		UpdatedAt: "2026-10-25T13:00:00Z", BaseVersion: base(3)})
+	if f.push(t, f.kobo, "epubcfi(/6/20!/4/12/1:0)", 0.65, "z") {
+		t.Fatal("a push took back, within its chapter, a place it never saw")
+	}
+}
+
 // The book a document id means: of the matches the scopes allow, the one
 // with the user's newest reading place, then a current hash, then the newest
 // last_seen, then the lowest library and path; none allowed is none.

@@ -174,8 +174,9 @@ func (c *Catalog) SaveKosyncPush(ctx context.Context, userID int64, in KosyncPus
 // behindInChapter reports whether the push would take the stored place back
 // within its chapter without the right to: its CFI is before the stored one in
 // the same spine item, and either the pushing copy never saw the stored place
-// (seen, its base), or the copy is superseded and another device wrote that
-// place (a superseded copy's CFI is often its chapter's start, server#748).
+// (seen, its base: 0, or not the place's version when another device wrote it,
+// as ResolvePlace has it), or the copy is superseded and another device wrote
+// that place (a superseded copy's CFI is often its chapter's start, server#748).
 // The conflict rule can't tell: it compares percentages, KOReader's counted in
 // its own pages, and the push's is that of the place KOReader is at, not of the
 // CFI it converts to.
@@ -183,7 +184,10 @@ func (in KosyncPush) behindInChapter(stored *ReadingProgress, seen int64) bool {
 	if stored == nil || !epubpos.CFIBefore(in.CFI, stored.CFI) {
 		return false
 	}
-	return seen != stored.Version || (in.Superseded && stored.DeviceID != KoreaderDevicePrefix+in.DeviceID)
+	if stored.DeviceID == KoreaderDevicePrefix+in.DeviceID {
+		return seen == 0
+	}
+	return seen != stored.Version || in.Superseded
 }
 
 // kosyncStamp is the updated_at of a KOReader push over the stored place (nil
