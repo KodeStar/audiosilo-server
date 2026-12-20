@@ -22,16 +22,16 @@ import (
 
 // BookPosition is a book's effective position in a series (0 for none): its own
 // index there, which always wins, else the "Book <n>" its title states
-// (TitlePosition). indexOnly is a book only an index places: one in more than
-// one series (its title doesn't say which of them counts it), or one whose
-// number an admin cleared (catalog.Book.SeriesUnnumbered). Upcoming's holding
+// (TitlePosition). Only an index places a book in more than one series (several:
+// its title doesn't say which of them counts it), or one whose number an admin
+// cleared (cleared: catalog.Book.SeriesUnnumbered). Upcoming's holding
 // (upcoming.OwnedBook) and the books PlaceLocal places (api.localRails) both
 // go by it, so the two screens agree on which volumes are owned.
-func BookPosition(index float64, title, series string, indexOnly bool) float64 {
+func BookPosition(index float64, title, series string, several, cleared bool) float64 {
 	if index > 0 {
 		return index
 	}
-	if indexOnly {
+	if several || cleared {
 		return 0
 	}
 	return float64(TitlePosition(title, series))

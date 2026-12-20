@@ -125,7 +125,7 @@ func TestBookPosition(t *testing.T) {
 		{2, "Saga, Book 5", false, true, 2},
 		{0, "Saga, Book 5", true, true, 0},
 	} {
-		if got := BookPosition(tc.index, tc.title, "Saga", tc.several || tc.cleared); got != tc.want {
+		if got := BookPosition(tc.index, tc.title, "Saga", tc.several, tc.cleared); got != tc.want {
 			t.Errorf("BookPosition(%v, %q, several %v, cleared %v) = %v, want %v", tc.index, tc.title, tc.several, tc.cleared, got, tc.want)
 		}
 	}

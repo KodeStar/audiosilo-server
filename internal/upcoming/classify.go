@@ -71,7 +71,7 @@ type OwnedBook struct {
 // place is the span b holds by its number: its own position, else the one its
 // title states (meta.BookPosition); none when it has neither.
 func (b OwnedBook) place() (span, bool) {
-	n := meta.BookPosition(b.Position, b.Title, b.Series, b.Several || b.Unnumbered)
+	n := meta.BookPosition(b.Position, b.Title, b.Series, b.Several, b.Unnumbered)
 	return span{n, max(n, b.PositionEnd)}, n > 0
 }
 

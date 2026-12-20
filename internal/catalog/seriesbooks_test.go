@@ -590,6 +590,7 @@ func TestSeriesUnnumbered(t *testing.T) {
 	}
 	blank := map[string]string{FieldSeriesIndex: ""}
 	city := `[{"name":"City Watch","position":2}]`
+	var plain []Book // each row as GetBookByPath reads it, "watch" last
 	for _, b := range []struct {
 		path, series string
 		index        float64
@@ -611,8 +612,14 @@ func TestSeriesUnnumbered(t *testing.T) {
 		for _, e := range append(b.edits, BookEdit{Match: &MatchAnchor{WorkID: "w"}, Source: SourceCommunity}) {
 			edit(b.path, e)
 		}
+		got, err := c.GetBookByPath(ctx, lib.ID, b.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plain = append(plain, *got)
 	}
 	all := Scope{LibraryID: lib.ID, AllowAll: true}
+	n := len(plain)
 	want := []string{"cleared", "cleared empty"}
 	check := func(name string, books []Book, err error, n int, want []string) {
 		t.Helper()
@@ -631,25 +638,17 @@ func TestSeriesUnnumbered(t *testing.T) {
 		}
 	}
 
-	var plain []Book
-	for _, p := range []string{"cleared", "cleared empty", "never set", "community", "no series", "numbered since", "reverted", "watch"} {
-		b, err := c.GetBookByPath(ctx, lib.ID, p)
-		if err != nil {
-			t.Fatal(err)
-		}
-		plain = append(plain, *b)
-	}
-	check("GetBookByPath", plain, nil, 8, want)
+	check("GetBookByPath", plain, nil, n, want)
 	page, err := c.ListBooks(ctx, ListOptions{LibraryID: lib.ID, Limit: 50})
 	if err != nil {
 		t.Fatal(err)
 	}
-	check("ListBooks", page.Books, nil, 8, want)
+	check("ListBooks", page.Books, nil, n, want)
 	found, err := c.Search(ctx, "book", []Scope{all}, 50)
-	check("Search", found, err, 8, want)
+	check("Search", found, err, n, want)
 	works, err := c.WorkBooks(ctx, []Scope{all}, []string{"w"}) // a derived table
-	check("WorkBooks", works, err, 8, want)
-	next, _, err := c.NextInSeries(ctx, lib.ID, &plain[7], all) // a derived table and a position
+	check("WorkBooks", works, err, n, want)
+	next, _, err := c.NextInSeries(ctx, lib.ID, &plain[n-1], all) // a derived table and a position
 	if err != nil || next == nil {
 		t.Fatalf("next = %v, %v", next, err)
 	}

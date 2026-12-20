@@ -362,7 +362,7 @@ func (a *API) localRails(ctx context.Context, requested *catalog.Book, env *meta
 		if len(positions[b.ID]) > 0 || len(all) == 0 {
 			continue
 		}
-		if n := meta.BookPosition(all[0].Position, b.Title, all[0].Name, len(all) > 1 || b.SeriesUnnumbered); n > 0 {
+		if n := meta.BookPosition(all[0].Position, b.Title, all[0].Name, len(all) > 1, b.SeriesUnnumbered); n > 0 {
 			positions[b.ID] = []catalog.SeriesPosition{{Key: cmp.Or(b.SeriesKey, match.SeriesKey(all[0].Name)), Start: n}}
 			titled[b.ID] = true
 		}

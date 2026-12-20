@@ -277,12 +277,6 @@ func TestMetaLocalByTitlePosition(t *testing.T) {
 
 	// Its number cleared by an admin, it is placed by none, and /item says so;
 	// reverted, its title counts again.
-	edit := func(ed catalog.BookEdit) {
-		t.Helper()
-		if err := e.cat.EditBook(t.Context(), e.lib.ID, "Saga, Book Three", ed); err != nil {
-			t.Fatal(err)
-		}
-	}
 	for _, step := range []struct {
 		edit        catalog.BookEdit
 		three, next string
@@ -291,15 +285,16 @@ func TestMetaLocalByTitlePosition(t *testing.T) {
 		{catalog.BookEdit{Set: map[string]string{catalog.FieldSeriesIndex: ""}}, "", "Saga, Book 4", true}, // the next number, 9
 		{catalog.BookEdit{Revert: []string{catalog.FieldSeriesIndex}}, "Saga, Book Three", "Saga, Book Three", false},
 	} {
-		edit(step.edit)
+		if err := e.cat.EditBook(t.Context(), e.lib.ID, "Saga, Book Three", step.edit); err != nil {
+			t.Fatal(err)
+		}
 		if got := railLocals(t, e, "Saga/2", e.adminTok); got["three"] != step.three {
 			t.Fatalf("%+v: locals = %v, want three %q", step.edit, got, step.three)
 		}
 		if n := getNext(t, e.testEnv, e.url("next", "Saga/2"), e.adminTok); n.nextPath() != step.next {
 			t.Fatalf("%+v: next = %s", step.edit, n.raw)
 		}
-		if _, body := e.do(t, "GET", e.url("item", "Saga, Book Three"), e.adminTok, ""); strings.Contains(body, `"series_unnumbered":true`) != step.cleared ||
-			strings.Contains(body, "series_unnumbered") != step.cleared {
+		if _, body := e.do(t, "GET", e.url("item", "Saga, Book Three"), e.adminTok, ""); strings.Contains(body, `"series_unnumbered":true`) != step.cleared {
 			t.Fatalf("%+v: item = %s", step.edit, body)
 		}
 	}

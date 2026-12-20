@@ -398,9 +398,7 @@ func (a *API) writeBookPage(w http.ResponseWriter, r *http.Request, lib *catalog
 	b := d.Book
 	d.MatchQuery = meta.SearchPrefill(b.Title, b.Author, b.Series, b.Path, b.IsFolder)
 	if b.Series != "" && b.SeriesIndex == 0 {
-		// No number, so an edited field is one cleared (Book.SeriesUnnumbered).
-		cleared := d.Fields[catalog.FieldSeriesIndex].Source == catalog.SourceEdited
-		d.TitlePosition = int(meta.BookPosition(0, b.Title, b.Series, len(b.SeriesList) > 1 || cleared))
+		d.TitlePosition = int(meta.BookPosition(0, b.Title, b.Series, len(b.SeriesList) > 1, d.SeriesUnnumbered))
 	}
 	if d.CommunityMatch != nil && a.meta != nil {
 		d.CommunityMatch.WebURL = a.meta.WorkURL(d.CommunityMatch.WorkID)
