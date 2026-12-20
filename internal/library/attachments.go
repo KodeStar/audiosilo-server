@@ -102,9 +102,11 @@ func listAttachments(ctx context.Context, absDir string, timeout time.Duration) 
 }
 
 // absentOK is nil for an error that means the file isn't there (or can't be:
-// a parent that isn't a folder, a name too long for the disk), else err.
+// a parent that isn't a folder, a name too long for the disk), else err: a
+// share that dropped (Windows' ERROR_BAD_NETPATH, which Go also reads as
+// fs.ErrNotExist: metadata.NotExist) says nothing of the file.
 func absentOK(err error) error {
-	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ENAMETOOLONG) {
+	if metadata.NotExist(err) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ENAMETOOLONG) {
 		return nil
 	}
 	return err

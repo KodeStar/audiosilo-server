@@ -71,7 +71,9 @@ func effectiveEbook(realPath string, realSize int64, narrationPath string, narra
 // ebook_sig): Sig the signature of the file BookEbook's rule names ("" for none),
 // Path that file when it is a readable epub ("" when none or unreadable). Unread:
 // it couldn't be read right now, so UpsertBook keeps what is stored (a new row
-// gets none, which the next scan reads again). Was is for SetEbooks.
+// gets none, which the next scan reads again); a walk's candidate whose look was
+// given up on then has that look's error in GaveUp, Path the file it was at. Was
+// is for SetEbooks.
 type EbookReading struct {
 	Path string
 	Sig  string
@@ -79,6 +81,7 @@ type EbookReading struct {
 	// Path is "".
 	Size   int64
 	Unread bool
+	GaveUp error
 	Was    *EbookState
 }
 

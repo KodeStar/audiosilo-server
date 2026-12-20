@@ -81,7 +81,7 @@ func TestScanRecordsEbookByBookEbookRule(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", book, err)
 		}
-		if got := BookEbook(root, book, b.IsFolder); got != want {
+		if got := bookEbook(t, root, book, b.IsFolder); got != want {
 			t.Errorf("BookEbook(%q) = %q, want %q", book, got, want)
 		}
 		switch {
@@ -254,7 +254,7 @@ func TestEbookCaseVariantBesideSingleFile(t *testing.T) {
 		return e.Path
 	}
 	for book, w := range want {
-		if got := BookEbook(root, book, false); got != w {
+		if got := bookEbook(t, root, book, false); got != w {
 			t.Errorf("BookEbook(%q) = %q, want %q", book, got, w)
 		}
 		b, err := cat.GetBookByPath(ctx, lib.ID, book)
@@ -307,7 +307,7 @@ func TestScanEbookLinkToNothing(t *testing.T) {
 		case want != "" && (b.Ebook == nil || b.Ebook.Path != want):
 			t.Fatalf("%s: ebook = %+v, want %s", when, b.Ebook, want)
 		}
-		if got := BookEbook(root, "One.m4b", false); got != want {
+		if got := bookEbook(t, root, "One.m4b", false); got != want {
 			t.Fatalf("%s: BookEbook = %q, want %q", when, got, want)
 		}
 	}

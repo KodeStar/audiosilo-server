@@ -351,7 +351,7 @@ func (s *Scanner) Scan(ctx context.Context, lib catalog.Library) (_ *ScanResult,
 	if err != nil {
 		return res, err
 	}
-	ebooksOfWalk(lib, books, epubs)
+	ebooksOfWalk(ctx, lib, books, epubs, s.probeTimeout)
 	res.Books = len(books)
 	rl.add("info", "discovered", func(e *catalog.RunEvent) { e.Count = len(books) })
 	s.log.Info("discovery complete; indexing", "library", lib.Name, "books", len(books))
@@ -1819,7 +1819,13 @@ func discoverAuto(ctx context.Context, lib catalog.Library, overrides map[string
 // or Unicode form of its "<stem>.epub" (all ebookCandidate looks at), found through a name index
 // made once per folder, so a folder of many books and their epubs isn't searched
 // once per book.
-func ebooksOfWalk(lib catalog.Library, books []*catalog.Book, epubs map[string][]fs.DirEntry) {
+//
+// Each book's looks (an entry's info, a link's way to its target) are one
+// metadata.Bounded call under ctx, given up on after timeout: on a share that
+// stopped answering the candidate is Unread (GaveUp at the first entry), so what
+// is stored for the book stays (checkEbook). The mount's cap bounds what a whole
+// library there waits.
+func ebooksOfWalk(ctx context.Context, lib catalog.Library, books []*catalog.Book, epubs map[string][]fs.DirEntry, timeout time.Duration) {
 	if len(epubs) == 0 {
 		return
 	}
@@ -1844,7 +1850,15 @@ func ebooksOfWalk(lib catalog.Library, books []*catalog.Book, epubs map[string][
 				continue
 			}
 		}
-		b.EbookFile = ebookCandidate(lib.Root, b.RelPath, b.IsFolder, listed)
+		// Copies: a call given up on may still run once the scan goes on.
+		relPath, folder, at := b.RelPath, b.IsFolder, path.Join(dir, listed[0].Name())
+		found, err := metadata.LookBounded(ctx, absOf(lib, at), timeout, func() (catalog.EbookReading, error) {
+			return ebookCandidate(lib.Root, relPath, folder, listed), nil
+		})
+		if err != nil {
+			found = catalog.EbookReading{Path: at, Unread: true, GaveUp: err}
+		}
+		b.EbookFile = found
 	}
 }
 

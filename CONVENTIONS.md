@@ -2282,7 +2282,10 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   and a podcast scan's among them: its root listing and each look at a show after it (`podcastLooks`: the
   folder, `feed.json`, the listing and each entry's info, the publish barriers, a chapter attachment), so a
   share that stops answering mid-scan leaves its shows unread and the run partial
-  (`TestPodcastScanBoundsAShowsLooks`). `OpenPodcast`'s looks stay plain inside its one bounded call.
+  (`TestPodcastScanBoundsAShowsLooks`). So are the walk's look at each book's ebook (`ebooksOfWalk`: one call a
+  book, given up on as `EbookReading.Unread` with its error in `GaveUp`, so the stored ebook stays and
+  the file is noted), the estimate's (`BookEbook`, ok false for not known) and the folder override's join
+  (server#510). `OpenPodcast`'s looks stay plain inside its one bounded call.
 - **Move-tracking**: the scanner fingerprints files; when a path vanishes and a
   new path with a matching fingerprint appears, `Scanner.detectMoves` migrates
   durable state old→new (`catalog.MoveDurableState`). After a partial discovery (a folder unreadable, or
@@ -4329,7 +4332,8 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   library with the Bridge's mapping, workers, `ui_url`), `GET`/`POST /admin/bridge/jobs`, `GET
   /admin/bridge/jobs/{id}`, `GET /admin/bridge/estimate?library_id=&path=&kind=[&brief=1]` (the
   confirmation before `sidecars.generate`, `handlers_bridge_estimate.go`: the source (`library.BookEbook`,
-  the Bridge's own .epub rule, an unreadable epub (no zip, no container.xml) counting as none), `Status.EstimateSidecars` from the heartbeat's figures (`asr_hours`,
+  the Bridge's own .epub rule, an unreadable epub (no zip, no container.xml) counting as none; the ebook the
+  index holds when the folder can't be looked at right now, `estimateEbook`), `Status.EstimateSidecars` from the heartbeat's figures (`asr_hours`,
   `agent_cost_usd` null while there is no history, `subscription`, `agent_ready`, `figures` false when
   the Bridge sent none, so a false `agent_ready` means "not known"; `can_contribute` the Bridge's answer,
   false while the contributions module is off), `writable`, what the book already

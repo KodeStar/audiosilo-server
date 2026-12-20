@@ -149,7 +149,7 @@ func (a *API) handleAdminBridgeEstimate(w http.ResponseWriter, r *http.Request) 
 		Writable: h.Writable(lib.ID), CanDescribe: h.Online(time.Now()) && h.Offers(bridge.KindDescribe), Earlier: []earlierBook{},
 		ReadalongFollows: narrationReadalong(ctx, lib, book, h)}
 	if !brief {
-		out.Ebook = library.BookEbook(lib.Root, book.RelPath, book.IsFolder)
+		out.Ebook = a.estimateEbook(ctx, lib, book)
 	}
 	out.SidecarsCost = h.EstimateSidecars(book.Duration, out.Ebook != "")
 	out.CanContribute = out.CanContribute && a.moduleOn(bridge.ModuleContributions)
@@ -170,6 +170,18 @@ func (a *API) handleAdminBridgeEstimate(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// estimateEbook is the .epub a generate run of book would read ("" for none: it
+// reads the audio): what library.BookEbook finds on disk now, or, when that
+// can't be looked at right now (fileWait: a share that stopped answering), the
+// real ebook the index holds, never "none" for not knowing.
+func (a *API) estimateEbook(ctx context.Context, lib *catalog.Library, book *catalog.Book) string {
+	found, ok := library.BookEbook(ctx, lib.Root, book.RelPath, book.IsFolder, a.fileWait)
+	if !ok && book.Ebook != nil && !book.Ebook.Narration() {
+		return book.Ebook.Path
+	}
+	return found
 }
 
 // openOrBlocker is the open job of kind for the book at path, else the open

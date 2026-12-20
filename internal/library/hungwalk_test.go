@@ -653,3 +653,120 @@ func TestDropUnansweredDropsTheDiscsAboveIt(t *testing.T) {
 		})
 	}
 }
+
+// stuckEntry is a folder entry on a share that stopped answering: its info
+// never comes (the Lstat a listing leaves to DirEntry.Info) until released.
+type stuckEntry struct {
+	name    string
+	release <-chan struct{}
+}
+
+func (e stuckEntry) Name() string      { return e.name }
+func (e stuckEntry) IsDir() bool       { return false }
+func (e stuckEntry) Type() fs.FileMode { return 0 }
+func (e stuckEntry) Info() (fs.FileInfo, error) {
+	<-e.release
+	return nil, syscall.EIO
+}
+
+// The walk's look at a book's ebook (an entry's info, which may be a round trip)
+// gives up on a share that stopped answering (server#510): the book's candidate
+// is Unread, never none, so what is stored stays and the problem is noted, and
+// the books elsewhere get theirs. Not parallel: metadata.HoldOpensForTests gives
+// the held folder a mount of its own.
+func TestEbooksOfWalkGivesUpOnAHeldShare(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, root, "Fine/Fine.epub", []byte("x"))
+	fine, err := os.ReadDir(filepath.Join(root, "Fine"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stuck := make(chan struct{})
+	t.Cleanup(func() { close(stuck) })
+	t.Cleanup(metadata.HoldOpensForTests(filepath.Join(root, "Stuck")))
+	books := []*catalog.Book{{RelPath: "Stuck", IsFolder: true}, {RelPath: "Stuck/One.m4b"}, {RelPath: "Fine", IsFolder: true}}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ebooksOfWalk(t.Context(), catalog.Library{Root: root}, books, map[string][]fs.DirEntry{
+			"Stuck": {stuckEntry{"One.epub", stuck}}, "Fine": fine,
+		}, testwait.Scaled(50*time.Millisecond))
+	}()
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the walk's ebook looks waited on a share that stopped answering")
+	}
+	for _, b := range books[:2] {
+		var g givenUp
+		if !b.EbookFile.Unread {
+			t.Errorf("%s: %+v, want Unread", b.RelPath, b.EbookFile)
+		}
+		if _, ok := checkEbook(t.Context(), root, b.EbookFile, time.Minute, &g); ok || g.file != "Stuck/One.epub" || !metadata.GaveUp(g.err) {
+			t.Errorf("%s: checked ok=%v, noted %q (%v); want it kept as stored, the ebook noted", b.RelPath, ok, g.file, g.err)
+		}
+	}
+	if b := books[2]; b.EbookFile.Path != "Fine/Fine.epub" || b.EbookFile.Unread {
+		t.Errorf("the healthy book's ebook = %+v", b.EbookFile)
+	}
+}
+
+// A scan on a share whose ebook stops answering keeps the ebook it recorded,
+// though the file changed, and takes the new one once it answers. Not parallel:
+// metadata.HoldOpensForTests swaps the mount lookup.
+func TestAScanKeepsAnEbookThatDoesNotAnswer(t *testing.T) {
+	ctx := t.Context()
+	cat := catalog.New(storetest.Open(t), time.Now)
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	epub := epubBytes(t, minimalEpub...)
+	writeFile(t, root, "Author/Book/01.mp3", make([]byte, 1<<10))
+	writeFile(t, root, "Author/Book/Book.epub", epub)
+	lib, _ := cat.CreateLibrary(ctx, catalog.Library{Name: "L", Root: root})
+	s := NewScanner(cat, "", slog.Default())
+	size := func() int64 {
+		t.Helper()
+		b, err := cat.GetBookByPath(ctx, lib.ID, "Author/Book")
+		if err != nil || b.Ebook == nil {
+			t.Fatalf("book = %+v %v, want its ebook kept", b, err)
+		}
+		return b.Ebook.Size
+	}
+	scanWithin(t, s, *lib, 20*time.Second)
+	writeFile(t, root, "Author/Book/Book.epub", append(slices.Clone(epub), 0))
+	s.probeTimeout = testwait.Scaled(200 * time.Millisecond)
+	release := metadata.HoldOpensForTests(filepath.Join(root, "Author", "Book", "Book.epub"))
+	t.Cleanup(release)
+	scanWithin(t, s, *lib, 20*time.Second)
+	if got := size(); got != int64(len(epub)) {
+		t.Errorf("held: ebook of %d bytes, want the stored %d", got, len(epub))
+	}
+	release()
+	s.probeTimeout = metadata.ProbeTimeout
+	scanWithin(t, s, *lib, 20*time.Second)
+	if got := size(); got != int64(len(epub))+1 {
+		t.Errorf("answering: ebook of %d bytes, want %d", got, len(epub)+1)
+	}
+}
+
+// BookEbook (the estimate's look) on a share that stopped answering is not
+// known, in its time, never "none". Not parallel: as above.
+func TestBookEbookOnAHeldShareIsNotKnown(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, root, "Book/Book.epub", epubBytes(t, minimalEpub...))
+	for _, held := range []string{"Book", "Book/Book.epub"} { // its folder's looks, then its own open
+		release := metadata.HoldOpensForTests(filepath.Join(root, filepath.FromSlash(held)))
+		for rel, folder := range map[string]bool{"Book": true, "Book/Book.m4b": false} {
+			start := time.Now()
+			if got, ok := BookEbook(t.Context(), root, rel, folder, 100*time.Millisecond); ok || got != "" {
+				t.Errorf("%s held: BookEbook(%q) = %q, %v; want not known", held, rel, got, ok)
+			}
+			if took := time.Since(start); took > 10*time.Second {
+				t.Errorf("%s held: BookEbook(%q) took %v", held, rel, took)
+			}
+		}
+		release()
+	}
+}

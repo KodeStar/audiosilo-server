@@ -36,9 +36,12 @@ import (
 // back to the audio for an epub it can't read (not a zip, a corrupt one, or one
 // naming no META-INF/container.xml).
 //
-// It returns the epub's library-relative path, or "" when there is none or it
-// can't be looked at (through ContentJoin, so never outside root or in a hidden
-// folder).
+// It returns the epub's library-relative path, or "" when there is none (through
+// ContentJoin, so never outside root or in a hidden folder). ok is false, with
+// "", when the folder or the epub can't be looked at right now: that says nothing
+// of whether there is one, so the caller keeps what the index holds. The looks
+// and the check are metadata.Bounded calls under ctx, given up on after timeout
+// in all (a share that stopped answering).
 //
 // The scan records the same rule (books.ebook_path, what the reader opens) from
 // the folder listings its walk already reads (ebookCandidate over the walk's
@@ -48,15 +51,20 @@ import (
 // that tells the forms apart. So BookEbook looks the name up as spelled, never
 // through that listing (ebookOnDisk), and the estimate never quotes an ebook run
 // for a book the Bridge would read from its audio.
-func BookEbook(root, relPath string, folder bool) string {
-	var found catalog.EbookReading
-	if folder {
-		found = ebookListed(root, relPath, folder)
-	} else {
-		found = ebookNamed(root, sidecarDir(relPath, folder), ebookName(relPath))
+func BookEbook(ctx context.Context, root, relPath string, folder bool, timeout time.Duration) (ebook string, ok bool) {
+	deadline := time.Now().Add(timeout)
+	dir := sidecarDir(relPath, folder)
+	found, err := metadata.LookBounded(ctx, filepath.Join(root, filepath.FromSlash(dir)), timeout, func() (catalog.EbookReading, error) {
+		if folder {
+			return ebookListed(root, relPath, folder), nil
+		}
+		return ebookNamed(root, dir, ebookName(relPath)), nil
+	})
+	if err != nil {
+		return "", false
 	}
-	r, _ := checkEbook(context.Background(), root, found, metadata.ProbeTimeout, nil)
-	return r.Path
+	r, ok := checkEbook(ctx, root, found, metadata.WaitLeft(deadline), nil)
+	return r.Path, ok
 }
 
 // ebookOnDisk is the scan's rule (ebookCandidate) over what is on disk now,
@@ -96,7 +104,7 @@ func ebookListed(root, relPath string, folder bool) catalog.EbookReading {
 	}
 	entries, err := os.ReadDir(full)
 	switch {
-	case errors.Is(err, fs.ErrNotExist):
+	case metadata.NotExist(err):
 		return catalog.EbookReading{}
 	case err != nil:
 		return catalog.EbookReading{Unread: true}
@@ -194,7 +202,7 @@ func ebookNamed(root, dir, name string) catalog.EbookReading {
 	}
 	info, err := os.Lstat(filepath.Join(full, name))
 	switch {
-	case errors.Is(err, fs.ErrNotExist):
+	case metadata.NotExist(err):
 		return catalog.EbookReading{}
 	case err != nil:
 		return catalog.EbookReading{Unread: true}
@@ -242,6 +250,7 @@ func ebookFound(root, rel string, info fs.FileInfo) catalog.EbookReading {
 func checkEbook(ctx context.Context, root string, r catalog.EbookReading, timeout time.Duration, gaveUp *givenUp) (_ catalog.EbookReading, ok bool) {
 	switch {
 	case r.Unread:
+		gaveUp.note(r.Path, r.GaveUp) // the walk's look at it (ebooksOfWalk)
 		return catalog.EbookReading{}, false
 	case r.Path == "":
 		return catalog.EbookReading{}, true // none
