@@ -240,7 +240,11 @@ describe('committing the series', () => {
       ...f,
       series: { ...f.series, source: 'edited', locked: true },
     });
-    const before = edited(swapFields('City Watch', '1', '[{"name":"Discworld","position":8}]'));
+    const numbered = edited(swapFields('City Watch', '1', '[{"name":"Discworld","position":8}]'));
+    const before = {
+      ...numbered,
+      series_index: { ...numbered.series_index, source: 'edited' as const, locked: true },
+    };
     const after = swapFields('Discworld', '8', '[{"name":"City Watch","position":1}]');
     expect(undoRequest('series', before, after)).toEqual({
       set: {
@@ -248,6 +252,22 @@ describe('committing the series', () => {
         more_series: '[{"name":"Discworld","position":8}]',
         series_index: '1',
       },
+      source: 'edited',
+    });
+    // No position either way, and none cleared: the undo mustn't clear it.
+    const unset = (f: ReturnType<typeof swapFields>): ReturnType<typeof swapFields> => ({
+      ...f,
+      series_index: { value: '', source: '', scanned: '', locked: false },
+    });
+    expect(
+      undoRequest(
+        'series',
+        unset(edited(swapFields('City Watch', '', '[{"name":"Discworld","position":0}]'))),
+        unset(swapFields('Discworld', '', '[{"name":"City Watch","position":0}]')),
+      ),
+    ).toEqual({
+      set: { series: 'City Watch', more_series: '[{"name":"Discworld","position":0}]' },
+      revert: ['series_index'],
       source: 'edited',
     });
     // A revert that swapped nothing: just the series.

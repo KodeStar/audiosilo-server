@@ -324,7 +324,8 @@ export function saveRequest(
  * before and after are the fields either side of the change. A series revert
  * that left a series the book listed swapped them on the server (seriesSwap),
  * so its undo sends the other series and position as they were too: an edit
- * naming more_series swaps nothing, so the three come back exactly.
+ * naming more_series swaps nothing, so the three come back exactly. A position
+ * nobody had edited is reverted, not set: a blank edit says an admin cleared it.
  */
 export function undoRequest(
   field: OverrideField,
@@ -333,11 +334,16 @@ export function undoRequest(
 ): BookEditRequest {
   if (!before[field].locked) return { revert: [field] };
   const set: Partial<Record<OverrideField, string>> = { [field]: before[field].value };
+  const request: BookEditRequest = {
+    set,
+    source: before[field].source === 'community' ? 'community' : 'edited',
+  };
   if (field === 'series' && after.more_series.value !== before.more_series.value) {
     set.more_series = before.more_series.value;
-    set.series_index = before.series_index.value;
+    if (before.series_index.locked) set.series_index = before.series_index.value;
+    else request.revert = ['series_index'];
   }
-  return { set, source: before[field].source === 'community' ? 'community' : 'edited' };
+  return request;
 }
 
 // ---- files and chapters ----
