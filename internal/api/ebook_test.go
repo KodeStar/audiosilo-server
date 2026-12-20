@@ -505,9 +505,10 @@ func TestReadingProgressEndpoints(t *testing.T) {
 	if other != nil || rp["version"] != 3.0 || rp["progression"] != 0.1 || rp["device_name"] != "script" {
 		t.Fatalf("deliberate move back = %v, other %v", rp, other)
 	}
-	// A stale save that saw the row: the stored row echoed, nothing offered.
-	rp, other = e.readingPut(t, e.annTok, ebookBook, `{"cfi":"epubcfi(/6/20!/4/2/1:0)","progression":0.9,`+
-		`"device_id":"phone","updated_at":"2026-10-25T10:01:00Z","base_version":3}`)
+	// An older save of the row's own device, landing late: the stored row echoed,
+	// nothing offered.
+	rp, other = e.readingPut(t, key, ebookBook, `{"cfi":"epubcfi(/6/20!/4/2/1:0)","progression":0.9,`+
+		`"device_id":"web","updated_at":"2026-10-25T10:01:00Z","base_version":3}`)
 	if other != nil || rp["version"] != 3.0 || rp["progression"] != 0.1 {
 		t.Fatalf("stale save = %v, other %v", rp, other)
 	}
@@ -551,6 +552,14 @@ func TestReadingProgressEndpoints(t *testing.T) {
 		t.Fatalf("same device on its version = %v, other %v", rp, other)
 	}
 
+	// Another device that saw version 6, its clock an hour slow: applied all the
+	// same (server#746), on its own time.
+	rp, other = e.readingPut(t, e.annTok, ebookBook, `{"cfi":"epubcfi(/6/4!/4/2/1:0)","progression":0.02,`+
+		`"device_id":"phone","updated_at":"2026-10-25T10:02:00Z","base_version":6}`)
+	if other != nil || rp["version"] != 7.0 || rp["progression"] != 0.02 || rp["updated_at"] != "2026-10-25T10:02:00.000Z" {
+		t.Fatalf("slow clock on the version it saw = %v, other %v", rp, other)
+	}
+
 	// Another user's place is untouched and unseen: kid can't reach the book, and
 	// a place of kid's own is kid's alone.
 	if resp, _ := e.do(t, "GET", e.at("reading-progress", ebookBook), e.kidTok, ""); resp.StatusCode != http.StatusForbidden {
@@ -560,7 +569,7 @@ func TestReadingProgressEndpoints(t *testing.T) {
 		`{"cfi":"epubcfi(/6/2!)","progression":0,"device_id":"kid","updated_at":"2026-10-25T11:00:00Z"}`); resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("kid PUT outside scope = %d, want 403", resp.StatusCode)
 	}
-	if p, _ := e.cat.GetReadingProgress(context.Background(), e.ann, catalog.Ref{LibraryID: e.lib.ID, Path: ebookBook}); p == nil || p.Version != 6 {
+	if p, _ := e.cat.GetReadingProgress(context.Background(), e.ann, catalog.Ref{LibraryID: e.lib.ID, Path: ebookBook}); p == nil || p.Version != 7 {
 		t.Fatalf("ann's place after kid's refused save = %+v", p)
 	}
 	if p, _ := e.cat.GetReadingProgress(context.Background(), e.kid, catalog.Ref{LibraryID: e.lib.ID, Path: ebookBook}); p != nil {

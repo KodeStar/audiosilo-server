@@ -5860,10 +5860,20 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   further `progression` is kept (the save applied, or the stored row kept; a tie keeps the stored
   row) and the place not kept comes back as `other_place` (for reading progress response only, never
   stored; listening sync stores it on the row, see Listening sync), which the
-  reader offers ("On {device} you were at {percent}. Jump there?"). Any other save is last-write-wins
+  reader offers ("On {device} you were at {percent}. Jump there?"). A save whose base is the row's
+  version **saw** the row: when another device wrote it, the save applies whatever the clocks say
+  (server#746: a phone 10 minutes slow lost every place it saved after a tablet's until its clock passed
+  the tablet's time), so moving back on purpose works. Any other save (the row's own device's, whatever
+  its base; one with no base) is last-write-wins
   exactly as above (`newerStamp`, which `IsNewer` shares; the save compared at the version it would
-  be stored with, so a tie in time applies), a stale one echoing the stored row, so moving back on
-  purpose works (listening sync adds its backstop, see Listening sync). The server bumps `version` on every applied write; `updated_at` is stored as
+  be stored with, so a tie in time applies), a stale one echoing the stored row (listening sync adds its
+  backstop, see Listening sync). The row's own device is never taken at its base's word: one clock orders
+  its saves, and a base can be newer than its save (the player sends a save made on 0 on the version its
+  own later save was answered with, `onOwnVersion`), so its older save landing late stays refused, and so
+  does one made after its clock was set back, until that passes the row's time. The rule needs a
+  version to name one write: the server bumps `version` on every applied write, a `PUT` progress that
+  sends the row's version (or a lower one) included, and a reading row keeps the time of the device
+  that wrote it, so that device's next saves compare with its own clock. `updated_at` is stored as
   fixed-width UTC milliseconds (a far-future one replaced by server time) so a move's merge compares
   it as text; `device_name` is the saving token's.
 - **Listening sync** (Sync v2, Track W1, capability `listening_sync`, `catalog/listening_sync.go`,
@@ -5963,7 +5973,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   `ListeningLastSpan`): the listen span that last placed the row as its device sent it, `{ended_at, to_pos}`,
   its end on that device's own clock (never the batch's clock-corrected time `updated_at` carries) and its place
   before the file remap, recorded by `writePlace` at the row's version and read only while the row is still at it
-  (a finish or unfinish moves it on); every other writer drops it (`endSpanChain`: a PUT may keep the version),
+  (a finish or unfinish moves it on); every other writer drops it (`endSpanChain`),
   and an Audible account's furthest-only place records none (no device clock dated it).
   The watches take their own row only when that span ended after their own place and was not remapped. The chain lasts across POSTs (server#289, `0062`,
   `chainOf`): `writePlace` keeps the span's end on the row as `span_at` at its version (`span_version`; a
@@ -5978,7 +5988,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   starting 0-60 s after `span_at`, 2 s overlap), and so do the POST's base-0 spans after it (in-batch chaining);
   until one does, each is judged on its own, so one that does not still diverges from its own place (a device signed out and
   back in, but also a backlog that resumes after a pause and a seek: one POST would have chained it). Every
-  other writer ends the chain (`endSpanChain`: the PUT, which can keep the client's version, `EditProgress`, an
+  other writer ends the chain (`endSpanChain`: the PUT, `EditProgress`, an
   import's apply and undo, a move or join). An Audible account's batch is furthest only (`SyncBatch.FurthestOnly`, see Audible sync).
   **Stay wins** (row 9c-2, capability `listening_stay`, migration `0080`, `listening_sync_stay_test.go`): a listen's
   `start` may be `stay`, the listener's Stay on another device's offer (a player sends it only when `/server` says
@@ -5988,7 +5998,8 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   the row's version, the row is not finished, no other device's Stay holds the row at a version above that base, no
   explicit non-listening write came after that base (`progress.edit_version`: the version an `EditProgress`, an
   import's apply or undo (`progressUpsert`), a move or join (`carryProgress`) or a sync finish or unfinish wrote;
-  `explicitWriteSet`), and the row's time (`updated_at`, never `span_at`: an old place applied over newer listening,
+  `explicitWriteSet`), and either its base is the row's version (nothing was written since, so a row dated
+  later is a clock's fault, server#746) or the row's time (`updated_at`, never `span_at`: an old place applied over newer listening,
   a late backlog further on or an Audible place, keeps the later `updated_at`) is no more than `staySlack`
   (2 min) after the Stay's corrected end; otherwise it resolves as a `jump`. A `PUT` is an old app's listening, not
   an edit: it sets no `edit_version`, so a PUT since the offer does not stop a Stay (only its time counts). **S2**

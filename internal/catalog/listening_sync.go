@@ -1127,7 +1127,9 @@ func nameAudibleDevice(ctx context.Context, tx *sql.Tx, userID int64, key Ref, d
 // as sent is a version this device saw (above 0, at most the row's), the row is
 // not finished, no other device's Stay holds it at a version above that base,
 // no explicit non-listening write (editVersion, explicitWriteSet) came after
-// that base, and the row's time is no more than staySlack after the Stay's end:
+// that base, and either the row is the very version the Stay answered (nothing
+// was written since, so a row dated later says only that a clock is wrong:
+// server#746) or its time is no more than staySlack after the Stay's end:
 // listening that went on longer after the Stay, or a Stay made offline long
 // ago, is not beaten. The row's time is its updated_at, which never moves back
 // and is never before its device's last span end (writePlace, finish), not
@@ -1144,6 +1146,8 @@ func (s *syncRun) staysWin(p syncPrepared, stored *syncRow) bool {
 		return false
 	case stored.editVersion.Valid && stored.editVersion.Int64 > *sent:
 		return false
+	case *sent == stored.version:
+		return true
 	}
 	t, ok := ParseStamp(stored.updatedAt)
 	return ok && !t.After(p.ended.Add(staySlack))
@@ -1439,8 +1443,7 @@ func (s *syncRun) finish(ctx context.Context, p syncPrepared) (SyncResult, error
 // base, as sent, below edit_version, or none) that this batch did not make
 // itself, which is dated back by the batch's transit. A base at the row's own
 // version saw all there is, where edit_version is above it (a row a move or
-// join carried alone, carryProgress; a PUT that sent a lower version). A sent_at shift is the
-// device's clock skew plus the request's time on the way, so a finish sent
+// join carried alone, carryProgress). A sent_at shift is the device's clock skew plus the request's time on the way, so a finish sent
 // just before an edit (an Undo of it, on the book page) and landing after it
 // was dated after the edit by that time, and finished the book again
 // (server#415). The transit is at most maxFinishTransit, so a skewed clock
