@@ -1,6 +1,7 @@
 package upcoming
 
 import (
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -288,8 +289,31 @@ func newPerson(name string) person {
 	return person{key: names.PersonKey(name), words: meta.Words(name)}
 }
 
-// SharedAuthor reports whether two author credits name a person in common.
-func SharedAuthor(a, b string) bool { return sharePerson(creditPeople(a), creditPeople(b)) }
+// SharedAuthor reports whether two author credits name a person in common, accents
+// aside ("Jo Nesbø" / "Jo Nesbo"): two libraries, or a library and the community,
+// often spell one name both ways. Nor does the order of a whole credit's words
+// count: a surname two people share is written once, so "Alric & Jennifer Twice"
+// names other people back to front ("Twice, Alric & Jennifer").
+func SharedAuthor(a, b string) bool {
+	a, b = unaccented(a), unaccented(b)
+	words := meta.Words(a)
+	return sharePerson(creditPeople(a), creditPeople(b)) || (len(words) > 1 && maps.Equal(words, meta.Words(b)))
+}
+
+// plainLetters are the Latin letters with a stroke, which no normal form takes
+// apart, as names are spelled without it.
+var plainLetters = strings.NewReplacer("ø", "o", "Ø", "O", "ł", "l", "Ł", "L", "đ", "d", "Đ", "D")
+
+// unaccented is s without its combining accents (U+0300 to U+036F: Latin, Greek
+// and Cyrillic ones; another script's marks are letters of its own).
+func unaccented(s string) string {
+	return plainLetters.Replace(norm.NFC.String(strings.Map(func(r rune) rune {
+		if r >= 0x300 && r <= 0x36f {
+			return -1
+		}
+		return r
+	}, norm.NFD.String(s))))
+}
 
 // sharePerson reports whether a person of a is one of b.
 func sharePerson(a, b []person) bool {

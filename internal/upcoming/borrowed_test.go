@@ -54,6 +54,34 @@ func TestCreditPeople(t *testing.T) {
 	}
 }
 
+// SharedAuthor reads a name as one however its accents are spelled, and a whole
+// credit whatever the order of its words, but no other difference.
+func TestSharedAuthor(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		a, b string
+		want bool
+	}{
+		{"José Saramago", "Jose Saramago", true},
+		{"Garcia Marquez, Gabriel", "Gabriel García Márquez", true},
+		{"Jo Nesbø", "Nesbo, Jo", true},
+		{"Łukasz Orbitowski", "Lukasz Orbitowski", true},
+		{"Фёдор Достоевский", "Федор Достоевский", true},
+		{"Alric & Jennifer Twice", "Twice, Alric & Jennifer", true},
+		{"Marina & Sergey Dyachenko", "Dyachenko, Marina & Sergey", true},
+		{"Alric & Jennifer Twice", "Twice, Bob & Jennifer", false},
+		{"Twice", "Twice, Alric", false},
+		{"José Saramago", "Jose Eduardo", false},
+		{"Иван Петров", "Сергей Иванов", false},
+		{"かな", "がな", false}, // a voiced kana is another letter
+		{"", "", false},
+	} {
+		if got, back := SharedAuthor(tc.a, tc.b), SharedAuthor(tc.b, tc.a); got != tc.want || back != tc.want {
+			t.Errorf("%q and %q = %v, %v the other way; want %v", tc.a, tc.b, got, back, tc.want)
+		}
+	}
+}
+
 // A local series with a community series of its own holds by the one its name
 // is in another library too (server#725). Library A's "Diary of a Wimpy Kid" is
 // the community's "other" by its book 1; B's is "wimpy", of which it lacks 8.
