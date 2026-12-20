@@ -147,7 +147,7 @@ func TestBookWorkID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	next, _, err := f.c.NextInSeries(f.ctx, f.main.ID, first, Scope{LibraryID: f.main.ID, AllowAll: true})
+	next, _, err := f.c.NextInSeries(f.ctx, f.main.ID, first, Scope{LibraryID: f.main.ID, AllowAll: true}, nil)
 	if err != nil || next == nil || next.RelPath != "Kemper/One" || next.WorkID != "w-one" {
 		t.Fatalf("NextInSeries = %+v, %v", next, err)
 	}

@@ -855,7 +855,12 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   position IN THAT SERIES - those above the book's position (a range's end) first, then by
   position, then a range's end (a single book before an omnibus starting with it), ties by path (unbounded: SQLite sorts every member first anyway):
   read in that order, the first row above that doesn't step back is the next book,
-  and any row at all means numbered (the first at or below ends the walk); a UNION
+  and any row at all means numbered (the first at or below ends the walk). A book in this one series with no
+  number of its own is at its title's "Book <n>", the book asked about and the ones after it alike (server#733:
+  `catalog.TitlePlace`, the api's `titlePlace` over `meta.BookPosition`, so never a cleared number), read by a second query
+  of the members whose title holds "book" (`titledSeriesMembers`): after a book numbered there, before a range
+  starting there; but where the envelope's rail of that series files its work or its whole title at another
+  number, it is there (`meta.RailPlaces`: after "The Lion Mistress: Book 3", number 7, comes 8, not 4). Each is a UNION
   ALL of an `idx_books_series_key` branch and a `book_more_series` branch (its key
   index, then each book by rowid); the first series with a later book that doesn't step back
   answers with the first such book (`stepsBack`: it sits at or before the current

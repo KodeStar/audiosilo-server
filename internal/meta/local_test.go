@@ -237,6 +237,38 @@ func TestPlaceLocalWholeTitle(t *testing.T) {
 	}
 }
 
+// RailPlaces is where the rail a local series is, by a looser name too, places a
+// book its title numbers: at its work, else at the work of its whole title, as
+// PlaceLocal does, else at its title's number; nowhere at a work with no number.
+func TestRailPlaces(t *testing.T) {
+	rail := named("The Eburosi Chronicles", "1", "one@1", "lion@7", "pair@8-9", "extra@")
+	rail.ID = "eburosi"
+	for i, title := range []string{"One", "The Lion Mistress: Book 3", "Pair", "The Dragon Mistress, Book 2"} {
+		rail.Works[i].Title = title
+	}
+	another := named("Another", "1", "one@5")
+	another.ID = "another"
+	rail.Orderings = []MetaSeriesOrdering{{ID: "chrono", Name: "Eburosi Chronological", Works: named("", "", "one@4").Works}}
+	rails := []MetaSeries{another, rail}
+	for _, tc := range []struct {
+		series, work, title string
+		n, start, end       float64
+	}{
+		{"Eburosi Chronicles", "", "The Lion Mistress (Book 3)", 3, 7, 0},
+		{"Eburosi Chronicles", "", "Saga, Book 3", 3, 3, 0},
+		{"Eburosi Chronicles", "one", "Saga, Book 3", 3, 1, 0},
+		{"Eburosi Chronicles", "pair", "Saga, Book 3", 3, 8, 9},
+		{"Eburosi Chronicles", "unlisted", "Saga, Book 3", 3, 3, 0},
+		{"Eburosi Chronicles", "", "The Dragon Mistress, Book 2", 2, 0, 0},
+		{"Eburosi Chronological", "one", "Saga, Book 3", 3, 4, 0},
+		{"Elsewhere", "one", "The Lion Mistress: Book 3", 3, 3, 0},
+	} {
+		if start, end := PlacesIn(rails, tc.series).Place(tc.work, tc.title, tc.n); start != tc.start || end != tc.end {
+			t.Errorf("%s: %q (%s) = %v-%v, want %v-%v", tc.series, tc.title, tc.work, start, end, tc.start, tc.end)
+		}
+	}
+}
+
 func TestPlaceLocalFoldedSeriesNames(t *testing.T) {
 	rails := []MetaSeries{named("The Expanse", "1", "one@1", "two@2", "three@3")}
 	books := []LocalBook{

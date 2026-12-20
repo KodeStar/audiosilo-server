@@ -70,12 +70,12 @@ func (a *API) handleNext(w http.ResponseWriter, r *http.Request) {
 // the series knows only the books opened so far, and the next one is still a
 // folder. Whatever Next names is in the caller's scope.
 func (a *API) resolveNext(ctx context.Context, lib *catalog.Library, scope catalog.Scope, book *catalog.Book) (*nextBook, error) {
-	work, placed := a.communityNext(ctx, lib.ID, book)
+	work, placed, env := a.communityNext(ctx, lib.ID, book)
 	if work != nil && work.Local != nil {
 		ref := catalog.Ref(*work.Local)
 		return &nextBook{Source: nextCommunity, Next: &ref, Book: placed, Work: work}, nil
 	}
-	next, err := a.seriesNext(ctx, lib.ID, scope, book)
+	next, err := a.seriesNext(ctx, lib.ID, scope, book, titlePlace(book, env))
 	switch {
 	case err != nil:
 	case next == nil:
@@ -117,10 +117,11 @@ func (a *API) resolveNext(ctx context.Context, lib *catalog.Library, scope catal
 // rails, the upstream failing, or no rail deciding. When the entry can't be
 // placed, work is it without `local`, as /meta degrades. Of the caller's several
 // recordings of the next work, `local` is the pick (meta's pickRank: book's
-// narrator first), so Next follows the same reader.
-func (a *API) communityNext(ctx context.Context, libraryID int64, book *catalog.Book) (work *meta.MetaSeriesWork, placed *catalog.Book) {
+// narrator first), so Next follows the same reader. env is the book's envelope
+// whenever it has one with a work, for the local numbering (titlePlace).
+func (a *API) communityNext(ctx context.Context, libraryID int64, book *catalog.Book) (work *meta.MetaSeriesWork, placed *catalog.Book, env *meta.Enrichment) {
 	if !a.metadataOn() {
-		return nil, nil
+		return nil, nil, nil
 	}
 	// /meta's work rule: a book matched only in the console (no ASIN or ISBN,
 	// or another work than theirs) follows its recorded match.
@@ -129,14 +130,14 @@ func (a *API) communityNext(ctx context.Context, libraryID int64, book *catalog.
 		if matchErr != nil || !errors.Is(err, meta.ErrNotFound) {
 			a.log.Warn("meta lookup for next book failed", "err", errors.Join(err, matchErr), "library", libraryID, "path", book.RelPath)
 		}
-		return nil, nil
+		return nil, nil, nil
 	}
 	if env.Work == nil || len(env.Series) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	at, entry := meta.NextRail(env.Series, env.Work.ID, book.SeriesNames())
 	if at < 0 {
-		return nil, nil
+		return nil, nil, env
 	}
 	rails, books, err := a.localRails(ctx, book, env)
 	if err != nil {
@@ -144,7 +145,7 @@ func (a *API) communityNext(ctx context.Context, libraryID int64, book *catalog.
 			a.log.Warn("place owned books for next book failed", "err", err, "library", libraryID, "path", book.RelPath)
 		}
 		w := env.Series[at].Works[entry]
-		return &w, nil
+		return &w, nil, env
 	}
 	// The deciding entry by its indexes: placing keeps every rail and entry where
 	// it was, and the placed rail's plain next entry could be a different one (one
@@ -153,19 +154,57 @@ func (a *API) communityNext(ctx context.Context, libraryID int64, book *catalog.
 	if w.Local != nil {
 		for i := range books {
 			if books[i].LibraryID == w.Local.LibraryID && books[i].RelPath == w.Local.Path {
-				return &w, &books[i]
+				return &w, &books[i], env
 			}
 		}
 	}
-	return &w, nil
+	return &w, nil, env
+}
+
+// titlePlace is where a book with no number of its own is in its one series by
+// its title's "Book <n>" (meta.BookPosition, never for a number an admin
+// cleared), for the local numbering of the series requested is in
+// (catalog.TitlePlace). A rail of that series on env, requested's envelope (nil
+// for none), that places the book elsewhere wins, as on /meta
+// (meta.RailPlaces): after "The Lion Mistress: Book 3", number 7, comes 8 and
+// not 4.
+func titlePlace(requested *catalog.Book, env *meta.Enrichment) catalog.TitlePlace {
+	rails := map[string]meta.RailPlaces{} // by series name, read once asked
+	return func(b *catalog.Book) (start, end float64) {
+		n, series := titleNumber(b)
+		if n == 0 || env == nil {
+			return n, 0
+		}
+		places, ok := rails[series]
+		if !ok {
+			places = meta.PlacesIn(env.Series, series)
+			rails[series] = places
+		}
+		work := b.WorkID
+		if b == requested {
+			work = env.Work.ID
+		}
+		return places.Place(work, b.Title, n)
+	}
+}
+
+// titleNumber is the number b's title gives it in its one series, series, while
+// it has none of its own and no admin cleared it (meta.BookPosition); else 0.
+func titleNumber(b *catalog.Book) (n float64, series string) {
+	all := b.AllSeries()
+	if len(all) == 0 || all[0].Position > 0 {
+		return 0, ""
+	}
+	return meta.BookPosition(0, b.Title, all[0].Name, len(all) > 1, b.SeriesUnnumbered), all[0].Name
 }
 
 // seriesNext reads the next book off the local numbering of every series the
-// book is in (catalog.NextInSeries). Numbered books but none later is the end of
-// the series ({source: series}); nil (fall through) when the book is not
-// numbered in a series, or nothing else in its series is.
-func (a *API) seriesNext(ctx context.Context, libraryID int64, scope catalog.Scope, book *catalog.Book) (*nextBook, error) {
-	next, numbered, err := a.cat.NextInSeries(ctx, libraryID, book, scope)
+// book is in (catalog.NextInSeries), a book with no number there at its title's
+// (place). Numbered books but none later is the end of the series ({source:
+// series}); nil (fall through) when the book is not numbered in a series, or
+// nothing else in its series is.
+func (a *API) seriesNext(ctx context.Context, libraryID int64, scope catalog.Scope, book *catalog.Book, place catalog.TitlePlace) (*nextBook, error) {
+	next, numbered, err := a.cat.NextInSeries(ctx, libraryID, book, scope, place)
 	switch {
 	case err != nil:
 		return nil, err

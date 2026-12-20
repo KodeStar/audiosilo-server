@@ -244,7 +244,7 @@ func TestNextInSeriesRanges(t *testing.T) {
 	next := func(path string) string {
 		t.Helper()
 		b := mustBook(t, c, ctx, lib.ID, path)
-		n, _, err := c.NextInSeries(ctx, lib.ID, b, all)
+		n, _, err := c.NextInSeries(ctx, lib.ID, b, all, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -362,6 +362,71 @@ func TestMetaLocalLooseSeriesOtherLibrary(t *testing.T) {
 	}
 }
 
+// TestNextByTitleNumber: the local step reads titles' numbers (server#733), from
+// and to a book with none of its own, only for a caller who can open it, and never
+// a number an admin cleared.
+func TestNextByTitleNumber(t *testing.T) {
+	t.Parallel()
+	e := newSagaEnv(t, false,
+		&catalog.Book{RelPath: "Saga/1", Series: "Saga", SeriesIndex: 3},
+		&catalog.Book{RelPath: "Dawn (Book 5)", Series: "Saga"}, // 4 isn't owned
+		&catalog.Book{RelPath: "Saga/2/Six", Series: "Saga", SeriesIndex: 6},
+		&catalog.Book{RelPath: "Saga/2/Dusk, Book Seven", Series: "Saga"},
+	)
+	next := func(path, tok, source, want string) {
+		t.Helper()
+		n := getNext(t, e.testEnv, e.url("next", path), tok)
+		if n.Source != source || n.nextPath() != want || (want != "" && (n.Book == nil || n.Book.RelPath != want)) {
+			t.Errorf("after %s = %s, want %s %q", path, n.raw, source, want)
+		}
+	}
+	next("Saga/1", e.adminTok, nextSeries, "Dawn (Book 5)")
+	next("Dawn (Book 5)", e.adminTok, nextSeries, "Saga/2/Six")
+	next("Saga/2/Six", e.adminTok, nextSeries, "Saga/2/Dusk, Book Seven")
+	next("Saga/2/Dusk, Book Seven", e.adminTok, nextSeries, "")
+	// Denied: book 5 is outside the member's grant.
+	next("Saga/1", e.memberTok, nextSeries, "Saga/2/Six")
+	if resp, body := e.do(t, "GET", e.url("next", "Dawn (Book 5)"), e.memberTok, ""); resp.StatusCode == http.StatusOK {
+		t.Errorf("member, from book 5 = %s", body)
+	}
+
+	if err := e.cat.EditBook(t.Context(), e.lib.ID, "Dawn (Book 5)", catalog.BookEdit{
+		Set: map[string]string{catalog.FieldSeriesIndex: ""}}); err != nil {
+		t.Fatal(err)
+	}
+	next("Saga/1", e.adminTok, nextSeries, "Saga/2/Six")
+	if n := getNext(t, e.testEnv, e.url("next", "Dawn (Book 5)"), e.adminTok); n.Source == nextSeries {
+		t.Errorf("from a cleared number = %s", n.raw)
+	}
+}
+
+// TestNextByTitleWhereRailSays: a book whose whole title the rail files at another
+// number is there for the local step too, from it and to it: "Dawn: Book 1" is 3.
+func TestNextByTitleWhereRailSays(t *testing.T) {
+	t.Parallel()
+	e := newLibraryEnv(t, sagaMetaserveThree(t, "Dawn: Book 1"), true,
+		&catalog.Book{RelPath: "Saga/1", Series: "Saga", ASIN: "B0ONE"},
+		&catalog.Book{RelPath: "Saga/2.5", Series: "Saga", SeriesIndex: 2.5},
+		&catalog.Book{RelPath: "Dawn (Book 1)", Series: "Saga", ASIN: "B0THREE"},
+		&catalog.Book{RelPath: "Saga/5", Series: "Saga", SeriesIndex: 5},
+	)
+	// 4, the rail's next, isn't owned: the local step goes on from 3, not from 1.
+	if n := getNext(t, e.testEnv, e.url("next", "Dawn (Book 1)"), e.adminTok); n.Source != nextSeries || n.nextPath() != "Saga/5" || n.Work == nil || n.Work.ID != "four" {
+		t.Fatalf("from book 3 = %s", n.raw)
+	}
+	if err := e.cat.EditBook(t.Context(), e.lib.ID, "Saga/1", catalog.BookEdit{Set: map[string]string{catalog.FieldSeriesIndex: "0.5"}}); err != nil {
+		t.Fatal(err)
+	}
+	if n := getNext(t, e.testEnv, e.url("next", "Saga/1"), e.adminTok); n.Source != nextSeries || n.nextPath() != "Saga/2.5" {
+		t.Fatalf("to book 3 = %s, want 2.5 first", n.raw)
+	}
+	// The book just finished is its own work, whatever its title.
+	addBooks(t, e.testEnv, e.lib.ID, &catalog.Book{RelPath: "Dusk (Book 1)", Series: "Saga", ASIN: "B0THREE"})
+	if n := getNext(t, e.testEnv, e.url("next", "Dusk (Book 1)"), e.adminTok); n.Source != nextSeries || n.nextPath() != "Saga/5" {
+		t.Fatalf("from a copy of book 3 titled otherwise = %s", n.raw)
+	}
+}
+
 // TestMetaLocalWholeTitle: a book whose whole title is a rail entry's, number
 // included, is at that entry and not at its title's number, in /meta and /next,
 // only for a caller who can open it.

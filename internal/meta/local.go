@@ -110,13 +110,7 @@ func SeriesNamed(name string, series []SeriesRef) (named []SeriesRef, loose bool
 // (SeriesNamed): for each of names, the book's series, that is one, the keys of
 // the rails and orderings it is (match.SeriesKey), by its own key.
 func SeriesAliases(rails []MetaSeries, names []string) map[string][]string {
-	var refs []SeriesRef
-	for _, rail := range rails {
-		refs = append(refs, SeriesRef{ID: rail.ID, Name: rail.Name})
-		for _, o := range rail.Orderings {
-			refs = append(refs, SeriesRef{ID: o.ID, Name: o.Name, OrderingOf: rail.ID})
-		}
-	}
+	refs := railRefs(rails)
 	out := map[string][]string{}
 	for _, name := range names {
 		named, loose := SeriesNamed(name, refs)
@@ -131,6 +125,67 @@ func SeriesAliases(rails []MetaSeries, names []string) map[string][]string {
 		}
 	}
 	return out
+}
+
+// railRefs is the series rails show, each rail's and its orderings', for
+// SeriesNamed.
+func railRefs(rails []MetaSeries) []SeriesRef {
+	var refs []SeriesRef
+	for _, rail := range rails {
+		refs = append(refs, SeriesRef{ID: rail.ID, Name: rail.Name})
+		for _, o := range rail.Orderings {
+			refs = append(refs, SeriesRef{ID: o.ID, Name: o.Name, OrderingOf: rail.ID})
+		}
+	}
+	return refs
+}
+
+// RailPlaces is where the rails a local series is (SeriesNamed) place books that
+// have no number of their own: by work, and by whole title.
+type RailPlaces struct {
+	works  map[string]string // each work's position
+	titles TitledWorks
+}
+
+// PlacesIn is the RailPlaces of the local series named series on rails.
+func PlacesIn(rails []MetaSeries, series string) RailPlaces {
+	p := RailPlaces{works: map[string]string{}, titles: TitledWorks{}}
+	named, _ := SeriesNamed(series, railRefs(rails))
+	add := func(id string, works []MetaSeriesWork) {
+		if !slices.ContainsFunc(named, func(s SeriesRef) bool { return s.ID == id }) {
+			return
+		}
+		for _, w := range works {
+			if _, seen := p.works[w.ID]; w.ID != "" && !seen {
+				p.works[w.ID] = w.Position
+				p.titles.Add(w.ID, w.Title, w.Position)
+			}
+		}
+	}
+	for _, rail := range rails {
+		add(rail.ID, rail.Works)
+		for _, o := range rail.Orderings {
+			add(o.ID, o.Works)
+		}
+	}
+	return p
+}
+
+// Place is the place of a book whose title numbers it n (end 0 when it is no
+// range), as PlaceLocal places it: its work's ("" when not known), else that of
+// the work of its whole title (WholeTitleWork: "The Lion Mistress: Book 3" is 7),
+// 0 when the rail lists that work with no number; n when it lists neither.
+func (p RailPlaces) Place(work, title string, n float64) (start, end float64) {
+	pos, listed := p.works[work]
+	if !listed {
+		if pos, listed = p.works[WholeTitleWork(p.titles.Of(title), n)]; !listed {
+			return n, 0
+		}
+	}
+	if start, end, _ = ParseSpan(pos); end <= start {
+		end = 0
+	}
+	return start, end
 }
 
 // WithWorkIDs returns a copy of books, the caller's books for PlaceLocal, with
