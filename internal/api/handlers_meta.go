@@ -14,6 +14,7 @@ import (
 	"github.com/kodestar/audiosilo-server/internal/catalog"
 	"github.com/kodestar/audiosilo-server/internal/meta"
 	"github.com/kodestar/audiosilo-server/internal/metadata"
+	"github.com/kodestar/audiosilo-server/internal/upcoming"
 	"github.com/kodestar/audiosilo-server/pkg/match"
 )
 
@@ -277,7 +278,8 @@ func writeLookupFailed(w http.ResponseWriter) {
 // books it placed them from: the caller's books in every library they reach in
 // a series named like a rail, their main one or another (catalog.SeriesBooks
 // over their UserScopes), or in requested's own series where that is a rail's
-// give or take an article or "Series" (meta.SeriesAliases), and every book whose
+// give or take an article or "Series" (meta.SeriesAliases; a book there in another
+// library than requested's only when they share an author), and every book whose
 // work key is a rail's work (catalog.WorkBooks: a recording filed in no series,
 // or under another name, as /item finds it, server#412), both in library order.
 // The current work's other recordings, when requested's own work key is that
@@ -398,8 +400,14 @@ func (a *API) localRails(ctx context.Context, requested *catalog.Book, env *meta
 		if len(all) == 0 {
 			cands = append(cands, cand(&books[i]))
 		}
+		// Another library's series is requested's by a looser name only when
+		// an author is too: "The Saga" there may be another one.
+		rails := aliases
+		if len(aliases) > 0 && books[i].LibraryID != requested.LibraryID && !upcoming.SharedAuthor(books[i].Author, requested.Author) {
+			rails = nil
+		}
 		for _, s := range all {
-			for _, key := range railKeys(aliases, s.Key, all) {
+			for _, key := range railKeys(rails, s.Key, all) {
 				c := cand(&books[i])
 				c.SeriesKey, c.SeriesIndex, c.SeriesIndexEnd, c.Titled = key, s.Start, s.End, titled[books[i].ID]
 				cands = append(cands, c)

@@ -776,7 +776,8 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   punctuation and spacing ignored; or is one of the requested book's own series that a rail is
   give or take an article or a trailing "Series", keyed as that rail: `meta.SeriesAliases`, by
   `meta.SeriesNamed` (`match.LooseSeriesKey`, only when no rail or ordering has the name itself, main names
-  before orderings), as the upcoming job's `seriesOf` goes by too; a book in several series is a candidate in each,
+  before orderings), as the upcoming job's `seriesOf` goes by too, a book in another library only when it
+  shares an author with the requested one (`upcoming.SharedAuthor`); a book in several series is a candidate in each,
   at its position there) and `meta.PlaceLocal`
   places them: the current work's entry -> the requested book; else the book whose
   work id is known (`Book.work_id`, the shared column `catalog.workIDExpr`, else what

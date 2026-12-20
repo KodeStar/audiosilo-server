@@ -288,6 +288,9 @@ func newPerson(name string) person {
 	return person{key: names.PersonKey(name), words: meta.Words(name)}
 }
 
+// SharedAuthor reports whether two author credits name a person in common.
+func SharedAuthor(a, b string) bool { return sharePerson(creditPeople(a), creditPeople(b)) }
+
 // sharePerson reports whether a person of a is one of b.
 func sharePerson(a, b []person) bool {
 	return slices.ContainsFunc(a, func(p person) bool { return slices.ContainsFunc(b, p.same) })

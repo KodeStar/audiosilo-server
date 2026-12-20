@@ -340,6 +340,28 @@ func TestMetaLocalLooseSeriesName(t *testing.T) {
 	}
 }
 
+// TestMetaLocalLooseSeriesOtherLibrary: another library's book in the series the
+// rail is by a looser name is on it only when it shares an author with the
+// requested book, so /next never opens a stranger's book 3.
+func TestMetaLocalLooseSeriesOtherLibrary(t *testing.T) {
+	t.Parallel()
+	e := newSagaEnv(t, true, &catalog.Book{RelPath: "Saga/2", Series: "The Saga", SeriesIndex: 2, ASIN: "B0TWO", Author: "Ann Author"})
+	other, err := e.cat.CreateLibrary(t.Context(), catalog.Library{Name: "Other", Root: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ author, next string }{
+		{"Someone Else", ""},
+		{"", ""},
+		{"Author, Ann", "Other/3"},
+	} {
+		addBooks(t, e.testEnv, other.ID, &catalog.Book{RelPath: "Other/3", Series: "The Saga", SeriesIndex: 3, Author: tc.author})
+		if n := getNext(t, e.testEnv, e.url("next", "Saga/2"), e.adminTok); n.nextPath() != tc.next {
+			t.Fatalf("by %q: next = %s", tc.author, n.raw)
+		}
+	}
+}
+
 // TestMetaLocalWholeTitle: a book whose whole title is a rail entry's, number
 // included, is at that entry and not at its title's number, in /meta and /next,
 // only for a caller who can open it.
