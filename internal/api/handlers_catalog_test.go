@@ -394,6 +394,53 @@ func TestAdminBookTitlePosition(t *testing.T) {
 			t.Fatalf("%s: %d title_position = %s, want %q: %s", step.patch, resp.StatusCode, d.TitlePosition, step.want, body)
 		}
 	}
+
+	// A book whose whole title is a work of the series is placed as that work,
+	// whatever number it states: the page names none. Another library's series is
+	// not read.
+	if _, body := e.do(t, "PATCH", url, adminTok, `{"revert":["more_series"]}`); !strings.Contains(body, `"title_position":8`) {
+		t.Fatalf("one series again = %s", body)
+	}
+	libs, err := e.cat.ListLibraries(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := e.cat.CreateLibrary(t.Context(), catalog.Library{Name: "Elsewhere", Root: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct {
+		lib                 int64
+		title, match, shown string
+	}{
+		{libs[0].ID, "Dawn (Book 9)", "", `"title_position":8`},
+		{other.ID, "Dawn: Book 8", "", `"title_position":8`},
+		{libs[0].ID, "Dawn: Book 8", "", ""},
+		// So is one matched to a work there, not one matched elsewhere.
+		{libs[0].ID, "Dawn (Book 9)", "elsewhere", `"title_position":8`},
+		{libs[0].ID, "Dawn (Book 9)", "dawn", ""},
+	} {
+		if step.match != "" {
+			if err := e.cat.EditBook(t.Context(), libs[0].ID, "Andy Weir/The Martian", catalog.BookEdit{
+				Match: &catalog.MatchAnchor{WorkID: step.match}, Source: catalog.SourceCommunity}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		at := "2026-10-20T04:00:00.000Z"
+		if err := e.cat.SetUpcomingSeries(t.Context(), step.lib, "saga", "Saga", 1, []string{"s"}, at); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.cat.SaveMetaSeries(t.Context(), catalog.MetaSeriesRecord{ID: "s", Name: "Saga", FetchedAt: at,
+			Members: []catalog.MetaSeriesMember{{WorkID: "dawn", Position: "12", Title: step.title}}}); err != nil {
+			t.Fatal(err)
+		}
+		if _, body := e.do(t, "GET", url, adminTok, ""); strings.Contains(body, `"title_position"`) != (step.shown != "") || !strings.Contains(body, step.shown) {
+			t.Errorf("a member %q, matched to %q: %s", step.title, step.match, body)
+		}
+		if err := e.cat.DropMetaSeries(t.Context(), []string{"s"}); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 func TestAdminBulkEditAPI(t *testing.T) {

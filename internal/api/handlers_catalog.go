@@ -400,6 +400,9 @@ func (a *API) writeBookPage(w http.ResponseWriter, r *http.Request, lib *catalog
 	if b.Series != "" && b.SeriesIndex == 0 {
 		d.TitlePosition = int(meta.BookPosition(0, b.Title, b.Series, len(b.SeriesList) > 1, d.SeriesUnnumbered))
 	}
+	if d.TitlePosition > 0 && a.placedByWork(r.Context(), lib.ID, d) {
+		d.TitlePosition = 0
+	}
 	if d.CommunityMatch != nil && a.meta != nil {
 		d.CommunityMatch.WebURL = a.meta.WorkURL(d.CommunityMatch.WorkID)
 	}
@@ -409,6 +412,30 @@ func (a *API) writeBookPage(w http.ResponseWriter, r *http.Request, lib *catalog
 	}
 	a.adminRemuxes(r.Context(), lib, d.Files, warm)
 	writeJSON(w, http.StatusOK, d)
+}
+
+// placedByWork reports whether the book of page d, which its title numbers
+// (TitlePosition), is a work of its community series: the one it is matched to, or
+// the one of its whole title (meta.WholeTitleWork: "The Lion Mistress: Book 3" is
+// number 7). Players show it at that work's place (/meta's `local`), which
+// clearing the number doesn't move. Only as the upcoming job last read the series
+// (catalog.SeriesMembersOf): the page asks the community service nothing.
+func (a *API) placedByWork(ctx context.Context, libraryID int64, d *catalog.AdminBookDetail) bool {
+	members, err := a.cat.SeriesMembersOf(ctx, libraryID, d.Book.Series)
+	if err != nil {
+		if ctx.Err() == nil {
+			a.log.Warn("read a book's community series failed", "err", err, "library", libraryID, "path", d.Book.Path)
+		}
+		return false
+	}
+	titles := meta.TitledWorks{}
+	for _, m := range members {
+		if d.CommunityMatch != nil && m.WorkID == d.CommunityMatch.WorkID {
+			return true
+		}
+		titles.Add(m.WorkID, m.Title, m.Position)
+	}
+	return meta.WholeTitleWork(titles.Of(d.Book.Title), float64(d.TitlePosition)) != ""
 }
 
 // adminRemuxes marks the book page's MP3-in-Matroska files while they are

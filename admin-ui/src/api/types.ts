@@ -2102,7 +2102,10 @@ export interface AdminBookDetail {
   match_query: string;
   /**
    * The number players read from the book's title ("..., Book 8") while its series number is
-   * empty and no admin cleared it; absent for none. Saving a blank series_index clears it.
+   * empty and no admin cleared it; absent for none, and for a book that is a work of the
+   * community series by its match or whole title (shown at that work's place, which clearing
+   * doesn't move).
+   * Saving a blank series_index clears it.
    */
   title_position?: number;
   /**

@@ -310,6 +310,26 @@ func (c *Catalog) MetaSeriesAll(ctx context.Context) (map[string]MetaSeriesRecor
 	return out, rows.Err()
 }
 
+// SeriesMembersOf returns the members of the community series the upcoming
+// job found the local series named name, in one library, to be, as last fetched;
+// nil when it found none, or has not looked.
+func (c *Catalog) SeriesMembersOf(ctx context.Context, libraryID int64, name string) ([]MetaSeriesMember, error) {
+	lists, err := queryRows(ctx, c.db, func(r *sql.Rows, v *string) error { return r.Scan(v) },
+		`SELECT m.members FROM upcoming_series s JOIN meta_series m ON m.series_id = s.series_id
+		  WHERE s.library_id = ? AND s.series_key = ?`, libraryID, seriesKey(name))
+	if err != nil {
+		return nil, err
+	}
+	var out []MetaSeriesMember
+	for _, l := range lists {
+		var members []MetaSeriesMember
+		if json.Unmarshal([]byte(l), &members) == nil { // unreadable: refetched, as MetaSeriesAll's
+			out = append(out, members...)
+		}
+	}
+	return out, nil
+}
+
 // SaveMetaSeries stores a series as fetched (ok again if it was gone).
 func (c *Catalog) SaveMetaSeries(ctx context.Context, r MetaSeriesRecord) error {
 	members, err := json.Marshal(r.Members)

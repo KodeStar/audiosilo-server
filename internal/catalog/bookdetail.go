@@ -61,7 +61,9 @@ type AdminBookDetail struct {
 	MatchQuery string `json:"match_query"`
 	// TitlePosition is the number players read from the book's title while it has
 	// none in its series and nobody cleared it, set by the api
-	// (meta.BookPosition); omitted for none. The book page says so, and offers to
+	// (meta.BookPosition); omitted for none, and for a book that is a work of the
+	// community series by its match or whole title, which is placed as that work.
+	// The book page says so, and offers to
 	// clear it (a blank series_index, Book.SeriesUnnumbered).
 	TitlePosition int `json:"title_position,omitempty"`
 	// SeriesUnnumbered is Book.SeriesUnnumbered, for the api to work
