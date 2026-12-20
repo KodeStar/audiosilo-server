@@ -207,7 +207,10 @@ func (s *Service) Push(ctx context.Context, who Reader, in Push) (bool, error) {
 // device; any other converts from its CFI exactly, else to its spine item's
 // start, else to the text at its fraction of the book: never a CFI, an empty or
 // an unresolved string (KOReader would jump to the book's start). The token's
-// seen version is then the place's (its next push's base).
+// seen version is then the place's (its next push's base). KOReader takes a
+// place no later than its own last page turn for an old one (by default it
+// doesn't go there), so the time answered is the row's, or just after the
+// token's last kept push when that is later (afterPush).
 //
 // A superseded document (KOReader opened a copy of the ebook made again since)
 // is only ever given its own copy's words, a push echoed. Anything converted
@@ -263,19 +266,33 @@ func (s *Service) Pull(ctx context.Context, who Reader, document string) (*Place
 	if place.Device == "" {
 		place.Device = DefaultDevice
 	}
-	if err := s.markSeen(ctx, who, ref, document, r.Version); err != nil {
+	row, err := s.cat.GetKosyncPlace(ctx, who.TokenID, ref)
+	if err != nil {
+		return nil, err
+	}
+	place.Timestamp = max(place.Timestamp, afterPush(row, r.Version))
+	if err := s.markSeen(ctx, who, ref, document, r.Version, row); err != nil {
 		return nil, err
 	}
 	return place, nil
 }
 
-// markSeen records the version a pull answered as the one the token's copy
-// (document) has seen, writing only when its row says otherwise.
-func (s *Service) markSeen(ctx context.Context, who Reader, ref catalog.Ref, document string, version int64) error {
-	row, err := s.cat.GetKosyncPlace(ctx, who.TokenID, ref)
-	if err != nil {
-		return err
+// afterPush is a Unix time just after the push the token's row (nil for none)
+// holds, when the place at version replaced it, else 0. The place was then
+// saved after that push, though its updated_at, the saving device's own time,
+// may say before (a slow clock: ResolvePlace applies a save that saw the row
+// whatever its time).
+func afterPush(row *catalog.KosyncPlace, version int64) int64 {
+	if row == nil || row.WroteVersion == 0 || row.WroteVersion >= version {
+		return 0
 	}
+	return unixOf(row.UpdatedAt) + 1
+}
+
+// markSeen records the version a pull answered as the one the token's copy
+// (document) has seen, writing only when its row (nil for none) says otherwise.
+func (s *Service) markSeen(ctx context.Context, who Reader, ref catalog.Ref, document string, version int64,
+	row *catalog.KosyncPlace) error {
 	if row != nil && row.SeenVersion == version && row.Document == document {
 		return nil
 	}

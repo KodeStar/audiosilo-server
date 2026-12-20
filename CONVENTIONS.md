@@ -361,7 +361,10 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   pull** gives KOReader its own XPointer back while the reading place is still that push (a place row of
   the owner's with that device id, `wrote_version` the place's version and the same document; the id
   without `koreader:`), else the place's CFI converted (exact, else its spine item's start, else its
-  progression as a position), else `{}`, never a CFI or an empty progress; an answered one then sets the
+  progression as a position), else `{}`, never a CFI or an empty progress; its `timestamp` is the row's
+  `updated_at`, or just after the token's last kept push when the place replaced that push but is dated before
+  it (`afterPush`, a slow clock, server#746: KOReader does not go to a place older than its last page turn);
+  an answered one then sets the
   token's `seen_version` and `document` (written only on a change; another copy's push in the row is
   dropped). **A superseded copy** (the document is not the partial MD5 of the file just opened,
   `kosync.Ebook.Document`, so from the moment the ebook is made again, before any scan) is never given a

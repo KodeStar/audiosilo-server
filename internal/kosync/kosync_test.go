@@ -249,6 +249,51 @@ func TestPushPull(t *testing.T) {
 	}
 }
 
+// A place saved over KOReader's push by a device whose clock is slow
+// (server#746) is answered as later than that push, not at that device's time:
+// KOReader would take it for older than its own last page turn, stay where it
+// is, and replace it with its next push. One dated later keeps its own time, as
+// does one a push since did not replace.
+func TestPullTimeIsAfterTheReplacedPush(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	save := func(at time.Time, pct float64, base int64) {
+		t.Helper()
+		kept, _, err := e.cat.SaveReadingProgress(t.Context(), e.ann, catalog.ReadingSave{
+			Ref: catalog.Ref{LibraryID: e.lib, Path: "A/Book"}, CFI: cfiParis, Progression: pct, DeviceID: "phone",
+			UpdatedAt: at.UTC().Format(time.RFC3339Nano), BaseVersion: &base})
+		if err != nil || kept.DeviceID != "phone" || kept.Progression != pct {
+			t.Fatalf("the phone's save: %+v %v", kept, err)
+		}
+	}
+	if !e.push(t, e.annReader(), doc, xEvils, 0.4) {
+		t.Fatal("setup push not stored")
+	}
+	pushed := unixOf(e.row(t).UpdatedAt)
+	slow := time.Now().Add(-10 * time.Minute)
+	save(slow, 0.52, 1)
+	for range 2 { // seen or not
+		if p := e.pull(t, e.annReader(), doc); p == nil || p.Progress != xParis || p.Timestamp != pushed+1 {
+			t.Fatalf("pull = %+v, want %s just after the push at %d", p, xParis, pushed)
+		}
+	}
+	// A push that was not kept came after the place: the row's own time.
+	if e.push(t, e.annReader(), doc, xForeign, 0.1) {
+		t.Fatal("a push that converts to nothing was stored")
+	}
+	if p := e.pull(t, e.annReader(), doc); p == nil || p.Timestamp != slow.Unix() {
+		t.Fatalf("after a push not kept: %+v, want %d", p, slow.Unix())
+	}
+	ahead := time.Now().Add(2 * time.Minute)
+	if !e.push(t, e.annReader(), doc, xEvils, 0.4) {
+		t.Fatal("the push after the pull was not stored")
+	}
+	save(ahead, 0.53, 3)
+	if p := e.pull(t, e.annReader(), doc); p == nil || p.Timestamp != ahead.Unix() {
+		t.Fatalf("a place dated later: %+v, want %d", p, ahead.Unix())
+	}
+}
+
 // server#748: a copy of the ebook made again since (KOReader still holds the
 // old file, so its document is superseded) is never given a position worked out
 // in the file the book has now, not even the chapter's start: the old file may
