@@ -422,6 +422,30 @@ func TestNextInSeriesByTitle(t *testing.T) {
 			}
 		})
 	}
+
+	// The series list holds the same places, with memberships alone, in scope.
+	for _, tc := range []struct {
+		scope       Scope
+		memberships bool
+		place       TitlePlace
+		want        []float64
+	}{
+		{all, true, byTitle, []float64{3, 5, 6, 7}},
+		{granted, true, byTitle, []float64{3, 5, 6, 7}}, // 5 by the range there
+		{Scope{LibraryID: lib.ID, Paths: []string{"S/3", "S/a, Book 6", "S/cleared, Book 4", "S/several, Book 4"}}, true, byTitle, []float64{3, 6}},
+		{all, true, nil, []float64{3, 5, 6}},
+		{all, false, byTitle, []float64{3, 5, 6}},
+		{Scope{LibraryID: lib.ID, Paths: []string{"S/3", "S/a, Book 6"}}, false, byTitle, []float64{3}},
+	} {
+		series, err := c.Series(ctx, lib.ID, &tc.scope, tc.memberships, tc.place)
+		if err != nil {
+			t.Fatal(err)
+		}
+		i := slices.IndexFunc(series, func(s SeriesCount) bool { return s.Name == "Saga" })
+		if i < 0 || !slices.Equal(series[i].Positions, tc.want) {
+			t.Errorf("Series(%+v, %v) = %+v, want Saga at %v", tc.scope, tc.memberships, series, tc.want)
+		}
+	}
 }
 
 // TestNextInSeriesNeverStepsBack: a later book in a lower-ranked series that sits

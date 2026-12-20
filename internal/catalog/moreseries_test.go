@@ -87,7 +87,7 @@ func TestMoreSeries(t *testing.T) {
 
 	counts := func(memberships bool) map[string][2]int {
 		t.Helper()
-		series, err := c.Series(ctx, lib.ID, nil, memberships)
+		series, err := c.Series(ctx, lib.ID, nil, memberships, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

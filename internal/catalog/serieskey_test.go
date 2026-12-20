@@ -81,7 +81,7 @@ func TestSeriesSpellingsAggregate(t *testing.T) {
 	t.Parallel()
 	c, ctx, lib := seedMonsters(t)
 	for _, memberships := range []bool{false, true} {
-		got, err := c.Series(ctx, lib, nil, memberships)
+		got, err := c.Series(ctx, lib, nil, memberships, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

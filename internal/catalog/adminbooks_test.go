@@ -536,7 +536,7 @@ func TestPeopleAggregate(t *testing.T) {
 func TestSeriesAggregate(t *testing.T) {
 	t.Parallel()
 	c, ctx, _, _ := seedAdminLibrary(t)
-	series, err := c.Series(ctx, 0, nil, false)
+	series, err := c.Series(ctx, 0, nil, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -578,7 +578,7 @@ func TestAggregatesScoped(t *testing.T) {
 		}
 	}
 
-	series, err := c.Series(ctx, libA, &Scope{LibraryID: libA, Paths: []string{"Sanderson/Mistborn/1", "Sanderson/Mistborn/4"}}, false)
+	series, err := c.Series(ctx, libA, &Scope{LibraryID: libA, Paths: []string{"Sanderson/Mistborn/1", "Sanderson/Mistborn/4"}}, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -586,7 +586,7 @@ func TestAggregatesScoped(t *testing.T) {
 	if !reflect.DeepEqual(series, wantS) {
 		t.Fatalf("scoped series = %+v", series)
 	}
-	series, _ = c.Series(ctx, libA, &Scope{LibraryID: libA, Paths: []string{"Herbert"}}, false)
+	series, _ = c.Series(ctx, libA, &Scope{LibraryID: libA, Paths: []string{"Herbert"}}, false, nil)
 	if series == nil || len(series) != 0 {
 		t.Fatalf("series outside the grant = %#v, want empty", series)
 	}

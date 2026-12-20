@@ -492,6 +492,45 @@ func TestNextByTitleWhereRailSays(t *testing.T) {
 	}
 }
 
+// TestSeriesPositionsByTitle: GET /libraries/{id}/series counts the numbers titles
+// give among positions, as the series page places them, for a client that asks for
+// memberships, of the books in the caller's grant; never a cleared one.
+func TestSeriesPositionsByTitle(t *testing.T) {
+	t.Parallel()
+	e := newSagaEnv(t, false,
+		&catalog.Book{RelPath: "Saga/1", Series: "Saga", SeriesIndex: 1},
+		&catalog.Book{RelPath: "Saga/2, Book 2", Series: "Saga"}, // outside the grant: another folder
+		&catalog.Book{RelPath: "Saga/2/Dusk, Book 3", Series: "Saga"},
+	)
+	positions := func(tok, query string) string {
+		t.Helper()
+		resp, body := e.do(t, "GET", "/api/v1/libraries/"+strconv.FormatInt(e.lib.ID, 10)+"/series"+query, tok, "")
+		var out struct {
+			Series []struct {
+				Positions json.RawMessage `json:"positions"`
+			} `json:"series"`
+		}
+		if err := json.Unmarshal([]byte(body), &out); err != nil || resp.StatusCode != http.StatusOK || len(out.Series) != 1 {
+			t.Fatalf("series = %d %s", resp.StatusCode, body)
+		}
+		return string(out.Series[0].Positions)
+	}
+	check := func(tok, query, want string) {
+		t.Helper()
+		if got := positions(tok, query); got != want {
+			t.Errorf("positions%s = %s, want %s", query, got, want)
+		}
+	}
+	check(e.adminTok, "?memberships=1", "[1,2,3]")
+	check(e.memberTok, "?memberships=1", "[1,3]")
+	check(e.adminTok, "", "[1]")
+	if err := e.cat.EditBook(t.Context(), e.lib.ID, "Saga/2, Book 2", catalog.BookEdit{
+		Set: map[string]string{catalog.FieldSeriesIndex: ""}}); err != nil {
+		t.Fatal(err)
+	}
+	check(e.adminTok, "?memberships=1", "[1,3]")
+}
+
 // TestMetaLocalWholeTitle: a book whose whole title is a rail entry's, number
 // included, is at that entry and not at its title's number, in /meta and /next,
 // only for a caller who can open it.

@@ -2893,7 +2893,8 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   aside; a name with no letter or number is its own key), so "He Who Fights With Monsters",
   "...with..." and "...WIth..." are one series and nothing fuzzier merges ("The Expanse" and
   "Expanse" stay two). `catalog.Series` groups by it (counts, positions, lengths and authors
-  merged; `SeriesList` and `normalizeMoreSeries` keep a series once however a list spells it again) and names the group `seriesName`: the spelling its
+  merged; with `memberships=1` the player's list counts the numbers titles give among `positions` too (`TitlePlace`,
+  server#733; the console's doesn't); `SeriesList` and `normalizeMoreSeries` keep a series once however a list spells it again) and names the group `seriesName`: the spelling its
   matched books use most, else the most books', ties alphabetical. **The key is stored**
   (migration 0041): `refreshEffective` writes `books.series_key` (`seriesKey`, '' for no
   series; index `idx_books_series_key (library_id, series_key, series, series_index)`, which

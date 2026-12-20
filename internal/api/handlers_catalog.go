@@ -331,7 +331,7 @@ func (a *API) handleAdminSeries(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	series, err := a.cat.Series(r.Context(), libID, nil, true)
+	series, err := a.cat.Series(r.Context(), libID, nil, true, nil)
 	if err != nil {
 		a.writeCatalogError(w, err, "admin series aggregate failed", "could not list series")
 		return
