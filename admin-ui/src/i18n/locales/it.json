@@ -676,6 +676,7 @@
   "book.revert.undone": "{{field}} ripristinato com'era",
   "book.revert.failed": "{{field}} non è stato ripristinato",
   "book.revert.undoFailed": "{{field}} non è stato riportato com'era",
+  "book.revert.changedSince": "È stato modificato di nuovo nel frattempo, quindi quella modifica è rimasta.",
   "book.titleNumber.hint": "I lettori lo mostrano come libro {{number}}, in base al titolo.",
   "book.titleNumber.clear": "Nessun numero",
   "book.titleNumber.cleared": "Numero nella serie rimosso",

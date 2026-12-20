@@ -442,10 +442,12 @@ describe('book page', () => {
       source: 'tag',
       locked: false,
     };
+    let saved = detail;
     const calls = mockFetch(
       routes(detail, {
+        'GET /admin/libraries/1/book': () => ({ body: saved }),
         'PATCH /admin/libraries/1/book': (req) => ({
-          body: (req.body as BookEditRequest).revert ? reverted : detail,
+          body: (saved = (req.body as BookEditRequest).revert ? reverted : detail),
         }),
       }),
     );
@@ -475,10 +477,12 @@ describe('book page', () => {
     const cleared = structuredClone(detail);
     cleared.fields.series_index = { ...empty, source: 'edited', locked: true };
     delete cleared.title_position;
+    let saved = detail;
     const calls = mockFetch(
       routes(detail, {
+        'GET /admin/libraries/1/book': () => ({ body: saved }),
         'PATCH /admin/libraries/1/book': (req) => ({
-          body: (req.body as BookEditRequest).revert ? detail : cleared,
+          body: (saved = (req.body as BookEditRequest).revert ? detail : cleared),
         }),
       }),
     );
@@ -497,6 +501,35 @@ describe('book page', () => {
       { set: { series_index: '' } },
       { revert: ['series_index'] },
     ]);
+  });
+
+  it('undoes nothing of a series number edited again since it was cleared', async () => {
+    const detail = bookDetail();
+    const empty = { value: '', source: '', scanned: '', locked: false } as const;
+    detail.fields.series_index = { ...empty };
+    detail.title_position = 8;
+    const at = (value: string) => {
+      const d = structuredClone(detail);
+      d.fields.series_index = { ...empty, value, source: 'edited', locked: true };
+      delete d.title_position;
+      return d;
+    };
+    let saved = detail;
+    const calls = mockFetch(
+      routes(detail, {
+        'GET /admin/libraries/1/book': () => ({ body: saved }),
+        'PATCH /admin/libraries/1/book': () => ({ body: (saved = at('')) }),
+      }),
+    );
+    renderApp(URL);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'No number' }));
+    expect(await screen.findByText('Series number cleared')).toBeInTheDocument();
+    saved = at('3'); // another admin's
+    await user.click(screen.getByRole('button', { name: 'Undo' }));
+    expect(await screen.findByText("Series number wasn't restored")).toBeInTheDocument();
+    await waitFor(() => expect(row('Series number')).toHaveTextContent('3'));
+    expect(patches(calls).map((c) => c.body)).toEqual([{ set: { series_index: '' } }]);
   });
 
   it('says nothing of the title while the series number is being changed', async () => {

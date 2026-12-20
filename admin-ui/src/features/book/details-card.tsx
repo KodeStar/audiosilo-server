@@ -22,7 +22,7 @@ import { toastError } from '@/lib/errors';
 import { encodeLabels, parseLabels } from '@/lib/labels';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
-import { displayValue, shownValue, undoRequest, type Drafts } from './book-model';
+import { changedSince, displayValue, shownValue, undoRequest, type Drafts } from './book-model';
 
 /** How much of a value a toast quotes. */
 const QUOTE = 60;
@@ -56,11 +56,20 @@ export function DetailsCard({
     after: Record<OverrideField, FieldValue>,
   ) => {
     const label = t(`book.field.${field}`);
+    const request = undoRequest(field, before, after);
     try {
-      settleBookEdit(
-        qc,
-        await api.editBook(b.library_id, b.path, undoRequest(field, before, after)),
-      );
+      // The toast outlives the change: an edit made since is never undone with it.
+      const now = await api.adminBook(b.library_id, b.path);
+      if (changedSince(request, after, now.fields)) {
+        settleBookEdit(qc, now);
+        toast.add({
+          title: t('book.revert.undoFailed', { field: label }),
+          description: t('book.revert.changedSince'),
+          type: 'error',
+        });
+        return;
+      }
+      settleBookEdit(qc, await api.editBook(b.library_id, b.path, request));
       toast.add({ title: t('book.revert.undone', { field: label }), type: 'success' });
     } catch (err) {
       toastError(t('book.revert.undoFailed', { field: label }), err);

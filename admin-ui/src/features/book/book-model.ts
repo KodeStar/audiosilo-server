@@ -346,6 +346,25 @@ export function undoRequest(
   return request;
 }
 
+/**
+ * Whether a field that undoing a change would write (request: undoRequest) is no
+ * longer as the change left it (after): edited again since, here or by another
+ * admin, so the undo would take that edit back instead.
+ */
+export function changedSince(
+  request: BookEditRequest,
+  after: Record<OverrideField, FieldValue>,
+  now: Record<OverrideField, FieldValue>,
+): boolean {
+  const fields = [...Object.keys(request.set ?? {}), ...(request.revert ?? [])] as OverrideField[];
+  return fields.some(
+    (f) =>
+      now[f].value !== after[f].value ||
+      now[f].source !== after[f].source ||
+      now[f].locked !== after[f].locked,
+  );
+}
+
 // ---- files and chapters ----
 
 /** A file's name as shown under its book: the part after the book's folder. */
