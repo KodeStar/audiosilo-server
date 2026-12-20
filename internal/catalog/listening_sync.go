@@ -1127,16 +1127,19 @@ func nameAudibleDevice(ctx context.Context, tx *sql.Tx, userID int64, key Ref, d
 // as sent is a version this device saw (above 0, at most the row's), the row is
 // not finished, no other device's Stay holds it at a version above that base,
 // no explicit non-listening write (editVersion, explicitWriteSet) came after
-// that base, and either the row is the very version the Stay answered (nothing
-// was written since, so a row dated later says only that a clock is wrong:
-// server#746) or its time is no more than staySlack after the Stay's end:
-// listening that went on longer after the Stay, or a Stay made offline long
-// ago, is not beaten. The row's time is its updated_at, which never moves back
-// and is never before its device's last span end (writePlace, finish), not
-// that end (span_at): a place that ended long ago and was applied over newer
-// listening (a late backlog further on, an Audible place) leaves span_at old
-// on a row heard since, which an old Stay must not beat. A PUT is an old app's
-// listening, not an edit, so only its time counts.
+// that base, and either the row is the very version the Stay answered, written
+// by another device (nothing was written since, so a row dated later says only
+// that a clock is wrong: server#746), or its time is no more than staySlack
+// after the Stay's end: listening that went on longer after the Stay, or a Stay
+// made offline long ago, is not beaten. On this device's own row its base is
+// not taken at its word (ResolvePlace): a Stay on the row's version is measured
+// from the end of the device's own last span there (chainOf), which another
+// device's clock never dated. Otherwise the row's time is its updated_at, which
+// never moves back and is never before its device's last span end (writePlace,
+// finish), not that end (span_at): a place that ended long ago and was applied
+// over newer listening (a late backlog further on, an Audible place) leaves
+// span_at old on a row heard since, which an old Stay must not beat. A PUT is an
+// old app's listening, not an edit, so only its time counts.
 func (s *syncRun) staysWin(p syncPrepared, stored *syncRow) bool {
 	sent := p.ev.BaseVersion
 	switch {
@@ -1146,10 +1149,14 @@ func (s *syncRun) staysWin(p syncPrepared, stored *syncRow) bool {
 		return false
 	case stored.editVersion.Valid && stored.editVersion.Int64 > *sent:
 		return false
-	case *sent == stored.version:
+	case *sent == stored.version && stored.deviceID != s.b.DeviceID:
 		return true
 	}
-	t, ok := ParseStamp(stored.updatedAt)
+	rowAt := stored.updatedAt
+	if chainAt, chained := s.chainOf(stored); chained && *sent == stored.version {
+		rowAt = chainAt
+	}
+	t, ok := ParseStamp(rowAt)
 	return ok && !t.After(p.ended.Add(staySlack))
 }
 

@@ -6010,8 +6010,9 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   the row's version, the row is not finished, no other device's Stay holds the row at a version above that base, no
   explicit non-listening write came after that base (`progress.edit_version`: the version an `EditProgress`, an
   import's apply or undo (`progressUpsert`), a move or join (`carryProgress`) or a sync finish or unfinish wrote;
-  `explicitWriteSet`), and either its base is the row's version (nothing was written since, so a row dated
-  later is a clock's fault, server#746) or the row's time (`updated_at`, never `span_at`: an old place applied over newer listening,
+  `explicitWriteSet`), and either its base is the version of a row another device wrote (nothing was written
+  since, so a row dated later is a clock's fault, server#746; on the device's own row it is measured from its
+  chain's end, `chainOf`) or the row's time (`updated_at`, never `span_at`: an old place applied over newer listening,
   a late backlog further on or an Audible place, keeps the later `updated_at`) is no more than `staySlack`
   (2 min) after the Stay's corrected end; otherwise it resolves as a `jump`. A `PUT` is an old app's listening, not
   an edit: it sets no `edit_version`, so a PUT since the offer does not stop a Stay (only its time counts). **S2**

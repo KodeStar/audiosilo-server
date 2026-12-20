@@ -79,6 +79,27 @@ func TestSyncStayOnARowDatedAhead(t *testing.T) {
 	}
 }
 
+// The row's own device's Stay is not taken at its base's word: one made long
+// before its last span is a plain jump, older than that span, though its base is
+// the row's version. One made after it wins, also on a row that kept the later
+// time of another device's fast clock.
+func TestSyncStayOnItsOwnRow(t *testing.T) {
+	t.Parallel()
+	f := newSyncFixture(t)
+	wantResult(t, f.syncOne(t, "phone", f.listen("resume", 5000, 6000, 0, base(0))), statusApplied, "")
+	wantResult(t, f.syncOne(t, "phone", f.stay(1000, 30*time.Minute, base(1))), statusNotApplied, reasonOlder)
+	if p := f.progress(t); p.Position != 6000 || p.Version != 1 || f.stayVersion(t, f.book) != 0 {
+		t.Fatalf("after the old Stay: %+v stay %d", p, f.stayVersion(t, f.book))
+	}
+
+	g := aheadFixture(t)
+	wantResult(t, g.syncOne(t, "phone", g.listen("moved_back", 12000, 12010, 20*time.Second, base(1))), statusApplied, "")
+	wantResult(t, g.syncOne(t, "phone", g.stay(12010, 0, base(2))), statusApplied, "")
+	if p := g.progress(t); p.Position != 12010 || g.stayVersion(t, g.book) != 3 {
+		t.Fatalf("after the Stay on the row dated ahead: %+v stay %d", p, g.stayVersion(t, g.book))
+	}
+}
+
 // A version names one write, or a base could name a place its device never
 // saw: an app's PUT sending the version it last read (as the API says to) is
 // stored above it, so the phone that had seen that version diverges from the
