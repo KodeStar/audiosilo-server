@@ -654,21 +654,6 @@ func TestDropUnansweredDropsTheDiscsAboveIt(t *testing.T) {
 	}
 }
 
-// stuckEntry is a folder entry on a share that stopped answering: its info
-// never comes (the Lstat a listing leaves to DirEntry.Info) until released.
-type stuckEntry struct {
-	name    string
-	release <-chan struct{}
-}
-
-func (e stuckEntry) Name() string      { return e.name }
-func (e stuckEntry) IsDir() bool       { return false }
-func (e stuckEntry) Type() fs.FileMode { return 0 }
-func (e stuckEntry) Info() (fs.FileInfo, error) {
-	<-e.release
-	return nil, syscall.EIO
-}
-
 // The walk's look at a book's ebook (an entry's info, which may be a round trip)
 // gives up on a share that stopped answering (server#510): the book's candidate
 // is Unread, never none, so what is stored stays and the problem is noted, and
@@ -676,21 +661,25 @@ func (e stuckEntry) Info() (fs.FileInfo, error) {
 // the held folder a mount of its own.
 func TestEbooksOfWalkGivesUpOnAHeldShare(t *testing.T) {
 	root := t.TempDir()
-	writeFile(t, root, "Fine/Fine.epub", []byte("x"))
-	fine, err := os.ReadDir(filepath.Join(root, "Fine"))
-	if err != nil {
-		t.Fatal(err)
+	listed := func(folder string) []fs.DirEntry {
+		t.Helper()
+		entries, err := os.ReadDir(filepath.Join(root, folder))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return entries
 	}
-	stuck := make(chan struct{})
-	t.Cleanup(func() { close(stuck) })
+	writeFile(t, root, "Fine/Fine.epub", []byte("x"))
+	writeFile(t, root, "Stuck/One.epub", []byte("x"))
+	fine, stuck := listed("Fine"), listed("Stuck")
 	t.Cleanup(metadata.HoldOpensForTests(filepath.Join(root, "Stuck")))
 	books := []*catalog.Book{{RelPath: "Stuck", IsFolder: true}, {RelPath: "Stuck/One.m4b"}, {RelPath: "Fine", IsFolder: true}}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		ebooksOfWalk(t.Context(), catalog.Library{Root: root}, books, map[string][]fs.DirEntry{
-			"Stuck": {stuckEntry{"One.epub", stuck}}, "Fine": fine,
-		}, testwait.Scaled(50*time.Millisecond))
+			"Stuck": stuck, "Fine": fine,
+		}, 2, testwait.Scaled(50*time.Millisecond))
 	}()
 	select {
 	case <-done:
@@ -708,6 +697,26 @@ func TestEbooksOfWalkGivesUpOnAHeldShare(t *testing.T) {
 	}
 	if b := books[2]; b.EbookFile.Path != "Fine/Fine.epub" || b.EbookFile.Unread {
 		t.Errorf("the healthy book's ebook = %+v", b.EbookFile)
+	}
+}
+
+// A scan cancelled before the ebook looks leaves every candidate Unread, never
+// "none", which would drop what is stored.
+func TestEbooksOfWalkCancelledKnowsNothing(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, root, "Book/Book.epub", []byte("x"))
+	listed, err := os.ReadDir(filepath.Join(root, "Book"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	books := []*catalog.Book{{RelPath: "Book", IsFolder: true}, {RelPath: "Book/Book.m4b"}}
+	ebooksOfWalk(ctx, catalog.Library{Root: root}, books, map[string][]fs.DirEntry{"Book": listed}, 1, time.Minute)
+	for _, b := range books {
+		if !b.EbookFile.Unread {
+			t.Errorf("%s: %+v, want Unread", b.RelPath, b.EbookFile)
+		}
 	}
 }
 

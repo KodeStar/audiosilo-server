@@ -351,7 +351,7 @@ func (s *Scanner) Scan(ctx context.Context, lib catalog.Library) (_ *ScanResult,
 	if err != nil {
 		return res, err
 	}
-	ebooksOfWalk(ctx, lib, books, epubs, s.probeTimeout)
+	ebooksOfWalk(ctx, lib, books, epubs, s.walkWidth(), s.probeTimeout)
 	res.Books = len(books)
 	rl.add("info", "discovered", func(e *catalog.RunEvent) { e.Count = len(books) })
 	s.log.Info("discovery complete; indexing", "library", lib.Name, "books", len(books))
@@ -1821,14 +1821,20 @@ func discoverAuto(ctx context.Context, lib catalog.Library, overrides map[string
 // once per book.
 //
 // Each book's looks (an entry's info, a link's way to its target) are one
-// metadata.Bounded call under ctx, given up on after timeout: on a share that
-// stopped answering the candidate is Unread (GaveUp at the first entry), so what
-// is stored for the book stays (checkEbook). The mount's cap bounds what a whole
-// library there waits.
-func ebooksOfWalk(ctx context.Context, lib catalog.Library, books []*catalog.Book, epubs map[string][]fs.DirEntry, timeout time.Duration) {
+// metadata.Bounded call under ctx, width books at a time, given up on after
+// timeout: on a share that stopped answering the candidate is Unread (GaveUp at
+// the first entry), so what is stored for the book stays (checkEbook), as it is
+// for a book ctx ended before. The mount's cap bounds what a whole library there
+// waits.
+func ebooksOfWalk(ctx context.Context, lib catalog.Library, books []*catalog.Book, epubs map[string][]fs.DirEntry, width int, timeout time.Duration) {
 	if len(epubs) == 0 {
 		return
 	}
+	type look struct {
+		book   *catalog.Book
+		listed []fs.DirEntry
+	}
+	var looks []look
 	named := map[string]map[string][]fs.DirEntry{} // folder -> ebookNameKey -> entries
 	for _, b := range books {
 		dir := sidecarDir(b.RelPath, b.IsFolder)
@@ -1850,16 +1856,20 @@ func ebooksOfWalk(ctx context.Context, lib catalog.Library, books []*catalog.Boo
 				continue
 			}
 		}
+		b.EbookFile = catalog.EbookReading{Path: path.Join(dir, listed[0].Name()), Unread: true} // until looked at
+		looks = append(looks, look{b, listed})
+	}
+	pool.Each(ctx, min(width, len(looks)), looks, func() bool { return true }, func(l *look) {
 		// Copies: a call given up on may still run once the scan goes on.
-		relPath, folder, at := b.RelPath, b.IsFolder, path.Join(dir, listed[0].Name())
+		relPath, folder, listed, at := l.book.RelPath, l.book.IsFolder, l.listed, l.book.EbookFile.Path
 		found, err := metadata.LookBounded(ctx, absOf(lib, at), timeout, func() (catalog.EbookReading, error) {
 			return ebookCandidate(lib.Root, relPath, folder, listed), nil
 		})
 		if err != nil {
 			found = catalog.EbookReading{Path: at, Unread: true, GaveUp: err}
 		}
-		b.EbookFile = found
-	}
+		l.book.EbookFile = found
+	})
 }
 
 // dropUnanswered drops from dirs (audioDirs') the folders a look was given up on

@@ -2287,7 +2287,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   folder, `feed.json`, the listing and each entry's info, the publish barriers, a chapter attachment), so a
   share that stops answering mid-scan leaves its shows unread and the run partial
   (`TestPodcastScanBoundsAShowsLooks`). So are the walk's look at each book's ebook (`ebooksOfWalk`: one call a
-  book, given up on as `EbookReading.Unread` with its error in `GaveUp`, so the stored ebook stays and
+  book, `walkWidth` at a time, given up on as `EbookReading.Unread` with its error in `GaveUp`, so the stored ebook stays and
   the file is noted), the estimate's (`BookEbook`, ok false for not known) and the folder override's join
   (server#510). `OpenPodcast`'s looks stay plain inside its one bounded call.
 - **Move-tracking**: the scanner fingerprints files; when a path vanishes and a
