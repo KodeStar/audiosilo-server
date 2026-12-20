@@ -316,8 +316,9 @@ func TestPushSupersededCopy(t *testing.T) {
 // What a token saw, it saw in one copy: the place pulled into the current copy
 // was never shown in the old one beside it, so the old one's push diverges and
 // the further place stays; the current copy's own, after its pull, goes back
-// on purpose, within the chapter too. A current copy that has not pulled the
-// place can't take it back within its chapter either.
+// on purpose, within the chapter too, the old one's refused push in between
+// taking nothing it saw. A current copy that has not pulled the place can't take
+// it back within its chapter either.
 func TestPushSeenPerCopy(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -334,8 +335,8 @@ func TestPushSeenPerCopy(t *testing.T) {
 	if r := e.place(t); r.CFI != cfiEvils {
 		t.Fatalf("after the old copy's push: %+v", r)
 	}
-	if p := e.pull(t, e.annReader(), doc); p == nil || p.Progress != xEvils {
-		t.Fatalf("the current copy's pull again = %+v", p)
+	if row := e.row(t); row == nil || row.Document != doc || row.SeenVersion != 1 {
+		t.Fatalf("the current copy's row after the old one's refused push: %+v", row)
 	}
 	if !e.push(t, e.annReader(), doc, xEarlier, 0.38) {
 		t.Fatal("the current copy going back within the chapter it saw was not stored")

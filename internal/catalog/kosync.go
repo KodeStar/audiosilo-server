@@ -25,8 +25,8 @@ type KosyncPlace struct {
 	TokenID int64
 	Ref
 	// Document is the copy of the ebook (KOReader's id of the file) the row is
-	// about: the one last pushed or pulled. Progress and both versions are that
-	// copy's alone.
+	// about: the one last pulled, or pushed (a push not kept never takes the row
+	// from another copy). Progress and both versions are that copy's alone.
 	Document   string
 	Device     string
 	DeviceID   string // KOReader's own id, without KoreaderDevicePrefix
@@ -119,7 +119,9 @@ type KosyncPush struct {
 // Either way the token's row then holds the push verbatim, WroteVersion the
 // version stored if the push was kept (else 0), and SeenVersion that version
 // when kept (else unchanged: KOReader never reads a push's answer, so a place it
-// was not told about is not one it saw).
+// was not told about is not one it saw). Except a push not kept over a row about
+// another Document, which is left as it is: nothing of that push is read again
+// (no echo, no base), and the other copy still needs the version it saw.
 func (c *Catalog) SaveKosyncPush(ctx context.Context, userID int64, in KosyncPush) (bool, error) {
 	var stored bool
 	err := c.db.WithUserStateTx(ctx, "SaveKosyncPush", func(tx *sql.Tx) error {
@@ -150,6 +152,9 @@ func (c *Catalog) SaveKosyncPush(ctx context.Context, userID int64, in KosyncPus
 			if applied {
 				wrote, seen, stored = kept.Version, kept.Version, true
 			}
+		}
+		if !stored && prev != nil && prev.Document != in.Document {
+			return nil
 		}
 		_, err = tx.ExecContext(ctx,
 			`INSERT INTO kosync_places(token_id, library_id, rel_path, document, device, device_id, progress, percentage,

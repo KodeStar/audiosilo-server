@@ -355,7 +355,8 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   another device wrote it (`behindInChapter`, server#748): a place that only resolves to its chapter's start
   still carries KOReader's own percentage, so the rule would take it for further on. Either way the
   token's `kosync_places` row keeps KOReader's words (progress, percentage, device); `wrote_version` and
-  `seen_version` advance only when the push was applied (KOReader never reads the PUT's answer). **A
+  `seen_version` advance only when the push was applied (KOReader never reads the PUT's answer), and a push
+  not applied leaves a row about another copy as it is (that copy keeps its base). **A
   pull** gives KOReader its own XPointer back while the reading place is still that push (a place row of
   the owner's with that device id, `wrote_version` the place's version and the same document; the id
   without `koreader:`), else the place's CFI converted (exact, else its spine item's start, else its
