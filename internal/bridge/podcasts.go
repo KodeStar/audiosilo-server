@@ -505,21 +505,55 @@ func (s *Service) Subscribe(ctx context.Context, r SubscribeRequest) (*Job, bool
 			return nil, false, ErrNoNewRequest
 		}
 	}
+	var j *Job
+	var created bool
+	err = s.withSecretFlow(ctx, func(ended *expiry) error {
+		var err error
+		j, created, *ended, err = s.enqueueChecked(ctx, nj)
+		if err == nil && private {
+			if s.beforeSecretHeld != nil {
+				s.beforeSecretHeld(j)
+			}
+			s.secretMu.Lock()
+			s.privateURLs[j.ID] = norm
+			s.secretMu.Unlock()
+			s.dropIfEnded(ctx, j.ID)
+		}
+		return err
+	})
+	return j, created, err
+}
+
+// withSecretFlow runs fn holding secretFlowMu, then, with it let go, settles what
+// fn's committed transactions ended (which it adds to ended), whatever fn itself
+// came to: they have committed, and a job's end is reported once. Each end's fold
+// has a budget of its own (foldContext), which a claim or a follow must not wait
+// behind. Reporting late loses nothing: the jobs have ended, so none can be
+// adopted or claimed meanwhile, and reportEnded drops a private URL whenever it
+// runs (Subscribe's dropIfEnded covers one stored in between).
+func (s *Service) withSecretFlow(ctx context.Context, fn func(ended *expiry) error) error {
 	var ended expiry
-	defer func() { s.settle(ctx, ended) }() // once the lock below is let go
+	defer func() { s.settle(ctx, ended) }() // deferred first, so run after the unlock
 	s.secretFlowMu.Lock()
 	defer s.secretFlowMu.Unlock()
-	j, created, ended, err := s.enqueueChecked(ctx, nj)
-	if err == nil && private {
-		if s.beforeSecretHeld != nil {
-			s.beforeSecretHeld(j)
+	return fn(&ended)
+}
+
+// endRequests is one transaction of withSecretFlow that ends follow requests:
+// end's, reported once it has committed.
+func (s *Service) endRequests(ctx context.Context, label string, end func(*sql.Tx) ([]transition, error)) error {
+	return s.withSecretFlow(ctx, func(ended *expiry) error {
+		var failed []transition
+		err := s.db.WithTx(ctx, label, func(tx *sql.Tx) error {
+			var err error
+			failed, err = end(tx)
+			return err
+		})
+		if err == nil {
+			ended.failed = failed
 		}
-		s.secretMu.Lock()
-		s.privateURLs[j.ID] = norm
-		s.secretMu.Unlock()
-		s.dropIfEnded(ctx, j.ID)
-	}
-	return j, created, err
+		return err
+	})
 }
 
 // dropIfEnded lets go of the private URL just stored for job id when the job has
@@ -645,30 +679,16 @@ func (s *Service) PruneSecrets(ctx context.Context) error {
 }
 
 // ExpirePrivateRequests also runs before claims. It never hands out a private
-// subscription whose credential was lost during a server restart. The requests
-// it ended are reported once the lock is let go (expireOfflineSubscribes says why
-// that loses nothing).
+// subscription whose credential was lost during a server restart.
 func (s *Service) ExpirePrivateRequests(ctx context.Context) error {
-	var ended []Job
-	s.secretFlowMu.Lock()
-	err := s.db.WithTx(ctx, "bridge.expirePrivate", func(tx *sql.Tx) error {
-		var err error
-		ended, err = s.expirePrivateTx(ctx, tx, s.ts())
-		return err
+	return s.endRequests(ctx, "bridge.expirePrivate", func(tx *sql.Tx) ([]transition, error) {
+		return s.expirePrivateTx(ctx, tx, s.ts())
 	})
-	s.secretFlowMu.Unlock()
-	if err != nil {
-		return err
-	}
-	for _, j := range ended {
-		s.report(ctx, &j, StateQueued, "")
-	}
-	return nil
 }
 
 // expirePrivateTx follows lease expiry in the claim transaction too: a lease
 // requeued after a restart must fail before nextQueued can hand it out.
-func (s *Service) expirePrivateTx(ctx context.Context, tx *sql.Tx, now string) ([]Job, error) {
+func (s *Service) expirePrivateTx(ctx context.Context, tx *sql.Tx, now string) ([]transition, error) {
 	queued, err := s.lostPrivateRequests(ctx, tx)
 	if err != nil {
 		return nil, err
@@ -676,14 +696,14 @@ func (s *Service) expirePrivateTx(ctx context.Context, tx *sql.Tx, now string) (
 	return expireRequestsTx(ctx, tx, queued, now, "The follow request expired. Follow the feed again.")
 }
 
-// expireRequestsTx fails the follow requests ids (code request_expired, which
+// expireRequestsTx fails the queued follow requests ids (code request_expired, which
 // the player reads as "follow again") with message, and returns them as ended.
-func expireRequestsTx(ctx context.Context, tx *sql.Tx, ids []int64, now, message string) ([]Job, error) {
+func expireRequestsTx(ctx context.Context, tx *sql.Tx, ids []int64, now, message string) ([]transition, error) {
 	result, err := json.Marshal(FetchError{Code: "request_expired", Message: message})
 	if err != nil {
 		return nil, err
 	}
-	ended := []Job{}
+	ended := make([]transition, 0, len(ids))
 	for _, id := range ids {
 		if _, err := tx.ExecContext(ctx, `UPDATE bridge_jobs SET state='failed',error=?1,result=?2,finished_at=?3,updated_at=?3 WHERE id=?4`, message, string(result), now, id); err != nil {
 			return nil, err
@@ -692,7 +712,7 @@ func expireRequestsTx(ctx context.Context, tx *sql.Tx, ids []int64, now, message
 		if err != nil {
 			return nil, err
 		}
-		ended = append(ended, *got)
+		ended = append(ended, transition{job: got, from: StateQueued})
 	}
 	return ended, nil
 }
@@ -725,35 +745,19 @@ func (s *Service) expireOfflineSubscribes(ctx context.Context) error {
 	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 `+offlineSubscribesSQL+`)`).Scan(&queued); err != nil || !queued {
 		return err
 	}
-	var ended []Job
-	s.secretFlowMu.Lock()
-	err = s.db.WithTx(ctx, "bridge.expireOffline", func(tx *sql.Tx) error {
+	return s.endRequests(ctx, "bridge.expireOffline", func(tx *sql.Tx) ([]transition, error) {
 		// The heartbeat again, in the transaction: one saved since the cached
 		// read keeps every request.
 		h, err := readHeartbeat(ctx, tx)
 		if err != nil || !offline(h) {
-			return err
+			return nil, err
 		}
 		ids, err := queryIDs(ctx, tx, `SELECT id `+offlineSubscribesSQL)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		ended, err = expireRequestsTx(ctx, tx, ids, s.ts(), offlineRequestMessage)
-		return err
+		return expireRequestsTx(ctx, tx, ids, s.ts(), offlineRequestMessage)
 	})
-	s.secretFlowMu.Unlock()
-	if err != nil {
-		return err
-	}
-	// Reported once the lock is let go: each end's fold has a budget of its own
-	// (foldContext), which a claim or a follow must not wait behind. The
-	// requests have ended, so none can be adopted or claimed meanwhile, and
-	// reportEnded drops a private URL whenever it runs (Subscribe's dropIfEnded
-	// covers one stored in between).
-	for _, j := range ended {
-		s.report(ctx, &j, StateQueued, "")
-	}
-	return nil
 }
 
 // offlineLasted records one sighting of the Bridge (offline or not) and reports
@@ -1146,36 +1150,27 @@ func paramsUnreadReason(kind string) string {
 // claimSecret claims the next job, a private podcast.subscribe with its feed
 // URL put back from memory, under secretFlowMu. A podcast.subscribe whose
 // params can't be read comes back as stored, flagged (ParamsUnreadable), for
-// claimPriority to end outside the lock. What the claim's transactions ended is
-// settled once the lock is let go, whatever the claim itself came to: they have
-// committed, and a job's end is reported once (a fold has a budget of its own,
-// foldContext, which a follow must not wait behind).
-func (s *Service) claimSecret(ctx context.Context, token int64, kinds []string, opt ClaimOptions) (*Job, error) {
-	var ended []expiry
-	defer func() {
-		for _, e := range ended {
-			s.settle(ctx, e)
+// claimPriority to end outside the lock.
+func (s *Service) claimSecret(ctx context.Context, token int64, kinds []string, opt ClaimOptions) (j *Job, err error) {
+	err = s.withSecretFlow(ctx, func(ended *expiry) error {
+		if j, err = s.claimStored(ctx, token, kinds, opt, ended); err != nil || j == nil {
+			return err
 		}
-	}()
-	s.secretFlowMu.Lock()
-	defer s.secretFlowMu.Unlock()
-	j, err := s.claimStored(ctx, token, kinds, opt, &ended)
-	if err != nil || j == nil {
-		return j, err
-	}
-	if j.Kind == KindPodcastSubscribe {
-		var p SubscribeParams
-		if err := json.Unmarshal(j.Params, &p); err != nil {
-			j.ParamsUnreadable = true
-			return j, nil
+		if j.Kind == KindPodcastSubscribe {
+			var p SubscribeParams
+			if err := json.Unmarshal(j.Params, &p); err != nil {
+				j.ParamsUnreadable = true
+				return nil
+			}
+			if p.Private {
+				s.secretMu.Lock()
+				p.FeedURL = s.privateURLs[j.ID]
+				s.secretMu.Unlock()
+				j.Params, err = json.Marshal(p)
+			}
 		}
-		if p.Private {
-			s.secretMu.Lock()
-			p.FeedURL = s.privateURLs[j.ID]
-			s.secretMu.Unlock()
-			j.Params, err = json.Marshal(p)
-		}
-	}
+		return err
+	})
 	return j, err
 }
 
