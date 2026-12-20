@@ -415,12 +415,15 @@ func (a *API) writeBookPage(w http.ResponseWriter, r *http.Request, lib *catalog
 }
 
 // placedByWork reports whether the book of page d, which its title numbers
-// (TitlePosition), is a work of its community series: the one it is matched to, or
-// the one of its whole title (meta.WholeTitleWork: "The Lion Mistress: Book 3" is
-// number 7). Players show it at that work's place (/meta's `local`), which
-// clearing the number doesn't move. Only as the upcoming job last read the series
-// (catalog.SeriesMembersOf): the page asks the community service nothing.
+// (TitlePosition), is a work of its community series: by its work id, or its whole
+// title (meta.RailPlaces: "The Lion Mistress: Book 3" is number 7). Players show it
+// at that work's place (/meta's `local`), which clearing the number doesn't move.
+// Only as the upcoming job last read the series (catalog.SeriesMembersOf): the page
+// asks the community service nothing.
 func (a *API) placedByWork(ctx context.Context, libraryID int64, d *catalog.AdminBookDetail) bool {
+	if !a.metadataOn() {
+		return false // no rail to place it
+	}
 	members, err := a.cat.SeriesMembersOf(ctx, libraryID, d.Book.Series)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -428,14 +431,12 @@ func (a *API) placedByWork(ctx context.Context, libraryID int64, d *catalog.Admi
 		}
 		return false
 	}
-	titles := meta.TitledWorks{}
+	var places meta.RailPlaces
 	for _, m := range members {
-		if d.CommunityMatch != nil && m.WorkID == d.CommunityMatch.WorkID {
-			return true
-		}
-		titles.Add(m.WorkID, m.Title, m.Position)
+		places.Add(m.WorkID, m.Title, m.Position)
 	}
-	return meta.WholeTitleWork(titles.Of(d.Book.Title), float64(d.TitlePosition)) != ""
+	_, ok := places.At(d.WorkID, d.Book.Title, float64(d.TitlePosition))
+	return ok
 }
 
 // adminRemuxes marks the book page's MP3-in-Matroska files while they are

@@ -303,6 +303,7 @@ func TestRailPlaces(t *testing.T) {
 		{"Eburosi Chronicles", "one", "Saga, Book 3", 3, 1, 0},
 		{"Eburosi Chronicles", "pair", "Saga, Book 3", 3, 8, 9},
 		{"Eburosi Chronicles", "unlisted", "Saga, Book 3", 3, 3, 0},
+		{"Eburosi Chronicles", "unlisted", "The Lion Mistress: Book 3", 3, 3, 0}, // known to be another
 		{"Eburosi Chronicles", "", "The Dragon Mistress, Book 2", 2, 0, 0},
 		{"Eburosi Chronological", "one", "Saga, Book 3", 3, 4, 0},
 		{"Elsewhere", "one", "The Lion Mistress: Book 3", 3, 3, 0},

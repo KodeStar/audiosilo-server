@@ -19,6 +19,7 @@ import (
 	"github.com/kodestar/audiosilo-server/internal/config"
 	"github.com/kodestar/audiosilo-server/internal/library"
 	"github.com/kodestar/audiosilo-server/internal/matchrun"
+	"github.com/kodestar/audiosilo-server/internal/meta"
 	"github.com/kodestar/audiosilo-server/internal/metadata"
 )
 
@@ -372,9 +373,9 @@ func TestAdminBookMatchQuery(t *testing.T) {
 // while the book has none in its one series and no admin cleared it.
 func TestAdminBookTitlePosition(t *testing.T) {
 	t.Parallel()
-	e := newTestEnv(t)
+	e := newMetaEnv(t, true, 0)
 	adminTok, _, _ := adminAndMember(t, e)
-	_, base := seedCatalog(t, e)
+	libID, base := seedCatalog(t, e)
 	url := base + "/book?path=" + escape("Andy Weir/The Martian")
 	for _, step := range []struct{ patch, want string }{
 		{`{"set":{"title":"Dawn (Book 8)"}}`, ""}, // in no series
@@ -401,46 +402,48 @@ func TestAdminBookTitlePosition(t *testing.T) {
 	if _, body := e.do(t, "PATCH", url, adminTok, `{"revert":["more_series"]}`); !strings.Contains(body, `"title_position":8`) {
 		t.Fatalf("one series again = %s", body)
 	}
-	libs, err := e.cat.ListLibraries(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
 	other, err := e.cat.CreateLibrary(t.Context(), catalog.Library{Name: "Elsewhere", Root: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, step := range []struct {
-		lib                 int64
-		title, match, shown string
-	}{
-		{libs[0].ID, "Dawn (Book 9)", "", `"title_position":8`},
-		{other.ID, "Dawn: Book 8", "", `"title_position":8`},
-		{libs[0].ID, "Dawn: Book 8", "", ""},
-		// So is one matched to a work there, not one matched elsewhere.
-		{libs[0].ID, "Dawn (Book 9)", "elsewhere", `"title_position":8`},
-		{libs[0].ID, "Dawn (Book 9)", "dawn", ""},
-	} {
-		if step.match != "" {
-			if err := e.cat.EditBook(t.Context(), libs[0].ID, "Andy Weir/The Martian", catalog.BookEdit{
-				Match: &catalog.MatchAnchor{WorkID: step.match}, Source: catalog.SourceCommunity}); err != nil {
-				t.Fatal(err)
-			}
-		}
-		at := "2026-10-20T04:00:00.000Z"
-		if err := e.cat.SetUpcomingSeries(t.Context(), step.lib, "saga", "Saga", 1, []string{"s"}, at); err != nil {
-			t.Fatal(err)
-		}
-		if err := e.cat.SaveMetaSeries(t.Context(), catalog.MetaSeriesRecord{ID: "s", Name: "Saga", FetchedAt: at,
-			Members: []catalog.MetaSeriesMember{{WorkID: "dawn", Position: "12", Title: step.title}}}); err != nil {
-			t.Fatal(err)
-		}
-		if _, body := e.do(t, "GET", url, adminTok, ""); strings.Contains(body, `"title_position"`) != (step.shown != "") || !strings.Contains(body, step.shown) {
-			t.Errorf("a member %q, matched to %q: %s", step.title, step.match, body)
+	up := &upcomingEnv{testEnv: e}
+	check := func(name string, lib int64, title string, shown bool) {
+		t.Helper()
+		up.series(t, lib, "Saga", "s", []catalog.MetaSeriesMember{{WorkID: "dawn", Position: "12", Title: title}}, nil)
+		if resp, body := e.do(t, "GET", url, adminTok, ""); resp.StatusCode != http.StatusOK || strings.Contains(body, `"title_position":8`) != shown {
+			t.Errorf("%s: %d, want shown %v: %s", name, resp.StatusCode, shown, body)
 		}
 		if err := e.cat.DropMetaSeries(t.Context(), []string{"s"}); err != nil {
 			t.Fatal(err)
 		}
 	}
+	const whole, differs = "Dawn: Book 8", "Dawn (Book 9)"
+	check("another title", libID, differs, true)
+	check("the whole title, in another library's series", other.ID, whole, true)
+	check("the whole title", libID, whole, false)
+	// So is one known to be a work there, by its ASIN or its recorded match; one
+	// known to be another work is not its title's (/meta leaves it at its number).
+	owned := func(work string) {
+		t.Helper()
+		if err := e.cat.SaveUpcomingOwned(t.Context(), []catalog.UpcomingOwned{{Ref: catalog.Ref{LibraryID: libID, Path: "Andy Weir/The Martian"},
+			IDKey: meta.IDKey("B00DAWN000", ""), WorkID: work, CheckedAt: "2026-10-20T04:00:00.000Z"}}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if resp, body := e.do(t, "PATCH", url, adminTok, `{"set":{"asin":"B00DAWN000"}}`); resp.StatusCode != http.StatusOK {
+		t.Fatalf("asin = %d %s", resp.StatusCode, body)
+	}
+	owned("dawn")
+	check("its ASIN's work", libID, differs, false)
+	anchorMatch(t, e, libID, "Andy Weir/The Martian", "elsewhere", "")
+	check("matched to a work not there", libID, whole, true)
+	anchorMatch(t, e, libID, "Andy Weir/The Martian", "dawn", "")
+	check("matched to a work there", libID, differs, false)
+	// With no community metadata nothing places it there.
+	if resp, body := e.do(t, "PATCH", "/api/v1/admin/settings", adminTok, `{"metadata":{"enabled":false}}`); resp.StatusCode != http.StatusOK {
+		t.Fatalf("metadata off = %d %s", resp.StatusCode, body)
+	}
+	check("metadata off", libID, whole, true)
 }
 
 func TestAdminBulkEditAPI(t *testing.T) {

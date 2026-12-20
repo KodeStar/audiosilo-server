@@ -2957,8 +2957,8 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   (`metadata.IsGenericTitle`, "Unknown", "Various Artists")
   take the folders' facts, `metadata.FromPathLayout`, and `title_position`, omitted for none: the number players
   read from the title (`meta.BookPosition`) while the series number is empty and not cleared, omitted too when the book is a
-  work of the community series the upcoming job found (`catalog.SeriesMembersOf`) by its match or its whole title
-  (`meta.WholeTitleWork`), whose place it gets and clearing the number wouldn't move; the Details card
+  work of the community series the upcoming job found (`catalog.SeriesMembersOf`) by its work id or its whole title
+  (`meta.RailPlaces`, the rule `/next` goes by; not with community metadata off), whose place it gets and clearing the number wouldn't move; the Details card
   says so under it, and its "No number" saves the blank `series_index`);
   `GET /admin/libraries/{id}/book/match?path=` (`meta.Service.Candidates`: metaserve's
   STRUCTURED match `works/match`, then up to 6 works expanded, uncached, bounded by

@@ -148,26 +148,48 @@ func railRefs(rails []MetaSeries) []SeriesRef {
 	return refs
 }
 
-// RailPlaces is where the rails a local series is (SeriesNamed) place books that
-// have no number of their own: by work, and by whole title.
+// RailPlaces is where a community series places books that have no number of
+// their own: by work, and by whole title. The zero value is empty.
 type RailPlaces struct {
 	works  map[string]string // each work's position
 	titles TitledWorks
 }
 
-// PlacesIn is the RailPlaces of the local series named series on rails.
+// Add files a work of the series; one with no id, or added before, is ignored.
+func (p *RailPlaces) Add(id, title, position string) {
+	if _, seen := p.works[id]; id == "" || seen {
+		return
+	}
+	if p.works == nil {
+		p.works, p.titles = map[string]string{}, TitledWorks{}
+	}
+	p.works[id] = position
+	p.titles.Add(id, title, position)
+}
+
+// At is the position of the work of the series that a book whose title numbers it
+// n is, as PlaceLocal has it: the one it is known to be (work), else, while that is
+// not known (""), the one of its whole title (WholeTitleWork: "The Lion Mistress:
+// Book 3" is 7). ok is false when it is neither.
+func (p RailPlaces) At(work, title string, n float64) (position string, ok bool) {
+	if work == "" {
+		work = WholeTitleWork(p.titles.Of(title), n)
+	}
+	position, ok = p.works[work]
+	return position, ok
+}
+
+// PlacesIn is the RailPlaces of the rails the local series named series is on
+// (SeriesNamed).
 func PlacesIn(rails []MetaSeries, series string) RailPlaces {
-	p := RailPlaces{works: map[string]string{}, titles: TitledWorks{}}
+	var p RailPlaces
 	named, _ := SeriesNamed(series, railRefs(rails))
 	add := func(id string, works []MetaSeriesWork) {
 		if !slices.ContainsFunc(named, func(s SeriesRef) bool { return s.ID == id }) {
 			return
 		}
 		for _, w := range works {
-			if _, seen := p.works[w.ID]; w.ID != "" && !seen {
-				p.works[w.ID] = w.Position
-				p.titles.Add(w.ID, w.Title, w.Position)
-			}
+			p.Add(w.ID, w.Title, w.Position)
 		}
 	}
 	for _, rail := range rails {
@@ -180,15 +202,12 @@ func PlacesIn(rails []MetaSeries, series string) RailPlaces {
 }
 
 // Place is the place of a book whose title numbers it n (end 0 when it is no
-// range), as PlaceLocal places it: its work's ("" when not known), else that of
-// the work of its whole title (WholeTitleWork: "The Lion Mistress: Book 3" is 7),
-// 0 when the rail lists that work with no number; n when it lists neither.
+// range): that of the work it is (At), 0 when that has no number; n when it is
+// none of the series'.
 func (p RailPlaces) Place(work, title string, n float64) (start, end float64) {
-	pos, listed := p.works[work]
-	if !listed {
-		if pos, listed = p.works[WholeTitleWork(p.titles.Of(title), n)]; !listed {
-			return n, 0
-		}
+	pos, ok := p.At(work, title, n)
+	if !ok {
+		return n, 0
 	}
 	if start, end, _ = ParseSpan(pos); end <= start {
 		end = 0
@@ -541,7 +560,7 @@ func wholeTitles(works []MetaSeriesWork, books []LocalBook) (titled map[MetaLoca
 			continue
 		}
 		id := WholeTitleWork(titles.Of(b.Title), b.SeriesIndex)
-		if id == "" || !b.mayBe(works[slices.IndexFunc(works, func(w MetaSeriesWork) bool { return w.ID == id })]) {
+		if id == "" || !slices.ContainsFunc(works, func(w MetaSeriesWork) bool { return w.ID == id && b.mayBe(w) }) {
 			continue
 		}
 		titled[b.MetaLocal] = id
