@@ -168,28 +168,29 @@ func (b *Book) cfiSpine(s string) (int, error) {
 // their offsets, an element before what it holds. False for two spine items,
 // and for a CFI that can't be read.
 func CFIBefore(a, b string) bool {
-	pkgA, pathA, err := splitCFI(a)
-	if err != nil {
-		return false
-	}
-	pkgB, pathB, err := splitCFI(b)
-	if err != nil {
-		return false
-	}
-	itemA, _, errA := parsePath(pkgA)
-	itemB, _, errB := parsePath(pkgB)
+	itemA, stepsA, offA, errA := cfiPaths(a)
+	itemB, stepsB, offB, errB := cfiPaths(b)
 	if errA != nil || errB != nil || !slices.Equal(itemA, itemB) {
-		return false
-	}
-	stepsA, offA, errA := parsePath(pathA)
-	stepsB, offB, errB := parsePath(pathB)
-	if errA != nil || errB != nil {
 		return false
 	}
 	if c := slices.Compare(stepsA, stepsB); c != 0 {
 		return c < 0
 	}
 	return max(offA, 0) < max(offB, 0)
+}
+
+// cfiPaths is the CFI s's package steps, its content steps and its offset (-1
+// for none), read without a book.
+func cfiPaths(s string) (item, steps []int, offset int, err error) {
+	pkg, content, err := splitCFI(s)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	if item, _, err = parsePath(pkg); err != nil {
+		return nil, nil, 0, err
+	}
+	steps, offset, err = parsePath(content)
+	return item, steps, offset, err
 }
 
 // parseCFI reads the CFI s, collapsed to one point.

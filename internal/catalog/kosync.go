@@ -103,20 +103,23 @@ type KosyncPush struct {
 	Superseded bool
 }
 
-// SaveKosyncPush applies a push in one writer transaction. A push whose token
-// was revoked since the request's check stores nothing. With a CFI it saves the
-// place through ResolvePlace (saveReadingTx) as device "koreader:"+DeviceID,
-// stamped now but after the stored place (kosyncStamp), on the base the token
-// last saw in this copy of the ebook (its row's SeenVersion; 0 with no row, or
-// one about another Document: a place shown in one file was not seen in the
-// other; the diverged rule, the further place kept), unless it would take the
-// place back within its chapter unseen (behindInChapter); without one (an
-// XPointer from another file, a DOM the converter can't follow)
-// reading_progress is left alone. Either
-// way the token's row then holds the push verbatim, WroteVersion the version
-// stored if the push was kept (else 0), and SeenVersion that version when kept
-// (else unchanged: KOReader never reads a push's answer, so a place it was not
-// told about is not one it saw). It returns whether the place was stored.
+// SaveKosyncPush applies a push in one writer transaction and returns whether
+// its place was stored. A push whose token was revoked since the request's
+// check stores nothing.
+//
+// With a CFI it saves the place through ResolvePlace (saveReadingTx) as device
+// "koreader:"+DeviceID, stamped now but after the stored place (kosyncStamp),
+// unless it would take the place back within its chapter unseen
+// (behindInChapter). Its base is the version the token last saw in this copy of
+// the ebook: its row's SeenVersion, or 0 (diverged, the further place kept) with
+// no row or one about another Document, a place shown in one file not having
+// been seen in the other. Without a CFI (an XPointer from another file, a DOM
+// the converter can't follow) reading_progress is left alone.
+//
+// Either way the token's row then holds the push verbatim, WroteVersion the
+// version stored if the push was kept (else 0), and SeenVersion that version
+// when kept (else unchanged: KOReader never reads a push's answer, so a place it
+// was not told about is not one it saw).
 func (c *Catalog) SaveKosyncPush(ctx context.Context, userID int64, in KosyncPush) (bool, error) {
 	var stored bool
 	err := c.db.WithUserStateTx(ctx, "SaveKosyncPush", func(tx *sql.Tx) error {

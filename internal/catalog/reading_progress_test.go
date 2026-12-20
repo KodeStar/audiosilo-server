@@ -199,14 +199,13 @@ func TestSaveReadingProgressSlowClock(t *testing.T) {
 	want("the phone before it saw the row", kept, other, "tablet", 0.5, 1, true)
 
 	// Allowed: Stay, then reading on.
-	first := func() (*ReadingProgress, *OtherPlace) { return save("phone", 0.3, "11:51:05", base(1)) }
 	kept, other = save("phone", 0.31, "11:51:10", base(1))
 	want("the phone after Stay", kept, other, "phone", 0.31, 2, false)
 	if kept.UpdatedAt != "2026-10-25T11:51:10.000Z" {
 		t.Fatalf("stored at %s, want the phone's own time (its next saves compare with it)", kept.UpdatedAt)
 	}
 	// Refused: the save made before that one, on the same base, landing late.
-	kept, other = first()
+	kept, other = save("phone", 0.3, "11:51:05", base(1))
 	want("the phone's older save, late", kept, other, "phone", 0.31, 2, false)
 	kept, other = save("phone", 0.32, "11:52:00", base(2))
 	want("the phone reading on", kept, other, "phone", 0.32, 3, false)

@@ -38,8 +38,8 @@ func TestSyncLastSpanIsTheSpanAsSent(t *testing.T) {
 
 // Only a listen that moves the row is its last span: another device's span
 // the row kept leaves the last one, a diverged span that was kept replaces it,
-// and every other writer drops it (a finish, a PUT, an
-// edit, a move), so the field is omitted.
+// and every other writer drops it (a finish, a PUT, an edit, a move), so the field is
+// omitted.
 func TestSyncLastSpanFollowsTheWritesThatPlaceTheRow(t *testing.T) {
 	t.Parallel()
 	f := newSyncFixture(t)

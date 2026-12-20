@@ -1443,14 +1443,14 @@ func (s *syncRun) finish(ctx context.Context, p syncPrepared) (SyncResult, error
 // base, as sent, below edit_version, or none) that this batch did not make
 // itself, which is dated back by the batch's transit. A base at the row's own
 // version saw all there is, where edit_version is above it (a row a move or
-// join carried alone, carryProgress). A sent_at shift is the device's clock skew plus the request's time on the way, so a finish sent
-// just before an edit (an Undo of it, on the book page) and landing after it
-// was dated after the edit by that time, and finished the book again
-// (server#415). The transit is at most maxFinishTransit, so a skewed clock
-// moves it back no further. Nor is a finish dated back past this token's own
-// finish-state change (a restart whose answer it has not had yet, so its base
-// lags): the device saw that one, and on a clock running behind the transit
-// would date the finish before it. An unfinish is never dated back: a restart
+// join carried alone, carryProgress). A sent_at shift is the device's clock
+// skew plus the request's time on the way, so a finish sent just before an edit
+// (an Undo of it, on the book page) and landing after it was dated after the
+// edit by that time, and finished the book again (server#415). The transit is
+// at most maxFinishTransit, so a skewed clock moves it back no further. Nor is a
+// finish dated back past this token's own finish-state change (a restart whose
+// answer it has not had yet, so its base lags): the device saw that one, and on
+// a clock running behind the transit would date the finish before it. An unfinish is never dated back: a restart
 // just after a finish this device has no answer for yet must not become
 // "older" than it.
 func (s *syncRun) finishChange(ctx context.Context, p syncPrepared, stored *syncRow) (time.Time, error) {
