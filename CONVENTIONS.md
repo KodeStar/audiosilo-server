@@ -4437,7 +4437,8 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   (`{books:[{library_id,path,until}]}`, a full replace into `bridge_transcripts`, at most
   20,000 rows; 204) says which books' transcripts the Bridge keeps and until when: the read-along
   estimate's `transcripts` (`{held, until}`, null from a Bridge without the feature or when unreadable) and
-  `from_narration`; the generate estimate's `readalong_follows`. A hint only: the job's own check at
+  `from_narration`; the generate estimate's `readalong_follows` (false when its look finds an ebook the run
+  would read, recorded by a scan yet or not; `brief=1` goes by the index). A hint only: the job's own check at
   its start decides. Jobs are carried by
   `bridge.MoveJobs`, which `catalog.moveBookState` calls in its transaction with the catalog's clock (an
   open job colliding with an open one of its kind at the new path is cancelled; `DedupeKey` rebuilds the

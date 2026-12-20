@@ -52,7 +52,10 @@ type bridgeEstimate struct {
 	// neither.
 	OpenJob *bridge.Job `json:"open_job,omitempty"`
 	// ReadalongFollows: a generate job ending done would queue a read-along
-	// from the narration for the book (Phase 3d, narrationReadalong).
+	// from the narration for the book (Phase 3d, narrationReadalong): not when
+	// the run reads an ebook (Ebook), as chainNarrationReadalong chains nothing
+	// then, though the index hasn't recorded that ebook yet. A brief answer looks
+	// for none, so there it goes by the index alone.
 	ReadalongFollows bool `json:"readalong_follows"`
 }
 
@@ -146,11 +149,11 @@ func (a *API) handleAdminBridgeEstimate(w http.ResponseWriter, r *http.Request) 
 	}
 
 	out := bridgeEstimate{Kind: kind, LibraryID: lib.ID, Path: book.RelPath, DurationSeconds: book.Duration,
-		Writable: h.Writable(lib.ID), CanDescribe: h.Online(time.Now()) && h.Offers(bridge.KindDescribe), Earlier: []earlierBook{},
-		ReadalongFollows: narrationReadalong(ctx, lib, book, h)}
+		Writable: h.Writable(lib.ID), CanDescribe: h.Online(time.Now()) && h.Offers(bridge.KindDescribe), Earlier: []earlierBook{}}
 	if !brief {
 		out.Ebook = a.estimateEbook(ctx, lib, book)
 	}
+	out.ReadalongFollows = out.Ebook == "" && narrationReadalong(ctx, lib, book, h)
 	out.SidecarsCost = h.EstimateSidecars(book.Duration, out.Ebook != "")
 	out.CanContribute = out.CanContribute && a.moduleOn(bridge.ModuleContributions)
 

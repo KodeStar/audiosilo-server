@@ -561,6 +561,16 @@ func TestNarrationGenerateEstimate(t *testing.T) {
 	if _, est, body := n.estimate(t, n.adminTok, n.lib.ID, mistbornBook); !est.ReadalongFollows {
 		t.Fatalf("switch on: %s", body)
 	}
+	// An ebook added beside the audio that no scan has recorded yet: the run
+	// reads it, so no read-along from the narration follows (server#698).
+	writeMap(t, n.root, mistbornBook+"/Mistborn.epub", n.epub)
+	if _, est, body := n.estimate(t, n.adminTok, n.lib.ID, mistbornBook); est.ReadalongFollows || est.Source != "ebook" {
+		t.Fatalf("an ebook beside the audio: %s", body)
+	}
+	// The brief answer looks at no folder: by the index.
+	if _, est, body := n.estimateQuery(t, n.adminTok, n.lib.ID, mistbornBook, "&brief=1"); !est.ReadalongFollows {
+		t.Fatalf("brief: %s", body)
+	}
 }
 
 // TestNarrationEstimateGate: a caller that doesn't see narration EPUBs (a
