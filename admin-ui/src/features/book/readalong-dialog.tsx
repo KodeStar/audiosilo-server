@@ -43,7 +43,8 @@ import {
  * or another book) stops the job with nothing saved. For a book with no ebook
  * whose read-along is made from its narration (Bridge Phase 3d, the estimate's
  * from_narration) it says the Bridge writes the ebook from the transcript too,
- * and whether it still keeps that transcript (until when) or transcribes again.
+ * and whether it still keeps that transcript (until when) or transcribes it
+ * (again, for a book made before).
  * Nothing can be queued while the Bridge can't write to the library, the book
  * has no ebook and none is made from the narration, or the Bridge
  * is a release too old to make read-alongs (it says which to update to). The
@@ -178,6 +179,13 @@ function ReadalongForm({
   );
 }
 
+/** The transcription line while no kept transcript is known, up to the whole audio. */
+const TRANSCRIBES = {
+  transcribes: 'book.readalong.transcribes',
+  again: 'book.readalong.again',
+  unknown: 'book.readalong.upTo',
+};
+
 /** The estimate's facts, and what warns or stops. */
 function EstimateBody({
   estimate: e,
@@ -230,7 +238,7 @@ function EstimateBody({
               ? view.keptUntil
                 ? t('book.readalong.keptUntil', { when: formatDate(view.keptUntil, lang) })
                 : t('book.readalong.kept')
-              : upTo(view.transcript === 'again' ? 'book.readalong.again' : 'book.readalong.upTo'),
+              : upTo(TRANSCRIBES[view.transcript]),
           ],
           [t('bridge.generate.cost'), t('health.detect.noAgent')],
         ]}

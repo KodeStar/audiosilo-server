@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import type { AdminBook, BridgeJob, BridgeJobState, ServerEvent, ServerInfo } from '@/api/types';
+import type {
+  AdminBook,
+  BridgeJob,
+  BridgeJobState,
+  ReadalongEstimate,
+  ServerEvent,
+  ServerInfo,
+} from '@/api/types';
 import i18n from '@/i18n';
 import en from '@/i18n/locales/en.json';
 import {
@@ -106,6 +113,31 @@ describe('readalongFailure (S265-CARD)', () => {
       percent: 0.31,
     });
     expect(en).toHaveProperty(['book.readalong.failed.noMatch']);
+  });
+
+  it("gives no edition advice when the narration's text, not the edition, is to blame (server#705)", () => {
+    const refused = "the ebook and the narration don't match: 31% lined up";
+    const warning = 'The full transcript was unavailable for chapters 3 and 4.';
+    const failure = (result: unknown) => readalongFailure(refused, generateResult(result));
+    expect(failure({ warning })).toEqual({
+      key: 'book.readalong.failed.lostText',
+      percent: 0.31,
+      warning,
+    });
+    expect(failure({ from_narration: true })).toEqual({
+      key: 'book.readalong.failed.narration',
+      percent: 0.31,
+    });
+    expect(failure({ from_narration: true, warning })).toEqual({
+      key: 'book.readalong.failed.narration',
+      percent: 0.31,
+      warning,
+    });
+    for (const result of [{}, null, { warning: ' ', from_narration: false }]) {
+      expect(failure(result)).toEqual({ key: 'book.readalong.failed.noMatch', percent: 0.31 });
+    }
+    expect(en).toHaveProperty(['book.readalong.failed.lostText']);
+    expect(en).toHaveProperty(['book.readalong.failed.narration']);
   });
 
   it('starts any other refusal with a capital', () => {
@@ -308,21 +340,22 @@ describe('readalongBlocker', () => {
 
 describe('the confirmation', () => {
   it('confirms only for a writable library and a book with an ebook', () => {
-    expect(readalongDialogView({ writable: true, ebook }, 'ready')).toEqual({
+    const e = { writable: true, ebook, readalong: null };
+    expect(readalongDialogView(e, 'ready')).toEqual({
       notWritable: false,
       canConfirm: true,
       transcript: 'unknown',
     });
-    expect(readalongDialogView({ writable: false, ebook }, 'ready')).toEqual({
+    expect(readalongDialogView({ ...e, writable: false }, 'ready')).toEqual({
       notWritable: true,
       canConfirm: false,
       transcript: 'unknown',
     });
-    expect(readalongDialogView({ writable: true, ebook: null }, 'ready').canConfirm).toBe(false);
+    expect(readalongDialogView({ ...e, ebook: null }, 'ready').canConfirm).toBe(false);
   });
 
   it('confirms with no ebook when it is made from the narration, and says whether the transcript is kept', () => {
-    const narr = { writable: true, ebook: null, from_narration: true };
+    const narr = { writable: true, ebook: null, from_narration: true, readalong: null };
     expect(readalongDialogView(narr, 'ready').canConfirm).toBe(true);
     expect(readalongDialogView({ ...narr, from_narration: false }, 'ready').canConfirm).toBe(false);
     // A narration EPUB alone isn't an ebook to line up.
@@ -338,9 +371,32 @@ describe('the confirmation', () => {
     ).toMatchObject({ transcript: 'kept', keptUntil: until });
     expect(
       readalongDialogView({ ...narr, transcripts: { held: false, until: null } }, 'ready'),
-    ).toEqual({ notWritable: false, canConfirm: true, transcript: 'again' });
+    ).toEqual({ notWritable: false, canConfirm: true, transcript: 'transcribes' });
     // A Bridge that doesn't report its transcripts.
     expect(readalongDialogView({ ...narr, transcripts: null }, 'ready').transcript).toBe('unknown');
+  });
+
+  it("says it transcribes again only for a book made before, as the player's dialog (server#705)", () => {
+    const transcript = (over: Partial<ReadalongEstimate>) =>
+      readalongDialogView(
+        {
+          writable: true,
+          ebook,
+          readalong: null,
+          transcripts: { held: false, until: null },
+          ...over,
+        },
+        'ready',
+      ).transcript;
+    expect(transcript({})).toBe('transcribes');
+    expect(transcript({ readalong: { state: 'ready' } })).toBe('again');
+    expect(transcript({ readalong: { state: 'stale', reason: 'ebook_changed' } })).toBe('again');
+    expect(transcript({ ebook: { ...ebook, source: 'transcript' } })).toBe('again');
+    // What the Bridge keeps, or doesn't report, isn't about the remake.
+    expect(
+      transcript({ readalong: { state: 'ready' }, transcripts: { held: true, until: null } }),
+    ).toBe('kept');
+    expect(transcript({ readalong: { state: 'ready' }, transcripts: null })).toBe('unknown');
   });
 });
 

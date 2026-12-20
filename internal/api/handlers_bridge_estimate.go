@@ -52,7 +52,10 @@ type bridgeEstimate struct {
 	// neither.
 	OpenJob *bridge.Job `json:"open_job,omitempty"`
 	// ReadalongFollows: a generate job ending done would queue a read-along
-	// from the narration for the book (Phase 3d, narrationReadalong).
+	// from the narration for the book (Phase 3d, narrationReadalong): not when
+	// the run reads an ebook (Ebook), as chainNarrationReadalong chains nothing
+	// then, though the index hasn't recorded that ebook yet. A brief answer looks
+	// for none, so there it goes by the index alone.
 	ReadalongFollows bool `json:"readalong_follows"`
 }
 
@@ -146,11 +149,11 @@ func (a *API) handleAdminBridgeEstimate(w http.ResponseWriter, r *http.Request) 
 	}
 
 	out := bridgeEstimate{Kind: kind, LibraryID: lib.ID, Path: book.RelPath, DurationSeconds: book.Duration,
-		Writable: h.Writable(lib.ID), CanDescribe: h.Online(time.Now()) && h.Offers(bridge.KindDescribe), Earlier: []earlierBook{},
-		ReadalongFollows: narrationReadalong(ctx, lib, book, h)}
+		Writable: h.Writable(lib.ID), CanDescribe: h.Online(time.Now()) && h.Offers(bridge.KindDescribe), Earlier: []earlierBook{}}
 	if !brief {
-		out.Ebook = library.BookEbook(lib.Root, book.RelPath, book.IsFolder)
+		out.Ebook = a.estimateEbook(ctx, lib, book)
 	}
+	out.ReadalongFollows = out.Ebook == "" && narrationReadalong(ctx, lib, book, h)
 	out.SidecarsCost = h.EstimateSidecars(book.Duration, out.Ebook != "")
 	out.CanContribute = out.CanContribute && a.moduleOn(bridge.ModuleContributions)
 
@@ -170,6 +173,18 @@ func (a *API) handleAdminBridgeEstimate(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// estimateEbook is the .epub a generate run of book would read ("" for none: it
+// reads the audio): what library.BookEbook finds on disk now, or, when that
+// can't be looked at right now (fileWait: a share that stopped answering), the
+// real ebook the index holds, never "none" for not knowing.
+func (a *API) estimateEbook(ctx context.Context, lib *catalog.Library, book *catalog.Book) string {
+	found, ok := library.BookEbook(ctx, lib.Root, book.RelPath, book.IsFolder, a.fileWait)
+	if !ok && book.Ebook != nil && !book.Ebook.Narration() {
+		return book.Ebook.Path
+	}
+	return found
 }
 
 // openOrBlocker is the open job of kind for the book at path, else the open

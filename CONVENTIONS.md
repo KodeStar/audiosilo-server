@@ -433,7 +433,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   **The reader document** (Bridge Phase 3b, `web.readerDocument`): `GET /web/reader.html` is the
   export's `reader.html` (the frontend's `public/reader.html`: foliate-js and the reader in ONE inline
   script plus an inline style, no subresources), which the player's reader screen frames. The `/web/`
-  handler sends every path that would name it (`web.isReaderPath`: `reader.html` or `reader`, any
+  handler sends every path that would name it (`web.IsReaderPath`: `reader.html` or `reader` under `/web/`, any
   case, a trailing slash) to it, so it is never served under the player's policy, and a player route
   must never be named `reader`. It gets its own policy (`web.readerCSP`, READ-ALONG-RESEARCH "Reader
   recipe"; `TestReaderCSP` pins it): `default-src 'none'`, `script-src` only the sha256 of the
@@ -441,6 +441,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   none), `style-src 'unsafe-inline' blob:`, `img-src`/`font-src blob: data:`, `frame-src blob:` (the
   EPUB's section frames, which inherit it), `media-src`/`connect-src`/`object-src`/`base-uri`/`form-action
   'none'`, `frame-ancestors 'self'`; `X-Frame-Options: SAMEORIGIN` replaces the site-wide `DENY`;
+  the "is starting" page allows the same frame at those paths alone, `server.startingCSP`, server#513;
   `Cache-Control: no-cache` with the ETag (`spa.Files.ServeDocument`). No `reader.html` in the export
   (an older web build) is a 404, never the app shell. `/web/`'s own policy is unchanged
   (`TestHTMLCSPCastSender`, `TestReaderDocument`). foliate never runs in the `/web` document.
@@ -1534,8 +1535,11 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   `readalong_stale` with `reason` (`ebook_changed`, `audio_changed`); outside scope 403. The player's
   `Book.readalong` (`{state: ready, coverage, generated_at}` or `{state: stale, reason}`;
   `catalog.Readalong`) is on `GET /libraries/{id}/item` and the console's book detail only, never a
-  list row, omitted with no ebook or no valid map (`api.readalongOf`, from the indexed head; a failure
-  is logged and reads as none; its digest checked the same way, so an ebook edit shows before any scan).
+  list row, omitted with no ebook or no valid map (`api.readalongOf`, from the indexed head; its digest
+  checked the same way, so an ebook edit shows before any scan; an ebook gone is none, one that can't
+  be read right now, or a share given up on before the look (`readalongStored`), keeps the state by the
+  digest the index holds for that ebook (`ReadalongIndexed.StoredDigest`), else `stale`: a player drops
+  its download's map on an answer with none, `TestItemOnAHeldShareKeepsTheReadalong`).
 - **Path spelling (server#210, `catalog/pathspelling.go`, `0083`)**: a name with an accent has two
   Unicode spellings, NFC (precomposed) and NFD (decomposed); a disk keeps either and a hand-typed or
   shared link may carry the other. The index keeps every path as the disk spells it and compares by
@@ -2282,7 +2286,10 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   and a podcast scan's among them: its root listing and each look at a show after it (`podcastLooks`: the
   folder, `feed.json`, the listing and each entry's info, the publish barriers, a chapter attachment), so a
   share that stops answering mid-scan leaves its shows unread and the run partial
-  (`TestPodcastScanBoundsAShowsLooks`). `OpenPodcast`'s looks stay plain inside its one bounded call.
+  (`TestPodcastScanBoundsAShowsLooks`). So are the walk's look at each book's ebook (`ebooksOfWalk`: one call a
+  book, `walkWidth` at a time, given up on as `EbookReading.Unread` with its error in `GaveUp`, so the stored ebook stays and
+  the file is noted), the estimate's (`BookEbook`, ok false for not known) and the folder override's join
+  (server#510). `OpenPodcast`'s looks stay plain inside its one bounded call.
 - **Move-tracking**: the scanner fingerprints files; when a path vanishes and a
   new path with a matching fingerprint appears, `Scanner.detectMoves` migrates
   durable state old→new (`catalog.MoveDurableState`). After a partial discovery (a folder unreadable, or
@@ -2483,8 +2490,16 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   place (another signature) is checked by the same rule (`checkEbook`) and recorded the same way
   (compare-and-set), so `ebook.size` follows it before the next scan (BRIDGE-16,
   `TestItemEbookReplacedInPlace`); one that isn't a readable epub at that moment (a copy still being
-  written) answers no ebook and isn't recorded, so the next request reads it again; a new, renamed or
-  removed file still waits for the scan. A file that can't be read right now (a
+  written) isn't recorded, so the next request reads it again, and the answer meanwhile is never no
+  ebook (server#698): the book's narration EPUB when it has one the caller sees and the file is there
+  (`narrationEbookNow`), its read-along of that EPUB, else the stored ebook with its read-along `stale`
+  (`readalongReplaced`: nothing hashed, and never absent, as a player drops its download's kept map
+  with an answer that has no `readalong`; `TestItemWhileAnEbookIsCopiedOver`). `/ebook` (and
+  `/opds/ebook`) and `/readalong` follow that answer: the narration EPUB and its map while `/item` names
+  them; else `/ebook` is 503 `share_not_answering`, never the file cut short, which a player would keep
+  (`openEbookNow`, asked only of a file of another size than the index holds), and `/readalong` 409
+  `ebook_changed`. A new, renamed or removed file still waits for the scan, and
+  a scan that meets the cut-short copy records none until the next one. A file that can't be read right now (a
   folder that won't list, a permission, a flaky mount: `EbookReading.Unread`) keeps what is stored, in
   a backfill and an index alike (`UpsertBook`; a new row gets none), so the next scan looks again
   (`TestIndexKeepsEbookItCantRead`). Every open, the scan's and the route's, is `library.OpenEbook`: a
@@ -4324,7 +4339,8 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   library with the Bridge's mapping, workers, `ui_url`), `GET`/`POST /admin/bridge/jobs`, `GET
   /admin/bridge/jobs/{id}`, `GET /admin/bridge/estimate?library_id=&path=&kind=[&brief=1]` (the
   confirmation before `sidecars.generate`, `handlers_bridge_estimate.go`: the source (`library.BookEbook`,
-  the Bridge's own .epub rule, an unreadable epub (no zip, no container.xml) counting as none), `Status.EstimateSidecars` from the heartbeat's figures (`asr_hours`,
+  the Bridge's own .epub rule, an unreadable epub (no zip, no container.xml) counting as none; the ebook the
+  index holds when the folder can't be looked at right now, `estimateEbook`), `Status.EstimateSidecars` from the heartbeat's figures (`asr_hours`,
   `agent_cost_usd` null while there is no history, `subscription`, `agent_ready`, `figures` false when
   the Bridge sent none, so a false `agent_ready` means "not known"; `can_contribute` the Bridge's answer,
   false while the contributions module is off), `writable`, what the book already
@@ -4409,9 +4425,15 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   (N% lined up)" (the result's `coverage.text` rounded down; the event's `coverage`) and "Read-along
   failed: <book>". The console's book page shows a **Read-along** card for a book with an ebook
   (`features/book/readalong-*`: the map's state, coverage and stale reason, Make / Make again with a
-  confirmation quoting "up to N h of transcription, less if the Bridge still has this book's transcript;
-  no agent cost", the job's status through `GenerateStatus`, an open generate or detect job's status in
-  place of the offer), `KIND_READALONG` counts in the page's job poll, the Community card's Generate
+  confirmation quoting the transcript the Bridge keeps, or "Transcribes: up to N h" ("Transcribes again"
+  only for a book that has a map or a narration EPUB, the player's rule; "less if the Bridge still has
+  this book's transcript" from a Bridge that doesn't report them), and no agent cost; the job's status
+  through `GenerateStatus`, an open generate or detect job's status in
+  place of the offer; `GenerateStatus` shows a progress coded `asr_turn_wait` in place of the stage, for
+  every kind; a refusal "the ebook and the narration don't match: N% lined up" reads as advice on the
+  edition only when its result carries neither `from_narration` (a sentence of its own) nor a `warning`,
+  which names the chapters that lost text and is shown as the Bridge wrote it, `readalongFailure`),
+  `KIND_READALONG` counts in the page's job poll, the Community card's Generate
   shows an open read-along in place of the action (`generateBlocker`), and the series batch and Health's
   Detect chapters pass a book refused `readalong_open` over by name. **From the narration** (Phase 3d,
   feature `readalong_narration`, which a Bridge sends in its heartbeat only once the reply's `accepts`
@@ -4428,7 +4450,8 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   (`{books:[{library_id,path,until}]}`, a full replace into `bridge_transcripts`, at most
   20,000 rows; 204) says which books' transcripts the Bridge keeps and until when: the read-along
   estimate's `transcripts` (`{held, until}`, null from a Bridge without the feature or when unreadable) and
-  `from_narration`; the generate estimate's `readalong_follows`. A hint only: the job's own check at
+  `from_narration`; the generate estimate's `readalong_follows` (false when its look finds an ebook the run
+  would read, recorded by a scan yet or not; `brief=1` goes by the index). A hint only: the job's own check at
   its start decides. Jobs are carried by
   `bridge.MoveJobs`, which `catalog.moveBookState` calls in its transaction with the catalog's clock (an
   open job colliding with an open one of its kind at the new path is cancelled; `DedupeKey` rebuilds the

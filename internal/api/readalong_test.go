@@ -478,6 +478,36 @@ func TestReadalongOnAHeldShareAnswers(t *testing.T) {
 	}
 }
 
+// /item on a share that stopped answering answers the read-along as of the last
+// look at the ebook, never none (which tells a player to drop the map its
+// download keeps), whether its own look is given up on or, the warm's having
+// been, none is made. Not parallel: metadata.HoldOpensForTests swaps the mount
+// lookup.
+func TestItemOnAHeldShareKeepsTheReadalong(t *testing.T) {
+	e := newReadalongEnv(t)
+	ready := e.itemReadalong(t, ebookBook)
+	if !strings.Contains(ready, `"state":"ready"`) {
+		t.Fatalf("readalong = %s, want it ready", ready)
+	}
+	e.api.fileWait = 200 * time.Millisecond
+	t.Cleanup(metadata.HoldOpensForTests(filepath.Join(e.root, filepath.FromSlash(ebookBook))))
+	if got := e.itemReadalong(t, ebookBook); got != ready {
+		t.Errorf("held: readalong = %s, want %s", got, ready)
+	}
+	book, err := e.cat.GetBookByPath(t.Context(), e.lib.ID, ebookBook)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := mustJSON(t, e.api.readalongStored(t.Context(), e.lib, book)); got != ready {
+		t.Errorf("from the index: readalong = %s, want %s", got, ready)
+	}
+	// The stored digest is of that ebook alone: beside another, the map is stale.
+	book.Ebook = &catalog.Ebook{Path: narrationEPUB, Size: book.Ebook.Size}
+	if got := e.api.readalongStored(t.Context(), e.lib, book); got == nil || got.State != catalog.ReadalongStale {
+		t.Errorf("beside another ebook: readalong = %+v, want it stale", got)
+	}
+}
+
 // A revalidation whose map answers but whose ebook's look is given up on is
 // 503 share_not_answering at once (readalongUnchanged), not left to the full
 // answer, which would read the map and wait on the same ebook a second time.

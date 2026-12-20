@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/kodestar/audiosilo-server/internal/web"
 	"github.com/kodestar/audiosilo-server/internal/web/spa"
 )
 
@@ -78,7 +79,7 @@ func (g *StartGate) serveStarting(w http.ResponseWriter, r *http.Request) {
 	hdr.Add("Vary", "Accept")
 	if prefersHTML(r.Header.Values("Accept")) {
 		hdr.Set("Content-Type", "text/html; charset=utf-8")
-		hdr.Set("Content-Security-Policy", startingPageCSP)
+		hdr.Set("Content-Security-Policy", startingCSP(r.URL.Path))
 		w.WriteHeader(http.StatusServiceUnavailable)
 		if r.Method != http.MethodHead {
 			_, _ = io.WriteString(w, startingPage)
@@ -129,12 +130,23 @@ const startingPage = `<!doctype html>
 `
 
 // startingPageCSP lets startingPage apply its own style sheet and nothing
-// else: no script, no fetch, no frame, no form.
+// else: no script, no fetch, no frame, no form. startingCSP adds who may frame it.
 var startingPageCSP = func() string {
 	sum := sha256.Sum256([]byte(startingStyle))
 	return "default-src 'none'; style-src 'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) +
-		"'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+		"'; base-uri 'none'; form-action 'none'"
 }()
+
+// startingCSP is startingPage's policy for a request of path: framed by nobody,
+// but at the reader document's path, which the player frames from this origin
+// (as web.readerCSP allows), so a reader opened while the server starts shows
+// the page, which reloads itself into the reader, not a refused frame.
+func startingCSP(path string) string {
+	if web.IsReaderPath(path) {
+		return startingPageCSP + "; frame-ancestors 'self'"
+	}
+	return startingPageCSP + "; frame-ancestors 'none'"
+}
 
 // prefersHTML reports whether an Accept header (its values, as Header.Values
 // gives them) asks for an HTML page before JSON: text/html or

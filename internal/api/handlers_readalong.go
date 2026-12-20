@@ -103,6 +103,13 @@ func (a *API) handleReadalong(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		digest, err = a.scanner.EbookDigestNow(ctx, *lib, idx, book, a.fileWait)
 	}
+	if err == nil && !strings.EqualFold(digest, head.Ebook.SHA256) && !book.Ebook.Narration() {
+		// Another file at the ebook's path, maybe one still being copied there:
+		// then the map is checked against the ebook /item answers meanwhile.
+		if a.scanner.RefreshEbook(ctx, *lib, book, a.fileWait); book.Ebook.Narration() {
+			digest, err = a.scanner.EbookDigestNow(ctx, *lib, idx, book, a.fileWait)
+		}
+	}
 	switch {
 	case metadata.TransientFault(err):
 		writeShareNotAnswering(w)
@@ -161,8 +168,8 @@ func (a *API) readalongUnchanged(w http.ResponseWriter, r *http.Request, lib *ca
 	}
 	// The index first: a book it holds no head for touches no share.
 	ctx := r.Context()
-	idx, err := a.cat.BookReadalongAt(ctx, lib.ID, book.RelPath)
-	if err != nil || idx.Head == nil {
+	idx, ok := a.readalongIndexed(ctx, lib, book.RelPath)
+	if !ok {
 		return false
 	}
 	info, err := metadata.LookBounded(ctx, filepath.Join(lib.Root, filepath.FromSlash(book.RelPath)), a.fileWait, func() (fs.FileInfo, error) {
@@ -233,25 +240,60 @@ func (a *API) readalongOfBook(ctx context.Context, lib *catalog.Library, book *c
 // readalongOf is Book.readalong for a book with an ebook (book: its own path,
 // whether it is a folder book and its ebook; files its audio files as a map
 // names them: catalog.BookAudioFiles): nil when it has no valid map in the
-// index, the ebook's digest library.Scanner.EbookDigestNow's. A failure is
-// logged and reads as no block: the book's page must still answer.
+// index, the ebook's digest library.Scanner.EbookDigestNow's. An ebook that can't
+// be read right now (a share that stopped answering, a permission) is logged and
+// answered from the index, as readalongStored does: no block would tell a player to
+// drop the map its download keeps.
 func (a *API) readalongOf(ctx context.Context, lib *catalog.Library, book *catalog.Book, files []metadata.ReadalongFile) *catalog.Readalong {
 	bookPath, ebookPath := book.RelPath, book.Ebook.Path
-	idx, err := a.cat.BookReadalongAt(ctx, lib.ID, bookPath)
-	if err != nil {
-		a.log.Warn("read read-along state failed", "library", lib.ID, "path", bookPath, "err", err)
-		return nil
-	}
-	if idx.Head == nil {
+	idx, ok := a.readalongIndexed(ctx, lib, bookPath)
+	if !ok {
 		return nil
 	}
 	sha, err := a.scanner.EbookDigestNow(ctx, *lib, idx, book, a.fileWait)
-	if err != nil {
-		// An ebook gone since the last scan is no read-along, not a failure.
-		if !errors.Is(err, library.ErrNoEbook) && !errors.Is(err, fs.ErrNotExist) {
-			a.log.Warn("hash ebook failed", "library", lib.ID, "path", ebookPath, "err", err)
-		}
-		return nil
+	switch {
+	case errors.Is(err, library.ErrNoEbook), metadata.NotExist(err):
+		return nil // an ebook gone since the last scan is no read-along, not a failure
+	case err != nil:
+		a.log.Warn("hash ebook failed", "library", lib.ID, "path", ebookPath, "err", err)
+		sha = idx.StoredDigest(book.Ebook)
 	}
 	return catalog.ReadalongState(idx.Head, sha, files)
+}
+
+// readalongStored is readalongOfBook from the index alone, for a book on a share
+// that isn't answering: the state as of the last look at its ebook.
+func (a *API) readalongStored(ctx context.Context, lib *catalog.Library, book *catalog.Book) *catalog.Readalong {
+	if book.Ebook == nil {
+		return nil
+	}
+	idx, ok := a.readalongIndexed(ctx, lib, book.RelPath)
+	if !ok {
+		return nil
+	}
+	return catalog.ReadalongState(idx.Head, idx.StoredDigest(book.Ebook),
+		catalog.BookAudioFiles(book.RelPath, book.IsFolder, book.Duration, book.Files))
+}
+
+// readalongReplaced is Book.readalong for the book at bookPath while the file at
+// its ebook's path is neither the one the index holds nor one to read yet
+// (library.Scanner.RefreshEbook's replaced): a map the index holds is stale,
+// whatever ebook it was made from, with nothing hashed; nil for none.
+func (a *API) readalongReplaced(ctx context.Context, lib *catalog.Library, bookPath string) *catalog.Readalong {
+	idx, ok := a.readalongIndexed(ctx, lib, bookPath)
+	if !ok {
+		return nil
+	}
+	return catalog.ReadalongState(idx.Head, "", nil) // no digest: no ebook a map could name
+}
+
+// readalongIndexed is the valid read-along map the index holds for the book at
+// bookPath; false when it has none, or reading it failed (logged).
+func (a *API) readalongIndexed(ctx context.Context, lib *catalog.Library, bookPath string) (catalog.ReadalongIndexed, bool) {
+	idx, err := a.cat.BookReadalongAt(ctx, lib.ID, bookPath)
+	if err != nil {
+		a.log.Warn("read read-along state failed", "library", lib.ID, "path", bookPath, "err", err)
+		return idx, false
+	}
+	return idx, idx.Head != nil
 }

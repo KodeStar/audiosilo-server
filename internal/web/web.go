@@ -131,7 +131,7 @@ func Register(mux *http.ServeMux, webDir string) error {
 		})
 		reader := readerDocument(fsys)
 		static.Handle("GET /web/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if isReaderPath(r.URL.Path) {
+			if IsReaderPath(r.URL.Path) {
 				reader.ServeHTTP(w, r)
 				return
 			}
@@ -146,12 +146,17 @@ func Register(mux *http.ServeMux, webDir string) error {
 // no subresources (the frontend's public/reader.html, exported beside the app).
 const readerFile = "reader.html"
 
-// isReaderPath reports whether a /web request names the reader document: the
-// paths the player's handler would answer with it (spa's "<p>.html"; any case,
-// as a case-insensitive disk opens any), so the reader is never served under
-// the player's policy. Its route is GET /web/reader.html.
-func isReaderPath(p string) bool {
-	rel := strings.Trim(strings.TrimPrefix(p, "/web"), "/")
+// IsReaderPath reports whether a request's path names the reader document: the
+// paths under /web/ the player's handler would answer with it (spa's "<p>.html";
+// any case, as a case-insensitive disk opens any), so the reader is never served
+// under the player's policy. Its route is GET /web/reader.html. The start gate
+// asks it too (server.startingCSP): the one path whose answer may be framed.
+func IsReaderPath(p string) bool {
+	rel, ok := strings.CutPrefix(p, "/web/")
+	if !ok {
+		return false
+	}
+	rel = strings.Trim(rel, "/")
 	return strings.EqualFold(rel, readerFile) || strings.EqualFold(rel, strings.TrimSuffix(readerFile, ".html"))
 }
 

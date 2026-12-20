@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -246,6 +247,86 @@ func TestNarrationEbookRealWins(t *testing.T) {
 	if !strings.Contains(body, `"source":"transcript"`) || !strings.Contains(body, `"readalong":{"state":"ready"`) {
 		t.Fatalf("the real ebook gone: %s, want the narration EPUB back and ready", body)
 	}
+}
+
+// TestItemWhileAnEbookIsCopiedOver: while another EPUB is copied over a book's
+// (a file cut short at its path), /item answers the EPUB made from the
+// narration when the book has one, its read-along of that EPUB; else (no such
+// EPUB, one gone from disk, or a player too old to see it) the stored ebook with
+// a stale read-along. Never no ebook, and never a book with a map and no
+// readalong, which tells a player to drop its download's map. The copy whole,
+// the new ebook.
+func TestItemWhileAnEbookIsCopiedOver(t *testing.T) {
+	t.Parallel()
+	n := newNarrationEnv(t)
+	file := cradleBook + "/Cradle.epub"
+	real := append(testEpub(t, false), 0)
+	later := time.Now().Add(time.Hour)
+	put := func(body []byte) {
+		t.Helper()
+		writeMap(t, n.root, file, body)
+		later = later.Add(time.Minute)
+		if err := os.Chtimes(filepath.Join(n.root, filepath.FromSlash(file)), later, later); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(real)
+	scanFixture(t, n.testEnv, n.lib)
+	want := func(when, client, ebook, readalong string) {
+		t.Helper()
+		_, body := n.as(t, client, "GET", bookURL(n.lib.ID, "item", cradleBook), n.samTok, "")
+		if !strings.Contains(body, ebook) || !strings.Contains(body, readalong) {
+			t.Errorf("%s, %s: item = %s\nwant %s and %s", when, client, body, ebook, readalong)
+		}
+	}
+	// What /item offers is what /ebook and /readalong then answer.
+	serves := func(when, client, route string, code int, holds string) {
+		t.Helper()
+		if got, body := n.as(t, client, "GET", bookURL(n.lib.ID, route, cradleBook), n.samTok, ""); got != code || !strings.Contains(body, holds) {
+			t.Errorf("%s, %s: /%s = %d %.200q, want %d", when, client, route, got, body, code)
+		}
+	}
+	stored := fmt.Sprintf(`"ebook":{"path":%q,"size":%d}`, file, len(real))
+	narration := fmt.Sprintf(`"ebook":{"path":%q,"size":%d,"source":"transcript"}`, narrationEPUB, len(n.epub))
+	const ready, stale = `"readalong":{"state":"ready"`, `"readalong":{"state":"stale","reason":"ebook_changed"}`
+	want("before", clientNew, stored, stale)
+
+	whole := append(testEpub(t, false), 0, 0, 0)
+	put(whole[:len(whole)/2])
+	want("mid-copy", clientNew, narration, ready)
+	want("mid-copy", clientOld, stored, stale)
+	serves("mid-copy", clientNew, "ebook", http.StatusOK, string(n.epub))
+	serves("mid-copy", clientNew, "readalong", http.StatusOK, `"coverage"`)
+	serves("mid-copy", clientOld, "ebook", http.StatusServiceUnavailable, codeShareNotAnswering)
+	serves("mid-copy", clientOld, "readalong", http.StatusConflict, `"ebook_changed"`)
+	// A map of the real ebook is not the narration EPUB's: stale beside it.
+	mapFile := cradleBook + "/.audiosilo/readalong.json"
+	writeMap(t, n.root, mapFile, readalongMapJSON(t, sha256Hex(real), bookAudio(t, n.cat, n.lib.ID, cradleBook)))
+	if code, body := n.rescan(t, fmt.Sprintf(`{"library_id":%d,"path":%q,"mode":"attachments"}`, n.lib.ID, cradleBook)); code != http.StatusOK {
+		t.Fatalf("rescan: %d %s", code, body)
+	}
+	want("mid-copy, the real ebook's map", clientNew, narration, stale)
+	// The narration EPUB gone from disk since the index read it: never answered.
+	if err := os.Remove(filepath.Join(n.root, filepath.FromSlash(narrationEPUB))); err != nil {
+		t.Fatal(err)
+	}
+	want("mid-copy, no narration EPUB", clientNew, stored, stale)
+	serves("mid-copy, no narration EPUB", clientNew, "ebook", http.StatusServiceUnavailable, codeShareNotAnswering)
+
+	put(whole)
+	serves("the copy whole", clientNew, "ebook", http.StatusOK, string(whole))
+	want("the copy whole", clientNew, fmt.Sprintf(`"ebook":{"path":%q,"size":%d}`, file, len(whole)), stale)
+	put(real)
+	want("the mapped ebook back", clientNew, stored, ready)
+	// A new file the server can't open yet (a copy that holds it, as Windows does).
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		return // needs POSIX permissions that bind (not root)
+	}
+	put(whole)
+	if err := os.Chmod(filepath.Join(n.root, filepath.FromSlash(file)), 0); err != nil {
+		t.Fatal(err)
+	}
+	want("a copy held closed", clientNew, stored, stale)
 }
 
 // TestNarrationEbookRescan: the Bridge's attachments rescan records the EPUB
@@ -492,6 +573,16 @@ func TestNarrationGenerateEstimate(t *testing.T) {
 	n.setNarration(t, true)
 	if _, est, body := n.estimate(t, n.adminTok, n.lib.ID, mistbornBook); !est.ReadalongFollows {
 		t.Fatalf("switch on: %s", body)
+	}
+	// An ebook added beside the audio that no scan has recorded yet: the run
+	// reads it, so no read-along from the narration follows (server#698).
+	writeMap(t, n.root, mistbornBook+"/Mistborn.epub", n.epub)
+	if _, est, body := n.estimate(t, n.adminTok, n.lib.ID, mistbornBook); est.ReadalongFollows || est.Source != "ebook" {
+		t.Fatalf("an ebook beside the audio: %s", body)
+	}
+	// The brief answer looks at no folder: by the index.
+	if _, est, body := n.estimateQuery(t, n.adminTok, n.lib.ID, mistbornBook, "&brief=1"); !est.ReadalongFollows {
+		t.Fatalf("brief: %s", body)
 	}
 }
 

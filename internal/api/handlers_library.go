@@ -879,10 +879,15 @@ func (a *API) handleItem(w http.ResponseWriter, r *http.Request) {
 	// answering the look is given up on (fileWait) and the stored one answers.
 	// Once the warm's look was given up on, neither this nor the read-along's
 	// is tried: each would wait out its own time on the same share and answer
-	// the same (the stored ebook, no read-along), three of them the request's
-	// whole time.
-	if answering {
-		a.scanner.RefreshEbook(r.Context(), *lib, book, a.fileWait)
+	// the same (the stored ebook and read-along), three of them the request's
+	// whole time. However it goes, a book with a map has a read-along in the
+	// answer: none tells a player to drop the map its download keeps.
+	switch {
+	case !answering:
+		book.Readalong = a.readalongStored(r.Context(), lib, book)
+	case a.scanner.RefreshEbook(r.Context(), *lib, book, a.fileWait):
+		book.Readalong = a.readalongReplaced(r.Context(), lib, book.RelPath)
+	default:
 		book.Readalong = a.readalongOfBook(r.Context(), lib, book)
 	}
 	book.OtherRecordings = a.otherRecordings(r.Context(), lib, book)

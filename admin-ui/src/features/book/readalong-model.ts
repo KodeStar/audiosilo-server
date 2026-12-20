@@ -232,24 +232,33 @@ export interface ReadalongDialogView {
   canConfirm: boolean;
   /**
    * The transcription line: `kept` (the Bridge still keeps the transcript,
-   * until `keptUntil`), `again` (it doesn't: up to the whole audio), or
-   * `unknown` (a Bridge that doesn't report: up to it, less if it kept one).
+   * until `keptUntil`), `transcribes` (it doesn't: up to the whole audio),
+   * `again` (nor, for a book that has a read-along or an ebook written from its
+   * narration, so it was transcribed before), or `unknown` (a Bridge that
+   * doesn't report: up to it, less if it kept one).
    */
-  transcript: 'kept' | 'again' | 'unknown';
+  transcript: 'kept' | 'transcribes' | 'again' | 'unknown';
   keptUntil?: string;
 }
 
 export function readalongDialogView(
-  e: Pick<ReadalongEstimate, 'writable' | 'ebook' | 'from_narration' | 'transcripts'>,
+  e: Pick<ReadalongEstimate, 'writable' | 'ebook' | 'from_narration' | 'transcripts' | 'readalong'>,
   bridge: ReadalongBridge,
 ): ReadalongDialogView {
+  const narrated = isNarrationEbook(e.ebook);
   const view: ReadalongDialogView = {
     notWritable: !e.writable,
     canConfirm:
       e.writable &&
-      ((e.ebook !== null && !isNarrationEbook(e.ebook)) || e.from_narration === true) &&
+      ((e.ebook !== null && !narrated) || e.from_narration === true) &&
       bridge !== 'too_old',
-    transcript: !e.transcripts ? 'unknown' : e.transcripts.held ? 'kept' : 'again',
+    transcript: !e.transcripts
+      ? 'unknown'
+      : e.transcripts.held
+        ? 'kept'
+        : e.readalong || narrated
+          ? 'again'
+          : 'transcribes',
   };
   if (e.transcripts?.held && e.transcripts.until) view.keptUntil = e.transcripts.until;
   return view;

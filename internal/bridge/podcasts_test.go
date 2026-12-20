@@ -838,6 +838,114 @@ func TestSubscribeAdoptRacesTheEnd(t *testing.T) {
 	}
 }
 
+// A job's end is reported with secretFlowMu let go, once each, whatever ended
+// it under that lock: a private request lost at a restart (ExpirePrivateRequests,
+// or a claim's sweep of them), a lease that ran out on its last attempt seen by a
+// claim, and a stopping request replaced by a new one for its feed. A fold may
+// take its time (server#698), which a follow or a claim must not wait behind.
+func TestEndsAreReportedOutsideTheSecretLock(t *testing.T) {
+	ctx := context.Background()
+	const secret = "https://example.com/private?auth=SECRET123"
+	subscribe := func(t *testing.T, q *testQueue) int64 {
+		t.Helper()
+		j, _, err := q.EnqueueSubscribe(ctx, q.lib, q.admin, secret, true, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return j.ID
+	}
+	claim := func(t *testing.T, q *testQueue) *Job {
+		t.Helper()
+		j, err := q.ClaimFor(ctx, q.token, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return j
+	}
+	for _, c := range []struct {
+		name string
+		// setup leaves the jobs run is to end, and returns them.
+		setup func(t *testing.T, q *testQueue) []int64
+		run   func(t *testing.T, q *testQueue)
+	}{
+		{"expire private requests", func(t *testing.T, q *testQueue) []int64 {
+			id := subscribe(t, q)
+			q.privateURLs = map[int64]string{} // as after a restart
+			return []int64{id}
+		}, func(t *testing.T, q *testQueue) {
+			if err := q.ExpirePrivateRequests(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"a claim that only ends a lost request", func(t *testing.T, q *testQueue) []int64 {
+			id := subscribe(t, q)
+			q.privateURLs = map[int64]string{}
+			return []int64{id}
+		}, func(t *testing.T, q *testQueue) {
+			if j := claim(t, q); j != nil {
+				t.Fatalf("claimed %+v", j)
+			}
+		}},
+		{"a claim past a lapsed last lease", func(t *testing.T, q *testQueue) []int64 {
+			id := subscribe(t, q)
+			if j := claim(t, q); j == nil || j.ID != id {
+				t.Fatalf("claimed %+v", j)
+			}
+			if _, err := q.db.ExecContext(ctx, `UPDATE bridge_jobs SET attempts=?`, MaxAttempts); err != nil {
+				t.Fatal(err)
+			}
+			q.advance(Lease + time.Second)
+			return []int64{id}
+		}, func(t *testing.T, q *testQueue) {
+			if j := claim(t, q); j != nil {
+				t.Fatalf("claimed %+v", j)
+			}
+		}},
+		{"a subscribe over a stopping request", func(t *testing.T, q *testQueue) []int64 {
+			id := subscribe(t, q)
+			if j := claim(t, q); j == nil || j.ID != id {
+				t.Fatalf("claimed %+v", j)
+			}
+			if _, err := q.Cancel(ctx, id); err != nil {
+				t.Fatal(err)
+			}
+			return []int64{id}
+		}, func(t *testing.T, q *testQueue) { subscribe(t, q) }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			q := podcastQueue(t)
+			want := c.setup(t, q)
+			var ended []int64
+			unlocked := func(who string, j Job) {
+				if !q.secretFlowMu.TryLock() {
+					t.Errorf("%s of job %d with the subscribe lock held", who, j.ID)
+					return
+				}
+				q.secretFlowMu.Unlock()
+			}
+			q.OnEnded = func(_ context.Context, j Job) {
+				unlocked("OnEnded", j)
+				ended = append(ended, j.ID)
+			}
+			q.OnTransition = func(_ context.Context, j Job, _ string) { unlocked("OnTransition", j) }
+			c.run(t, q)
+			if !slices.Equal(ended, want) {
+				t.Errorf("ended %v, want %v once", ended, want)
+			}
+			// Asked again, nothing is reported twice.
+			if err := q.ExpirePrivateRequests(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := q.Job(ctx, want[0]); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(ended, want) {
+				t.Errorf("then ended %v, want %v once", ended, want)
+			}
+		})
+	}
+}
+
 // Each OnEnded fold has a budget of its own (server#219): one fold that spends
 // the caller's deadline leaves the next one minFoldBudget, never a dead
 // context.

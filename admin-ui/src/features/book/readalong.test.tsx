@@ -155,7 +155,7 @@ describe('the Read-along card', () => {
     expect(queued(calls)[0].body).toMatchObject({ kind: 'readalong.align', params: {} });
   });
 
-  it('quotes transcribing again when the Bridge no longer keeps the transcript', async () => {
+  it('quotes the transcription for a book never made before, not "again" (server#705)', async () => {
     const user = userEvent.setup();
     mockFetch(
       routes(
@@ -171,6 +171,22 @@ describe('the Read-along card', () => {
     renderApp(URL);
     await user.click(await screen.findByRole('button', { name: 'Make read-along' }));
     const dialog = await screen.findByRole('dialog', { name: 'Make a read-along' });
+    expect(await within(dialog).findByText('Transcribes: up to 2.5h')).toBeInTheDocument();
+  });
+
+  it('quotes transcribing again to make one again the Bridge no longer keeps the transcript of', async () => {
+    const user = userEvent.setup();
+    const readalong = { state: 'stale', reason: 'ebook_changed' } as const;
+    mockFetch(
+      routes(
+        { ebook: EBOOK, readalong },
+        {},
+        readalongEstimate({ readalong, transcripts: { held: false, until: null } }),
+      ),
+    );
+    renderApp(URL);
+    await user.click(await screen.findByRole('button', { name: 'Make again' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Make the read-along again' });
     expect(await within(dialog).findByText('Transcribes again: up to 2.5h')).toBeInTheDocument();
   });
 
@@ -347,6 +363,62 @@ describe('the Read-along card', () => {
       ),
     ).toBeVisible();
     expect(within(card).queryByText(/^the ebook/)).toBeNull();
+  });
+
+  it('names the chapters that lost text instead of advising on the edition (server#705)', async () => {
+    const warning = 'The full transcript was unavailable for chapters 3 and 4.';
+    mockFetch(
+      routes(undefined, {
+        'GET /admin/bridge/jobs': {
+          body: {
+            jobs: [
+              job({
+                state: 'failed',
+                error: "the ebook and the narration don't match: 31% lined up",
+                result: { warning },
+              }),
+            ],
+          },
+        },
+      }),
+    );
+    renderApp(URL);
+    const card = await screen.findByRole('region', { name: 'Read-along' });
+    expect(
+      await within(card).findByText(
+        'Only 31% of the ebook lined up with the narration, so nothing was saved.',
+      ),
+    ).toBeVisible();
+    expect(within(card).getByText(warning)).toBeVisible();
+    expect(within(card).queryByText(/same edition/)).toBeNull();
+  });
+
+  it('says a read-along waits for its turn at speech recognition, not its stage (server#705)', async () => {
+    mockFetch(
+      routes(undefined, {
+        'GET /admin/bridge/jobs': {
+          body: {
+            jobs: [
+              job({
+                progress: {
+                  step: 'waiting',
+                  stage: 'readalong_aligning',
+                  message_code: 'asr_turn_wait',
+                  message: 'Waiting for a turn to use speech recognition',
+                  cost_usd: 0,
+                },
+              }),
+            ],
+          },
+        },
+      }),
+    );
+    renderApp(URL);
+    const card = await screen.findByRole('region', { name: 'Read-along' });
+    expect(
+      await within(card).findAllByText('Waiting for a turn to use speech recognition'),
+    ).toHaveLength(1);
+    expect(within(card).queryByText(/Lining up the ebook/)).toBeNull();
   });
 
   it('shows a ready map in one line, without the job that made it (S265-CARD)', async () => {

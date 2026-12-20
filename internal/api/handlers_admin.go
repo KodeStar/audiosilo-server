@@ -1193,8 +1193,8 @@ func (a *API) handleSetFolderOverride(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "path is required")
 		return
 	}
-	if _, err := library.ContentJoin(lib.Root, path); metadata.GaveUp(err) {
-		writeShareNotAnswering(w) // the join's look a share failed: no answer about the path
+	if _, err := library.ContentJoinBounded(r.Context(), lib.Root, path, a.fileWait); metadata.GaveUp(err) {
+		writeShareNotAnswering(w) // the join's look a share failed or never answered: no answer about the path
 		return
 	} else if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid path")

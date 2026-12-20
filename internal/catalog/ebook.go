@@ -71,7 +71,9 @@ func effectiveEbook(realPath string, realSize int64, narrationPath string, narra
 // ebook_sig): Sig the signature of the file BookEbook's rule names ("" for none),
 // Path that file when it is a readable epub ("" when none or unreadable). Unread:
 // it couldn't be read right now, so UpsertBook keeps what is stored (a new row
-// gets none, which the next scan reads again). Was is for SetEbooks.
+// gets none, which the next scan reads again); a walk's candidate whose look was
+// given up on then has that look's error in GaveUp, Path the file it was at. Was
+// is for SetEbooks.
 type EbookReading struct {
 	Path string
 	Sig  string
@@ -79,6 +81,7 @@ type EbookReading struct {
 	// Path is "".
 	Size   int64
 	Unread bool
+	GaveUp error
 	Was    *EbookState
 }
 
@@ -104,6 +107,21 @@ func (c *Catalog) EbookStateAt(ctx context.Context, libraryID int64, bookPath st
 		return st, ErrNotFound
 	}
 	return st, err
+}
+
+// NarrationEbookAt is the EPUB made from the narration of the indexed book at
+// bookPath, whether or not a real ebook wins over it now (effectiveEbook); nil
+// for none, or while ctx's caller doesn't see one (NarrationEbooksVisible).
+// ErrNotFound when no book is indexed there.
+func (c *Catalog) NarrationEbookAt(ctx context.Context, libraryID int64, bookPath string) (*Ebook, error) {
+	var narration string
+	var size int64
+	err := c.db.QueryRowContext(ctx, `SELECT narration_ebook_path, narration_ebook_size FROM books WHERE library_id = ? AND rel_path = ?`,
+		libraryID, bookPath).Scan(&narration, &size)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return effectiveEbook("", 0, narration, size, NarrationEbooksVisible(ctx)), err
 }
 
 // EbookState is a book row as a scan read it (Signature.EbookSig and IndexedAt)
