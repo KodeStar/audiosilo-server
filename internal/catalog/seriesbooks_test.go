@@ -574,7 +574,8 @@ func TestInPlacementOrder(t *testing.T) {
 // over its number in its main series, in every kind of query that reads a book
 // (its columns plain, prefixed and off a derived table), and on its main series'
 // row alone for the upcoming job. Never for a number not known, a community
-// match's blank, a book in no series, one numbered since or one reverted.
+// match's blank, a book in no series, one numbered since, one reverted, or one
+// whose main series a swap changed with no position in either.
 func TestSeriesUnnumbered(t *testing.T) {
 	t.Parallel()
 	c, ctx := newTestCatalog(t)
@@ -603,6 +604,8 @@ func TestSeriesUnnumbered(t *testing.T) {
 		{"no series", "", 0, []BookEdit{{Set: blank}}},
 		{"numbered since", "Saga", 5, []BookEdit{{Set: blank}, {Set: map[string]string{FieldSeriesIndex: "6"}}}},
 		{"reverted", "Saga", 0, []BookEdit{{Set: blank}, {Revert: []string{FieldSeriesIndex}}}},
+		{"swapped", "Other", 0, []BookEdit{{Set: map[string]string{FieldMoreSeries: `[{"name":"Saga","position":0}]`}},
+			{Set: map[string]string{FieldSeries: "Saga"}}}},
 		{"watch", "City Watch", 1, nil},
 	} {
 		if _, err := c.UpsertBook(ctx, &Book{LibraryID: lib.ID, RelPath: b.path, Title: "Book " + b.path, Series: b.series,

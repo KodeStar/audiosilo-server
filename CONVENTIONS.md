@@ -2687,7 +2687,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   swaps back. A derived value equal to what its field resolves to without an override
   (`bookLayers.unedited`: the scan's or folder layout's value; layers loaded only when a
   swap happens; a position only when the new main series is the series it numbers, by
-  any case) is written as a revert of that field instead (`seriesSwap` returns sets
+  any case, or there is none either way: a blank edit would read as a cleared number) is written as a revert of that field instead (`seriesSwap` returns sets
   and reverts, disjoint, never a field the edit names), so swapping back to a
   path-derived Sherlock Holmes #5 leaves `series_index` read off the path (unlocked,
   source `path`), while a list that was an edit before the swap stays one, and a
