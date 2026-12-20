@@ -149,6 +149,15 @@ func (b *Book) AllSeries() []SeriesRef {
 	return SeriesList(b.mainSeries(), "")
 }
 
+// SeriesNames is the names of every series the book is in, its main one first.
+func (b *Book) SeriesNames() []string {
+	var names []string
+	for _, s := range b.AllSeries() {
+		names = append(names, s.Name)
+	}
+	return names
+}
+
 // mainSeries is the book's main series with its position (Name "" for none).
 func (b *Book) mainSeries() SeriesRef {
 	return SeriesRef{Name: b.Series, Position: b.SeriesIndex, PositionEnd: b.SeriesIndexEnd}

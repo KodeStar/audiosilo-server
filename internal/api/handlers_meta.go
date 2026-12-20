@@ -301,11 +301,7 @@ func (a *API) localRails(ctx context.Context, requested *catalog.Book, env *meta
 	if err != nil {
 		return nil, nil, err
 	}
-	var own []string
-	for _, s := range requested.AllSeries() {
-		own = append(own, s.Name)
-	}
-	aliases := meta.SeriesAliases(env.Series, own)
+	aliases := meta.SeriesAliases(env.Series, requested.SeriesNames())
 	names := slices.AppendSeq(meta.SeriesNames(env.Series), maps.Keys(aliases)) // a key folds to itself
 	books, err := a.cat.SeriesBooks(ctx, scopes, names)
 	if err != nil {
@@ -381,11 +377,9 @@ func (a *API) localRails(ctx context.Context, requested *catalog.Book, env *meta
 		return nil, nil, err
 	}
 	// A book in several series is a candidate in each, at its position there
-	// (under the rail's key in a series that is one by a looser name, unless it
-	// is numbered in one of that very name too), and one in none a candidate by
-	// its work alone. requested is one too,
-	// outside every series when none named it, so the pick knows its narrator;
-	// its own work id is never read (it is placed on env's work's entry).
+	// (railKeys), and one in none a candidate by its work alone. requested is one
+	// too, outside every series when none named it, so the pick knows its
+	// narrator; its own work id is never read (it is placed on env's work's entry).
 	cands := make([]meta.LocalBook, 0, len(books)+1)
 	cand := func(b *catalog.Book) meta.LocalBook {
 		ref := catalog.Ref{LibraryID: b.LibraryID, Path: b.RelPath}
@@ -401,14 +395,7 @@ func (a *API) localRails(ctx context.Context, requested *catalog.Book, env *meta
 			cands = append(cands, cand(&books[i]))
 		}
 		for _, s := range all {
-			rails, loose := aliases[s.Key]
-			if !loose {
-				rails = []string{s.Key}
-			}
-			for _, key := range rails {
-				if loose && slices.ContainsFunc(all, func(o catalog.SeriesPosition) bool { return o.Key == key }) {
-					continue
-				}
+			for _, key := range railKeys(aliases, s.Key, all) {
 				c := cand(&books[i])
 				c.SeriesKey, c.SeriesIndex, c.SeriesIndexEnd, c.Titled = key, s.Start, s.End, titled[books[i].ID]
 				cands = append(cands, c)
@@ -435,6 +422,20 @@ func (a *API) localRails(ctx context.Context, requested *catalog.Book, env *meta
 		}
 	}
 	return meta.PlaceLocal(env.Series, current, me, cands), books, nil
+}
+
+// railKeys is the series keys a book's number in the series key places it under
+// (meta.LocalBook.SeriesKey): key itself, or the rails that series is by a looser
+// name (aliases: meta.SeriesAliases), bar one the book is numbered in by its own
+// name too. numbered is every place the book has.
+func railKeys(aliases map[string][]string, key string, numbered []catalog.SeriesPosition) []string {
+	rails, ok := aliases[key]
+	if !ok {
+		return []string{key}
+	}
+	return slices.DeleteFunc(slices.Clone(rails), func(rail string) bool {
+		return slices.ContainsFunc(numbered, func(p catalog.SeriesPosition) bool { return p.Key == rail })
+	})
 }
 
 // listeningChapter is where the caller is in book, for spoilers=hide: the

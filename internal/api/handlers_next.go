@@ -134,11 +134,7 @@ func (a *API) communityNext(ctx context.Context, libraryID int64, book *catalog.
 	if env.Work == nil || len(env.Series) == 0 {
 		return nil, nil
 	}
-	var names []string
-	for _, s := range book.AllSeries() {
-		names = append(names, s.Name)
-	}
-	at, entry := meta.NextRail(env.Series, env.Work.ID, names)
+	at, entry := meta.NextRail(env.Series, env.Work.ID, book.SeriesNames())
 	if at < 0 {
 		return nil, nil
 	}

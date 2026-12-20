@@ -30,7 +30,7 @@ func SeriesKey(name string) string {
 // its own). What is left keeps every script's letters, where NormalizeSeries
 // keeps ASCII's alone and "Метро 2033" would be any series with a 2033 in it. The
 // second try at finding the community series a local one is, once no name is
-// equal by SeriesKey (meta.SeriesAliases, the upcoming job's seriesOf).
+// equal by SeriesKey (meta.SeriesNamed). The admin console's looseSeriesKey.
 func LooseSeriesKey(name string) string {
 	return SeriesKey(dropSeriesSuffix(dropLeadingArticle(name)))
 }

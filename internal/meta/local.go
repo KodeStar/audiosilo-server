@@ -69,35 +69,63 @@ func SeriesNames(rails []MetaSeries) []string {
 	return names
 }
 
-// SeriesAliases is the rails a book's series are by a looser name: for each of
-// names, the book's series, that no rail or ordering goes by (match.SeriesKey),
-// the keys of the rails it equals give or take an article or a trailing "Series"
-// (match.LooseSeriesKey), by its own key. Main names come first, the orderings'
-// only when none matches, as the upcoming job finds a series' community one
-// (seriesOf), so a book is on the rail of the series Upcoming holds it in.
+// SeriesNamed is which of series, community ones, a local series' name is: those
+// named like it (match.SeriesKey, or the same spelling with no letter or number
+// in it), else those named like it give or take an article or a trailing
+// "Series" (match.LooseSeriesKey), loose then true. In each, the primaries, and
+// a variant reading order only when no primary is. The upcoming job (seriesOf)
+// and SeriesAliases both go by it, so a book is on the rail of the series
+// Upcoming holds it in.
+func SeriesNamed(name string, series []SeriesRef) (named []SeriesRef, loose bool) {
+	for i, fold := range []func(string) string{
+		func(n string) string { return cmp.Or(match.SeriesKey(n), n) },
+		match.LooseSeriesKey,
+	} {
+		want := fold(name)
+		if want == "" {
+			continue
+		}
+		var primaries, variants []SeriesRef
+		for _, s := range series {
+			switch {
+			case fold(s.Name) != want:
+			case s.OrderingOf == "":
+				primaries = append(primaries, s)
+			default:
+				variants = append(variants, s)
+			}
+		}
+		if len(primaries) > 0 {
+			return primaries, i > 0
+		}
+		if len(variants) > 0 {
+			return variants, i > 0
+		}
+	}
+	return nil, false
+}
+
+// SeriesAliases is the rails a book's series are by a looser name alone
+// (SeriesNamed): for each of names, the book's series, that is one, the keys of
+// the rails and orderings it is (match.SeriesKey), by its own key.
 func SeriesAliases(rails []MetaSeries, names []string) map[string][]string {
-	var mains, orderings []string
+	var refs []SeriesRef
 	for _, rail := range rails {
-		mains = append(mains, rail.Name)
+		refs = append(refs, SeriesRef{ID: rail.ID, Name: rail.Name})
 		for _, o := range rail.Orderings {
-			orderings = append(orderings, o.Name)
+			refs = append(refs, SeriesRef{ID: o.ID, Name: o.Name, OrderingOf: rail.ID})
 		}
 	}
 	out := map[string][]string{}
 	for _, name := range names {
-		key, loose := match.SeriesKey(name), match.LooseSeriesKey(name)
-		exact := func(n string) bool { return match.SeriesKey(n) == key }
-		if loose == "" || slices.ContainsFunc(mains, exact) || slices.ContainsFunc(orderings, exact) {
+		named, loose := SeriesNamed(name, refs)
+		if !loose {
 			continue
 		}
-		for _, group := range [][]string{mains, orderings} {
-			for _, n := range group {
-				if k := match.SeriesKey(n); match.LooseSeriesKey(n) == loose && !slices.Contains(out[key], k) {
-					out[key] = append(out[key], k)
-				}
-			}
-			if len(out[key]) > 0 {
-				break
+		key := match.SeriesKey(name)
+		for _, s := range named {
+			if k := match.SeriesKey(s.Name); !slices.Contains(out[key], k) {
+				out[key] = append(out[key], k)
 			}
 		}
 	}

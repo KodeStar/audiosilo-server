@@ -384,13 +384,11 @@ func TestSeriesNames(t *testing.T) {
 	}
 }
 
-// TestWithWorkIDs: a book the cache knows is placed by its work (here a novella
-// numbered like volume 2 holds no slot), the rest by series index; the books
-// given are not modified.
 func TestSeriesAliases(t *testing.T) {
 	t.Parallel()
 	ordered := func(name string, orderings ...string) MetaSeries {
 		r := named(name, "1")
+		r.ID = name
 		for _, o := range orderings {
 			r.Orderings = append(r.Orderings, MetaSeriesOrdering{Name: o})
 		}
@@ -419,6 +417,9 @@ func TestSeriesAliases(t *testing.T) {
 	}
 }
 
+// TestWithWorkIDs: a book the cache knows is placed by its work (here a novella
+// numbered like volume 2 holds no slot), the rest by series index; the books
+// given are not modified.
 func TestWithWorkIDs(t *testing.T) {
 	svc := NewService("http://meta.invalid", nil)
 	cachePut(svc.cache, nsASIN.key("B0NOVELLA"), &Enrichment{Matched: true, Work: &MetaWork{ID: "novella"}}, positiveTTL)

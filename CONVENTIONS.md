@@ -775,8 +775,8 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   rail/ordering name by `match.SeriesKey`, the console's `seriesKey` - NFKD, case,
   punctuation and spacing ignored; or is one of the requested book's own series that a rail is
   give or take an article or a trailing "Series", keyed as that rail: `meta.SeriesAliases`, by
-  `match.LooseSeriesKey` as in the upcoming job's `seriesOf`, only when no rail or ordering has the
-  name itself, main names before orderings; a book in several series is a candidate in each,
+  `meta.SeriesNamed` (`match.LooseSeriesKey`, only when no rail or ordering has the name itself, main names
+  before orderings), as the upcoming job's `seriesOf` goes by too; a book in several series is a candidate in each,
   at its position there) and `meta.PlaceLocal`
   places them: the current work's entry -> the requested book; else the book whose
   work id is known (`Book.work_id`, the shared column `catalog.workIDExpr`, else what
@@ -2670,10 +2670,11 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   position out of range still reads as it is, and a series-part tag's is bounded from 0 to 100000 where
   it is read, `seriesPartTag`, as an edit's is, `ValidSeriesPosition`; `FormatSeriesRange` the stored text). A `more_series` entry carries one as `position_end` (`SeriesRef.PositionEnd`,
   omitempty; `book_more_series.position_end`). Player `Book` JSON: `series_index_end` and
-  `series_list[].position_end`, both omitempty, and `series_unnumbered` (server#733, only ever true): an admin
+  `series_list[].position_end`, both omitempty; the admin book row `series_index_end`.
+  `series_unnumbered` beside them (server#733, only ever true): an admin
   cleared the number in the main series (a blank `series_index` override of source edited, worked out in SQL by
   `unnumberedExpr` beside the work id, so no column), so nothing reads one from the title either; a number never
-  set and a community match's blank are not it; the admin book row `series_index_end`. `seriesSwap`
+  set and a community match's blank are not it. `seriesSwap`
   carries a range both ways; the series aggregate's `positions` hold every whole number inside a
   range (`heldPositions`), so a player marking gaps sees none inside an owned omnibus.
   An admin edit that makes the main series a series its `more_series` lists (any spelling, `match.SameSeries`) -
