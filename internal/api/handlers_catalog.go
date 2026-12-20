@@ -418,25 +418,14 @@ func (a *API) writeBookPage(w http.ResponseWriter, r *http.Request, lib *catalog
 // (TitlePosition), is a work of its community series: by its work id, or its whole
 // title (meta.RailPlaces: "The Lion Mistress: Book 3" is number 7). Players show it
 // at that work's place (/meta's `local`), which clearing the number doesn't move.
-// Only as the upcoming job last read the series (catalog.SeriesMembersOf): the page
-// asks the community service nothing.
+// Only as the upcoming job last read the series (seriesPlaces): the page asks the
+// community service nothing.
 func (a *API) placedByWork(ctx context.Context, libraryID int64, d *catalog.AdminBookDetail) bool {
 	if !a.metadataOn() {
 		return false // no rail to place it
 	}
-	members, err := a.cat.SeriesMembersOf(ctx, libraryID, d.Book.Series)
-	if err != nil {
-		if ctx.Err() == nil {
-			a.log.Warn("read a book's community series failed", "err", err, "library", libraryID, "path", d.Book.Path)
-		}
-		return false
-	}
-	var places meta.RailPlaces
-	for _, m := range members {
-		places.Add(m.WorkID, m.Title, m.Position)
-	}
-	_, ok := places.At(d.WorkID, d.Book.Title, float64(d.TitlePosition))
-	return ok
+	places := a.seriesPlaces(ctx, libraryID, d.Book.Series)
+	return places.Holds(places.Work(d.WorkID, d.Book.Title, float64(d.TitlePosition)))
 }
 
 // adminRemuxes marks the book page's MP3-in-Matroska files while they are

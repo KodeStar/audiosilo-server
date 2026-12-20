@@ -308,7 +308,8 @@ func TestRailPlaces(t *testing.T) {
 		{"Eburosi Chronological", "one", "Saga, Book 3", 3, 4, 0},
 		{"Elsewhere", "one", "The Lion Mistress: Book 3", 3, 3, 0},
 	} {
-		if start, end := PlacesIn(rails, tc.series).Place(tc.work, tc.title, tc.n); start != tc.start || end != tc.end {
+		places := PlacesIn(rails, tc.series)
+		if start, end := places.Place(places.Work(tc.work, tc.title, tc.n), tc.n); start != tc.start || end != tc.end {
 			t.Errorf("%s: %q (%s) = %v-%v, want %v-%v", tc.series, tc.title, tc.work, start, end, tc.start, tc.end)
 		}
 	}

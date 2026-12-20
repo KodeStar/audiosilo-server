@@ -789,7 +789,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   at that entry instead, wherever it sits: `meta.WholeTitleWork`, the only place a cleared number leaves its book).
   **A book of another library** than the requested one's is placed by its position or title only when the two
   share an author, or at an entry whose work is by an author of its own (`LocalBook.By`, `upcoming.SharedAuthor`,
-  server#733: two series may have only the name in common, and one, "Star Wars", has many authors); one with no
+  accents and the order of a credit's words aside, server#733: two series may have only the name in common, and one, "Star Wars", has many authors); one with no
   author credit shares none. Its known work places it whoever wrote it, and a book of the requested one's library
   needs no author. A book with a known work id is never placed by
   index, bar one matched in the console (`LocalBook.Matched`, from `catalog.MatchWorkIDs`) to a work the view doesn't list, which
@@ -863,8 +863,12 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   number of its own is at its title's "Book <n>", the book asked about and the ones after it alike (server#733:
   `catalog.TitlePlace`, the api's `titlePlace` over `meta.BookPosition`, so never a cleared number), read by a second query
   of the members whose title holds "book" (`titledSeriesMembers`): after a book numbered there, before a range
-  starting there; but where the envelope's rail of that series files its work or its whole title at another
-  number, it is there (`meta.RailPlaces`: after "The Lion Mistress: Book 3", number 7, comes 8, not 4). Each is a UNION
+  starting there; but where the envelope's rail of that series files its work (the catalog's, else the cache's) or
+  its whole title at another number, it is there (`meta.RailPlaces`: after "The Lion Mistress: Book 3", number 7,
+  comes 8, not 4); a book with no envelope reads the series the upcoming job stored instead (`seriesPlaces`; before
+  the job has read it, the titles alone), so two books don't follow each other. Two copies of one book (its work, or its whole title) are at one place: the
+  number one of them in scope has of its own (`NumberedInSeries`), which a title never moves, else a copy of the book
+  asked about is where that book is. Each is a UNION
   ALL of an `idx_books_series_key` branch and a `book_more_series` branch (its key
   index, then each book by rowid); the first series with a later book that doesn't step back
   answers with the first such book (`stepsBack`: it sits at or before the current

@@ -316,7 +316,7 @@ func (c *Catalog) MetaSeriesAll(ctx context.Context) (map[string]MetaSeriesRecor
 func (c *Catalog) SeriesMembersOf(ctx context.Context, libraryID int64, name string) ([]MetaSeriesMember, error) {
 	lists, err := queryRows(ctx, c.db, func(r *sql.Rows, v *string) error { return r.Scan(v) },
 		`SELECT m.members FROM upcoming_series s JOIN meta_series m ON m.series_id = s.series_id
-		  WHERE s.library_id = ? AND s.series_key = ?`, libraryID, seriesKey(name))
+		  WHERE s.library_id = ? AND s.series_key = ? ORDER BY s.series_id`, libraryID, seriesKey(name))
 	if err != nil {
 		return nil, err
 	}

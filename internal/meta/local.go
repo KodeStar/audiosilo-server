@@ -167,16 +167,17 @@ func (p *RailPlaces) Add(id, title, position string) {
 	p.titles.Add(id, title, position)
 }
 
-// At is the position of the work of the series that a book whose title numbers it
-// n is, as PlaceLocal has it: the one it is known to be (work), else, while that is
-// not known (""), the one of its whole title (WholeTitleWork: "The Lion Mistress:
-// Book 3" is 7). ok is false when it is neither.
-func (p RailPlaces) At(work, title string, n float64) (position string, ok bool) {
-	if work == "" {
-		work = WholeTitleWork(p.titles.Of(title), n)
-	}
-	position, ok = p.works[work]
-	return position, ok
+// Work is the work a book whose title numbers it n is, as PlaceLocal has it: the
+// one it is known to be (known), else, while that is not known (""), the one of the
+// series of its whole title (WholeTitleWork), else "".
+func (p RailPlaces) Work(known, title string, n float64) string {
+	return cmp.Or(known, WholeTitleWork(p.titles.Of(title), n))
+}
+
+// Holds reports whether work is one of the series'.
+func (p RailPlaces) Holds(work string) bool {
+	_, ok := p.works[work]
+	return ok
 }
 
 // PlacesIn is the RailPlaces of the rails the local series named series is on
@@ -202,10 +203,10 @@ func PlacesIn(rails []MetaSeries, series string) RailPlaces {
 }
 
 // Place is the place of a book whose title numbers it n (end 0 when it is no
-// range): that of the work it is (At), 0 when that has no number; n when it is
-// none of the series'.
-func (p RailPlaces) Place(work, title string, n float64) (start, end float64) {
-	pos, ok := p.At(work, title, n)
+// range): that of work, the work it is (Work: "The Lion Mistress: Book 3" is at 7),
+// 0 when that has no number; n when it is none of the series'.
+func (p RailPlaces) Place(work string, n float64) (start, end float64) {
+	pos, ok := p.works[work]
 	if !ok {
 		return n, 0
 	}

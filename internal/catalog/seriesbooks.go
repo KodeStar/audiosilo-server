@@ -185,7 +185,8 @@ func (c *Catalog) RailPositions(ctx context.Context, books []Book) (map[int64][]
 // from its title: start 0 for nowhere (its title states no number, it is in
 // several series, or an admin cleared its number: SeriesUnnumbered), end a
 // range's, else 0. The api's, over meta.BookPosition: nothing here reads titles.
-// Asked only about the titles titleSaysBook keeps; nil places no book.
+// Asked only about the titles titleSaysBook keeps; nil places no book. NextInSeries
+// asks it with no rows open, so there it may read the database.
 type TitlePlace func(b *Book) (start, end float64)
 
 // titleSaysBook is the SQL of whether book t's title may state a number
@@ -311,16 +312,15 @@ func (c *Catalog) nextNumbered(ctx context.Context, libraryID int64, relPath str
 // (titledSeriesMembers, each where place says).
 func (c *Catalog) nextTitled(ctx context.Context, libraryID int64, relPath string, series string, index float64, scope Scope, skip func(*Book) bool, place TitlePlace) (next *SeriesMember, numbered bool, err error) {
 	q, args := titledSeriesMembers(libraryID, relPath, series, scope)
-	rows, err := c.db.QueryContext(ctx, q, args...)
+	// Read whole before any is placed: place may read the database.
+	members, err := queryRows(ctx, c.db, func(r *sql.Rows, m **SeriesMember) (err error) {
+		*m, err = scanMember(ctx, r)
+		return err
+	}, q, args...)
 	if err != nil {
 		return nil, false, err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		m, err := scanMember(ctx, rows)
-		if err != nil {
-			return nil, false, err
-		}
+	for _, m := range members {
 		m.Position, m.PositionEnd = place(&m.Book)
 		if m.Position <= 0 {
 			continue
@@ -333,7 +333,7 @@ func (c *Catalog) nextTitled(ctx context.Context, libraryID int64, relPath strin
 			next = m
 		}
 	}
-	return next, numbered, rows.Err()
+	return next, numbered, nil
 }
 
 // laterSeriesMembers is nextNumbered's query, and its args: the numbered
@@ -350,6 +350,20 @@ func laterSeriesMembers(libraryID int64, relPath string, series string, index fl
 // the series (above 0).
 func numberedSeriesMembers(libraryID int64, relPath string, series string, scope Scope) (string, []any) {
 	return seriesMembersQuery(libraryID, relPath, series, scope, `b.series_index > 0`, `m.position > 0`)
+}
+
+// NumberedInSeries returns the books with a number of their own in the series named
+// series (any spelling) within one library and scope, other than the one at
+// relPath, by position, then a range's end, then path.
+func (c *Catalog) NumberedInSeries(ctx context.Context, libraryID int64, relPath, series string, scope Scope) ([]SeriesMember, error) {
+	q, args := numberedSeriesMembers(libraryID, relPath, series, scope)
+	return queryRows(ctx, c.db, func(r *sql.Rows, m *SeriesMember) error {
+		read, err := scanMember(ctx, r)
+		if err == nil {
+			*m = *read
+		}
+		return err
+	}, `SELECT `+derivedBookCols+`, pos, pos_end FROM (`+q+`) ORDER BY pos, pos_end, rel_path`, args...)
 }
 
 // titledSeriesMembers is seriesMembersQuery over the books a title may place: in
