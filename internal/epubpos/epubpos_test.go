@@ -584,3 +584,30 @@ func TestConcurrentUse(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+// CFIBefore orders two places of one spine item by their CFIs alone, whatever
+// assertions each carries; a range counts as its start, and places in two items
+// (or unreadable) are in no order.
+func TestCFIBefore(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		a, b string
+		want bool
+	}{
+		{"epubcfi(/6/4!/4/2)", "epubcfi(/6/4!/4/18/1:499)", true}, // a chapter's start
+		{"epubcfi(/6/4!/4/18/1:499)", "epubcfi(/6/4!/4/2)", false},
+		{"epubcfi(/6/4[ch02]!/4/18/1:2)", "epubcfi(/6/4!/4,/18/1:499,/24/1:107)", true},
+		{"epubcfi(/6/4!/4/18/1:499)", "epubcfi(/6/4!/4,/18/1:499,/24/1:107)", false}, // the same place
+		{"epubcfi(/6/4!/4/18)", "epubcfi(/6/4!/4/18/1:0)", true},                     // an element, its text
+		{"epubcfi(/6/4!/4/18/1)", "epubcfi(/6/4!/4/18/1:0)", false},                  // no offset is 0
+		{"epubcfi(/6/4!/4/8/1:0)", "epubcfi(/6/4!/4/18[as-42]/2/1:0)", true},         // numbers, not text
+		{"epubcfi(/6/4!/4/2)", "epubcfi(/6/6!/4/18/1:499)", false},                   // another item
+		{"epubcfi(/6/6!/4/2)", "epubcfi(/6/4!/4/18/1:499)", false},
+		{"epubcfi(/6/4!/4/2)", "epubcfi(nonsense)", false},
+		{"", "epubcfi(/6/4!/4/2)", false},
+	} {
+		if got := CFIBefore(tc.a, tc.b); got != tc.want {
+			t.Errorf("CFIBefore(%s, %s) = %v, want %v", tc.a, tc.b, got, tc.want)
+		}
+	}
+}

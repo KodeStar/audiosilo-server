@@ -2,6 +2,7 @@ package epubpos
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -160,6 +161,35 @@ func (b *Book) cfiSpine(s string) (int, error) {
 		return 0, err
 	}
 	return b.spineOf(pkg)
+}
+
+// CFIBefore reports whether CFI a is a place before CFI b in the same spine
+// item, by the CFIs alone (no book opened): the order of their steps, then of
+// their offsets, an element before what it holds. False for two spine items,
+// and for a CFI that can't be read.
+func CFIBefore(a, b string) bool {
+	pkgA, pathA, err := splitCFI(a)
+	if err != nil {
+		return false
+	}
+	pkgB, pathB, err := splitCFI(b)
+	if err != nil {
+		return false
+	}
+	itemA, _, errA := parsePath(pkgA)
+	itemB, _, errB := parsePath(pkgB)
+	if errA != nil || errB != nil || !slices.Equal(itemA, itemB) {
+		return false
+	}
+	stepsA, offA, errA := parsePath(pathA)
+	stepsB, offB, errB := parsePath(pathB)
+	if errA != nil || errB != nil {
+		return false
+	}
+	if c := slices.Compare(stepsA, stepsB); c != 0 {
+		return c < 0
+	}
+	return max(offA, 0) < max(offB, 0)
 }
 
 // parseCFI reads the CFI s, collapsed to one point.

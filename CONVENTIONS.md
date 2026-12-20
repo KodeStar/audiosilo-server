@@ -347,16 +347,26 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   spine item's start; else no reading place) and
   saves it as the owner's reading place by Sync v2's rule (`saveReadingTx`, `ResolvePlace`) as device
   `koreader:<device_id>` (reserved: a player's save naming one is 400), the token's name its device name,
-  the base the token's `seen_version` (0 without a row: diverged, the further place kept), stamped with
+  the base the token's `seen_version` in this copy (0 without a row, or one whose `document` is another
+  file's: diverged, the further place kept), stamped with
   the server's clock but after the stored place (`kosyncStamp`: a player's clock may run ahead, and a push
-  ordered by time came after the place it saw). Either way the
+  ordered by time came after the place it saw). A push whose CFI is before the stored place's in the same
+  spine item (`epubpos.CFIBefore`) is not saved when its copy never saw that place, or is superseded and
+  another device wrote it (`behindInChapter`, server#748): a place that only resolves to its chapter's start
+  still carries KOReader's own percentage, so the rule would take it for further on. Either way the
   token's `kosync_places` row keeps KOReader's words (progress, percentage, device); `wrote_version` and
   `seen_version` advance only when the push was applied (KOReader never reads the PUT's answer). **A
   pull** gives KOReader its own XPointer back while the reading place is still that push (a place row of
   the owner's with that device id, `wrote_version` the place's version and the same document; the id
   without `koreader:`), else the place's CFI converted (exact, else its spine item's start, else its
-  progression as a position), else `{}`, never a CFI or an empty progress; it then sets the token's
-  `seen_version` (written only on a change). The listening `progress` is never read or written.
+  progression as a position), else `{}`, never a CFI or an empty progress; an answered one then sets the
+  token's `seen_version` and `document` (written only on a change; another copy's push in the row is
+  dropped). **A superseded copy** (the document is not the partial MD5 of the file just opened,
+  `kosync.Ebook.Document`, so from the moment the ebook is made again, before any scan) is never given a
+  converted place, only its own push echoed, else `{}` with nothing seen: an XPointer its file lacks makes
+  KOReader open page 1 and push that, and nothing records which chapters the old file had, so a chapter's
+  start is no safer (server#748). Its pushes are converted as above. The listening `progress` is never read
+  or written.
   `kosync_places` is a sync cache in `userStateTables`, not durable state: deleted with its token (the
   FK's cascade, and `0103`'s trigger on a revoke), never carried by a move; a lost row only makes the
   next push diverge. Reading places KOReader wrote carry `source: "koreader"` (omitempty).
@@ -2613,8 +2623,9 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   (`lookTimeout`; the pass stops once one is given up on). `RecordEbookHash` adds or refreshes a row
   (only while a book is indexed at the path) and keeps a book's newest 8: a replaced ebook's old ids
   stay, so a device holding an older copy still finds the book (KOReader keeps the first id it saw in
-  its sidecar). A move carries them with the book's own state (`moveEbookHashes` in `moveBookState`,
-  dropping what an earlier book left at the new path); a join leaves the parts' ids to the prune;
+  its sidecar, even when the file is replaced in place) and its pushes land; it is given no converted place
+  (A superseded copy, KOReader sync). A move carries them with the book's own state
+  (`moveEbookHashes` in `moveBookState`, dropping what an earlier book left at the new path); a join leaves the parts' ids to the prune;
   the ids of a path no book is at go 90 days after the last full scan that saw its book
   (`PruneEbookHashes`, a full scan's post-pass, which first marks each present book's current id
   seen, at most daily).

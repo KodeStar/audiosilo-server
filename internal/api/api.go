@@ -449,7 +449,7 @@ func New(cfg *config.Config, authSvc *auth.Service, cat *catalog.Catalog, scanne
 	cat.OnBookChange(a.coverColors.Kick)
 	// KOReader sync: a book's ebook opened as the reader's route opens it, with
 	// the stream's wait (read at each open: tests shorten it).
-	a.kosync = kosync.New(kosync.Config{Catalog: cat, Open: func(ctx context.Context, lib catalog.Library, book *catalog.Book) (kosync.Positions, func(), error) {
+	a.kosync = kosync.New(kosync.Config{Catalog: cat, Open: func(ctx context.Context, lib catalog.Library, book *catalog.Book) (*kosync.Ebook, func(), error) {
 		return kosync.OpenEbook(a.streamWait)(ctx, lib, book)
 	}})
 	a.matchRuns = matchrun.New(cat, matcher, a.saveMatchCover, a.metadataOn, log)

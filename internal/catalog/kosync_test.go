@@ -246,6 +246,40 @@ func TestKosyncSeenAndEcho(t *testing.T) {
 	}
 }
 
+// A pull into another copy of the ebook makes the row that copy's: the push it
+// held, the other copy's words, is dropped, so neither copy is echoed the
+// other's, and the other copy's next push has no base (the further place kept).
+func TestKosyncSeenInAnotherCopy(t *testing.T) {
+	t.Parallel()
+	f := newKosyncFixture(t)
+	ctx, ref := t.Context(), f.ref("A/Book")
+	const pushed, other = "ae2666c78baed5346c8084413e9ce345", "15dd3107f199ca36c96cde18893e6073"
+	if !f.push(t, f.kobo, "epubcfi(/6/20!/4/2/1:0)", 0.6, "/body/DocFragment[10]/body/p.0") {
+		t.Fatal("setup push not stored")
+	}
+	// The same copy pulling keeps its push.
+	if err := f.c.MarkKosyncSeen(ctx, f.ann, f.kobo, ref, pushed, 1); err != nil {
+		t.Fatal(err)
+	}
+	if p := f.place(t, f.kobo); p.Progress == "" || p.WroteVersion != 1 {
+		t.Fatalf("after its own pull: %+v", p)
+	}
+	if err := f.c.MarkKosyncSeen(ctx, f.ann, f.kobo, ref, other, 1); err != nil {
+		t.Fatal(err)
+	}
+	if p := f.place(t, f.kobo); p.Document != other || p.SeenVersion != 1 || p.WroteVersion != 0 || p.Progress != "" || p.Percentage != 0 {
+		t.Fatalf("after the other copy's pull: %+v", p)
+	}
+	for _, doc := range []string{pushed, other} {
+		if echo, err := f.c.KosyncEcho(ctx, f.ann, ref, "DEV1", 1, doc); err != nil || echo != nil {
+			t.Fatalf("%s is echoed %+v %v", doc, echo, err)
+		}
+	}
+	if f.push(t, f.kobo, "epubcfi(/6/8!/4/2/1:0)", 0.2, "/body/DocFragment[4]/body/p.0") {
+		t.Fatal("a push from the copy that saw nothing moved the place back")
+	}
+}
+
 // The book a document id means: of the matches the scopes allow, the one
 // with the user's newest reading place, then a current hash, then the newest
 // last_seen, then the lowest library and path; none allowed is none.

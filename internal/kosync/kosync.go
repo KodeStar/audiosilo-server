@@ -30,27 +30,40 @@ type Positions interface {
 	XPointerAt(fraction float64) (string, error)
 }
 
+// Ebook is a book's ebook opened for conversions: Positions converts places in
+// it, and Document is the KOReader document id of the very file opened
+// (epubpos.PartialMD5), so a place is never taken for one in another copy.
+type Ebook struct {
+	Positions
+	Document string
+}
+
 // Opener opens book's effective ebook (a real one or the narration EPUB, as
 // ctx's gate sees it) for conversions; done releases it.
-type Opener func(ctx context.Context, lib catalog.Library, book *catalog.Book) (pos Positions, done func(), err error)
+type Opener func(ctx context.Context, lib catalog.Library, book *catalog.Book) (ebook *Ebook, done func(), err error)
 
 // OpenEbook is the Opener the server uses: the ebook opened as the reader's
 // route opens it (library.OpenBookEbookBounded), read by epubpos, the open and
 // each of its reads a metadata.Bounded call (ctx, at most timeout each): on a
 // share that stopped answering, a conversion is given up on rather than held.
 func OpenEbook(timeout time.Duration) Opener {
-	return func(ctx context.Context, lib catalog.Library, book *catalog.Book) (Positions, func(), error) {
+	return func(ctx context.Context, lib catalog.Library, book *catalog.Book) (*Ebook, func(), error) {
 		f, info, err := library.OpenBookEbookBounded(ctx, lib, book, timeout)
 		if err != nil {
 			return nil, nil, err
 		}
 		r := boundedReads{ctx: ctx, path: filepath.Join(lib.Root, filepath.FromSlash(book.Ebook.Path)), wait: timeout, f: f}
+		document, err := epubpos.PartialMD5(r, info.Size())
+		if err != nil {
+			_ = f.Close()
+			return nil, nil, err
+		}
 		b, err := epubpos.Open(r, info.Size())
 		if err != nil {
 			_ = f.Close()
 			return nil, nil, err
 		}
-		return b, func() { _ = f.Close() }, nil
+		return &Ebook{Positions: b, Document: document}, func() { _ = f.Close() }, nil
 	}
 }
 
@@ -154,34 +167,38 @@ func (s *Service) book(ctx context.Context, who Reader, document string) (*catal
 	return lib, b, nil
 }
 
-// positions opens book's ebook for conversions, or nil (with a no-op done) when
-// it can't be read: a place then converts to nothing, never an error.
-func (s *Service) positions(ctx context.Context, lib *catalog.Library, b *catalog.Book) (Positions, func()) {
-	pos, done, err := s.open(ctx, *lib, b)
-	if err != nil || pos == nil {
+// ebook opens book's ebook for conversions, or nil (with a no-op done) when it
+// can't be read: a place then converts to nothing, never an error.
+func (s *Service) ebook(ctx context.Context, lib *catalog.Library, b *catalog.Book) (*Ebook, func()) {
+	eb, done, err := s.open(ctx, *lib, b)
+	if err != nil || eb == nil {
 		return nil, func() {}
 	}
-	return pos, done
+	return eb, done
 }
 
 // Push stores KOReader's push for who and reports whether the place was
 // stored. An unknown document, or one outside who's scope, stores nothing. The
 // XPointer converts to its exact CFI, else the start of its spine item, else to
 // nothing (reading_progress untouched); the token's row keeps the push either
-// way (catalog.SaveKosyncPush).
+// way (catalog.SaveKosyncPush). A push from a superseded copy (its document is
+// not the file the book has now) converts the same way, its place in the
+// chapter not to be relied on, so it is saved as such (KosyncPush.Superseded).
 func (s *Service) Push(ctx context.Context, who Reader, in Push) (bool, error) {
 	lib, b, err := s.book(ctx, who, in.Document)
 	if err != nil || b == nil {
 		return false, err
 	}
-	cfi := ""
-	if pos, done := s.positions(ctx, lib, b); pos != nil {
-		cfi = firstOf(in.Progress, pos.ToCFI, pos.SpineStartCFI)
+	cfi, superseded := "", false
+	if eb, done := s.ebook(ctx, lib, b); eb != nil {
+		cfi = firstOf(in.Progress, eb.ToCFI, eb.SpineStartCFI)
+		superseded = eb.Document != in.Document
 		done()
 	}
 	return s.cat.SaveKosyncPush(ctx, who.Caller.ID, catalog.KosyncPush{TokenID: who.TokenID,
 		Ref: catalog.Ref{LibraryID: lib.ID, Path: b.RelPath}, Document: in.Document, Device: in.Device,
-		DeviceID: in.DeviceID, Progress: in.Progress, Percentage: in.Percentage, CFI: cfi, DeviceName: who.TokenName})
+		DeviceID: in.DeviceID, Progress: in.Progress, Percentage: in.Percentage, CFI: cfi, Superseded: superseded,
+		DeviceName: who.TokenName})
 }
 
 // Pull answers who's place in the book document names, or nil (KOReader's "no
@@ -191,6 +208,13 @@ func (s *Service) Push(ctx context.Context, who Reader, in Push) (bool, error) {
 // start, else to the text at its fraction of the book: never a CFI, an empty or
 // an unresolved string (KOReader would jump to the book's start). The token's
 // seen version is then the place's (its next push's base).
+//
+// A superseded document (KOReader opened a copy of the ebook made again since)
+// is only ever given its own copy's words, a push echoed. Anything converted
+// is a position in the file the book has now, which that copy may not hold
+// (KOReader then opens it at its start and pushes that, server#748), and
+// nothing says which chapters the old copy had, so not the chapter's start
+// either: nil, and the token has seen nothing.
 func (s *Service) Pull(ctx context.Context, who Reader, document string) (*Place, error) {
 	lib, b, err := s.book(ctx, who, document)
 	if err != nil || b == nil {
@@ -215,14 +239,16 @@ func (s *Service) Pull(ctx context.Context, who Reader, document string) (*Place
 		}
 	}
 	if place.Progress == "" {
-		pos, done := s.positions(ctx, lib, b)
-		if pos == nil {
+		eb, done := s.ebook(ctx, lib, b)
+		if eb == nil {
 			return nil, nil
 		}
-		place.Progress = firstOf(r.CFI, pos.ToXPointer, pos.SpineStartXPointer)
-		if place.Progress == "" {
-			if x, err := pos.XPointerAt(r.Progression); err == nil {
-				place.Progress = x
+		if eb.Document == document {
+			place.Progress = firstOf(r.CFI, eb.ToXPointer, eb.SpineStartXPointer)
+			if place.Progress == "" {
+				if x, err := eb.XPointerAt(r.Progression); err == nil {
+					place.Progress = x
+				}
 			}
 		}
 		done()
@@ -239,14 +265,14 @@ func (s *Service) Pull(ctx context.Context, who Reader, document string) (*Place
 	return place, nil
 }
 
-// markSeen records the version a pull answered as the token's seen version,
-// writing only when its row says otherwise.
+// markSeen records the version a pull answered as the one the token's copy
+// (document) has seen, writing only when its row says otherwise.
 func (s *Service) markSeen(ctx context.Context, who Reader, ref catalog.Ref, document string, version int64) error {
 	row, err := s.cat.GetKosyncPlace(ctx, who.TokenID, ref)
 	if err != nil {
 		return err
 	}
-	if row != nil && row.SeenVersion == version {
+	if row != nil && row.SeenVersion == version && row.Document == document {
 		return nil
 	}
 	return s.cat.MarkKosyncSeen(ctx, who.Caller.ID, who.TokenID, ref, document, version)

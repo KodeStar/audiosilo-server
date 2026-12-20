@@ -25,6 +25,7 @@ const (
 	cfiParis  = "epubcfi(/6/42!/4/2/26/1:650)"
 	xEvils    = "/body/DocFragment[16]/body/div/p[6]/text().200"
 	cfiEvils  = "epubcfi(/6/32!/4/2/14/1:200)"
+	xEarlier  = "/body/DocFragment[16]/body/div/p[3]/text().5"  // xEvils' chapter, before it
 	xHalf     = "/body/DocFragment[21]/body/div/p[8]/text().39" // XPointerAt(0.5)
 	xSpine    = "/body/DocFragment[30]/body/div.0"              // a spine item's start
 	cfiSpine  = "epubcfi(/6/60!/4/2/999/1:0)"                   // resolves only to its spine item
@@ -49,6 +50,7 @@ type env struct {
 	db        *store.DB
 	svc       *Service
 	lib       int64
+	epub      string // A/Book's ebook on disk
 	ann, bob  int64
 	kobo      int64 // ann's reader token
 	bobReader int64
@@ -70,7 +72,8 @@ func newEnv(t *testing.T) *env {
 	if err := os.MkdirAll(filepath.Join(root, "A", "Book"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "A", "Book", "pg84.epub"), epub, 0o644); err != nil {
+	e.epub = filepath.Join(root, "A", "Book", "pg84.epub")
+	if err := os.WriteFile(e.epub, epub, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	lib, err := e.cat.CreateLibrary(ctx, catalog.Library{Name: "L", Root: root})
@@ -114,19 +117,19 @@ func newEnv(t *testing.T) *env {
 	e.bobReader = exec(`INSERT INTO tokens(user_id, token_hash, kind, device_name, created_at) VALUES(?, 'h2', 'reader', 'Boox', 't')`, e.bob)
 	open := OpenEbook(5 * time.Second)
 	e.svc = New(Config{Catalog: e.cat,
-		Open: func(ctx context.Context, l catalog.Library, b *catalog.Book) (Positions, func(), error) {
+		Open: func(ctx context.Context, l catalog.Library, b *catalog.Book) (*Ebook, func(), error) {
 			if e.openErr != nil {
 				return nil, nil, e.openErr
 			}
-			pos, done, err := open(ctx, l, b)
+			eb, done, err := open(ctx, l, b)
 			if err != nil {
 				return nil, nil, err
 			}
 			e.opened++
 			if !e.fraction {
-				return noFraction{pos}, done, nil
+				eb.Positions = noFraction{eb.Positions}
 			}
-			return pos, done, nil
+			return eb, done, nil
 		},
 	})
 	return e
@@ -145,6 +148,31 @@ func (e *env) place(t *testing.T) *catalog.ReadingProgress {
 		t.Fatal(err)
 	}
 	return p
+}
+
+// row is ann's reader token's row for the book, or nil.
+func (e *env) row(t *testing.T) *catalog.KosyncPlace {
+	t.Helper()
+	p, err := e.cat.GetKosyncPlace(t.Context(), e.kobo, catalog.Ref{LibraryID: e.lib, Path: "A/Book"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// remake replaces the book's ebook with the same text under another document id
+// (a zip entry's time changed, in the first KiB the id samples). No scan reads
+// it: the index still has the old file.
+func (e *env) remake(t *testing.T) {
+	t.Helper()
+	epub, err := os.ReadFile(e.epub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	epub[10] ^= 1
+	if err := os.WriteFile(e.epub, epub, 0o644); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func (e *env) webSave(t *testing.T, cfi string, pct float64, base int64) {
@@ -207,9 +235,165 @@ func TestPushPull(t *testing.T) {
 	if e.opened != opened+1 {
 		t.Fatalf("opened the ebook %d times for one conversion", e.opened-opened)
 	}
-	// A superseded hash of the same book (KOReader's older copy) reaches it too.
-	if p := e.pull(t, e.annReader(), otherDoc); p == nil || p.Progress != xEvils || p.Document != otherDoc {
-		t.Fatalf("pull by an old hash = %+v", p)
+}
+
+// server#748: a copy of the ebook made again since (KOReader still holds the
+// old file, so its document is superseded) is never given a position worked out
+// in the file the book has now, not even the chapter's start: the old file may
+// not have it, and KOReader would open at page 1. The current copy gets the
+// exact place, an unknown one nothing.
+func TestPullSupersededCopy(t *testing.T) {
+	t.Parallel()
+	for _, cfi := range []string{cfiEvils, cfiSpine, cfiNowher} { // exact, a chapter's start, a fraction
+		e := newEnv(t)
+		e.webSave(t, cfi, 0.5, 0)
+		if p := e.pull(t, e.annReader(), otherDoc); p != nil {
+			t.Fatalf("%s: a superseded copy pulled %+v, want none", cfi, p)
+		}
+		if row := e.row(t); row != nil {
+			t.Fatalf("%s: the superseded copy is said to have seen the place: %+v", cfi, row)
+		}
+		if p := e.pull(t, e.annReader(), "unknown"); p != nil {
+			t.Fatalf("%s: an unknown document pulled %+v", cfi, p)
+		}
+		if p := e.pull(t, e.annReader(), doc); p == nil {
+			t.Fatalf("%s: the current copy pulled nothing", cfi)
+		}
+	}
+	// Its own push, while it is the place, still comes back: that copy's words.
+	e := newEnv(t)
+	if !e.push(t, e.annReader(), otherDoc, xEvils, 0.4) {
+		t.Fatal("the superseded copy's first push was not stored")
+	}
+	if p := e.pull(t, e.annReader(), otherDoc); p == nil || p.Progress != xEvils || p.DeviceID != "KOBO1" {
+		t.Fatalf("the superseded copy's own place = %+v", p)
+	}
+}
+
+// server#748: a superseded copy's push (its XPointer is often its chapter's
+// start in the file the book has now) never takes back a place further on in
+// that chapter, whatever its percentage, KOReader's count of its own pages.
+func TestPushSupersededCopy(t *testing.T) {
+	t.Parallel()
+	const xItem16 = "/body/DocFragment[16]/body/section/p[999]/text().148" // resolves to the chapter's start only
+	e := newEnv(t)
+	e.webSave(t, cfiEvils, 0.4, 0) // mid-chapter 16
+	e.pull(t, e.annReader(), otherDoc)
+	if e.push(t, e.annReader(), otherDoc, xItem16, 0.42) {
+		t.Fatal("the old copy's push was stored as the chapter's start, over a place further on in it")
+	}
+	if r := e.place(t); r.CFI != cfiEvils || r.Version != 1 {
+		t.Fatalf("after the old copy's push in the chapter: %+v", r)
+	}
+	// Refused: an earlier chapter, by the conflict rule (it saw nothing).
+	if e.push(t, e.annReader(), otherDoc, "/body/DocFragment[8]/body/div/p[2]/text().3", 0.2) {
+		t.Fatal("the old copy's push in an earlier chapter was stored")
+	}
+	// Allowed: it read on into a later one.
+	if !e.push(t, e.annReader(), otherDoc, xSpineOf, 0.5) {
+		t.Fatal("the old copy's push in a later chapter was not stored")
+	}
+	if r := e.place(t); r.CFI != cfiSpineX || r.DeviceID != "koreader:KOBO1" {
+		t.Fatalf("after the push in a later chapter: %+v", r)
+	}
+	// ... and its own place it may move back.
+	if !e.push(t, e.annReader(), otherDoc, xItem16, 0.41) {
+		t.Fatal("the old copy going back from its own place was not stored")
+	}
+	// ... within a chapter too: no finer place of another device's is lost.
+	if !e.push(t, e.annReader(), otherDoc, xEvils, 0.43) || !e.push(t, e.annReader(), otherDoc, xEarlier, 0.42) {
+		t.Fatal("the old copy going back within its own chapter was not stored")
+	}
+}
+
+// What a token saw, it saw in one copy: the place pulled into the current copy
+// was never shown in the old one beside it, so the old one's push diverges and
+// the further place stays; the current copy's own, after its pull, goes back
+// on purpose, within the chapter too. A current copy that has not pulled the
+// place can't take it back within its chapter either.
+func TestPushSeenPerCopy(t *testing.T) {
+	t.Parallel()
+	const xChapter = "/body/DocFragment[8]/body/div/p[2]/text().3"
+	e := newEnv(t)
+	e.webSave(t, cfiEvils, 0.4, 0)
+	if e.push(t, e.annReader(), doc, xEarlier, 0.42) {
+		t.Fatal("the current copy took back, within its chapter, a place it never saw")
+	}
+	if p := e.pull(t, e.annReader(), doc); p == nil || p.Progress != xEvils {
+		t.Fatalf("setup: pull = %+v", p)
+	}
+	if e.push(t, e.annReader(), otherDoc, xChapter, 0.2) {
+		t.Fatal("the old copy's push took the place for seen")
+	}
+	if r := e.place(t); r.CFI != cfiEvils {
+		t.Fatalf("after the old copy's push: %+v", r)
+	}
+	if p := e.pull(t, e.annReader(), doc); p == nil || p.Progress != xEvils {
+		t.Fatalf("the current copy's pull again = %+v", p)
+	}
+	if !e.push(t, e.annReader(), doc, xEarlier, 0.38) {
+		t.Fatal("the current copy going back within the chapter it saw was not stored")
+	}
+}
+
+// The ebook made again under a KOReader that had pulled the place: its copy is
+// superseded from then on (by the file itself, before any scan), so its pushes
+// in the chapter keep the reader's finer place, while going back a chapter, on
+// the place it saw, still applies.
+func TestPushAfterARemake(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.webSave(t, cfiEvils, 0.4, 0)
+	if p := e.pull(t, e.annReader(), doc); p == nil {
+		t.Fatal("setup: the pull gave nothing")
+	}
+	e.remake(t)
+	if p := e.pull(t, e.annReader(), doc); p != nil {
+		t.Fatalf("a pull into the copy just superseded = %+v, want none", p)
+	}
+	if e.push(t, e.annReader(), doc, "/body/DocFragment[16]/body/section/p[999]/text().148", 0.42) {
+		t.Fatal("the superseded copy took the place back to the chapter's start")
+	}
+	if !e.push(t, e.annReader(), doc, "/body/DocFragment[8]/body/div/p[2]/text().3", 0.2) {
+		t.Fatal("going back a chapter from the place it saw was not stored")
+	}
+}
+
+// The copy of the remade ebook, downloaded again by the same token, pulls the
+// place the old copy had already seen: it has now seen it too, so going back
+// within the chapter applies.
+func TestPullInTheRemadeCopy(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.webSave(t, cfiEvils, 0.4, 0)
+	if p := e.pull(t, e.annReader(), doc); p == nil {
+		t.Fatal("setup: the pull gave nothing")
+	}
+	e.remake(t)
+	f, err := os.Open(e.epub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	remade, err := epubpos.PartialMD5(f, info.Size())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.cat.RecordEbookHash(t.Context(), e.lib, "A/Book", catalog.Ebook{Path: "A/Book/pg84.epub"}, remade, "s"); err != nil {
+		t.Fatal(err)
+	}
+	if p := e.pull(t, e.annReader(), remade); p == nil || p.Progress != xEvils {
+		t.Fatalf("the new copy pulled %+v", p)
+	}
+	if row := e.row(t); row == nil || row.Document != remade || row.SeenVersion != 1 {
+		t.Fatalf("after the new copy's pull: %+v", row)
+	}
+	if !e.push(t, e.annReader(), remade, xEarlier, 0.38) {
+		t.Fatal("the new copy going back within the chapter it saw was not stored")
 	}
 }
 
