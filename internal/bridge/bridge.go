@@ -38,11 +38,10 @@ type Service struct {
 	RecordPodcastOutage func(context.Context, *sql.Tx) (func(), error)
 
 	// OnEnded hears every committed terminal transition, on a context with a
-	// budget of its own (foldContext), outside the queue's transactions (a
-	// private follow request's expiry still holds secretFlowMu, which Enqueue
-	// never takes). It must return at once; wake background work rather than
-	// re-entering the queue here. The one exception is a single Enqueue of a
-	// follow-on job (Phase 3d's read-along from the narration,
+	// budget of its own (foldContext), outside the queue's transactions and
+	// with none of its locks held. It must return at once; wake background work
+	// rather than re-entering the queue here. The one exception is a single
+	// Enqueue of a follow-on job (Phase 3d's read-along from the narration,
 	// api.chainNarrationReadalong, for a generate or detect job only), bounded
 	// by that budget.
 	OnEnded func(ctx context.Context, job Job)

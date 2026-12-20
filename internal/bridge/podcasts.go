@@ -505,9 +505,11 @@ func (s *Service) Subscribe(ctx context.Context, r SubscribeRequest) (*Job, bool
 			return nil, false, ErrNoNewRequest
 		}
 	}
+	var ended expiry
+	defer func() { s.settle(ctx, ended) }() // once the lock below is let go
 	s.secretFlowMu.Lock()
 	defer s.secretFlowMu.Unlock()
-	j, created, err := s.enqueueChecked(ctx, nj)
+	j, created, ended, err := s.enqueueChecked(ctx, nj)
 	if err == nil && private {
 		if s.beforeSecretHeld != nil {
 			s.beforeSecretHeld(j)
@@ -643,22 +645,25 @@ func (s *Service) PruneSecrets(ctx context.Context) error {
 }
 
 // ExpirePrivateRequests also runs before claims. It never hands out a private
-// subscription whose credential was lost during a server restart.
+// subscription whose credential was lost during a server restart. The requests
+// it ended are reported once the lock is let go (expireOfflineSubscribes says why
+// that loses nothing).
 func (s *Service) ExpirePrivateRequests(ctx context.Context) error {
-	s.secretFlowMu.Lock()
-	defer s.secretFlowMu.Unlock()
 	var ended []Job
+	s.secretFlowMu.Lock()
 	err := s.db.WithTx(ctx, "bridge.expirePrivate", func(tx *sql.Tx) error {
 		var err error
 		ended, err = s.expirePrivateTx(ctx, tx, s.ts())
 		return err
 	})
-	if err == nil {
-		for _, j := range ended {
-			s.report(ctx, &j, StateQueued, "")
-		}
+	s.secretFlowMu.Unlock()
+	if err != nil {
+		return err
 	}
-	return err
+	for _, j := range ended {
+		s.report(ctx, &j, StateQueued, "")
+	}
+	return nil
 }
 
 // expirePrivateTx follows lease expiry in the claim transaction too: a lease
@@ -1141,11 +1146,20 @@ func paramsUnreadReason(kind string) string {
 // claimSecret claims the next job, a private podcast.subscribe with its feed
 // URL put back from memory, under secretFlowMu. A podcast.subscribe whose
 // params can't be read comes back as stored, flagged (ParamsUnreadable), for
-// claimPriority to end outside the lock.
+// claimPriority to end outside the lock. What the claim's transactions ended is
+// settled once the lock is let go, whatever the claim itself came to: they have
+// committed, and a job's end is reported once (a fold has a budget of its own,
+// foldContext, which a follow must not wait behind).
 func (s *Service) claimSecret(ctx context.Context, token int64, kinds []string, opt ClaimOptions) (*Job, error) {
+	var ended []expiry
+	defer func() {
+		for _, e := range ended {
+			s.settle(ctx, e)
+		}
+	}()
 	s.secretFlowMu.Lock()
 	defer s.secretFlowMu.Unlock()
-	j, err := s.claimStored(ctx, token, kinds, opt)
+	j, err := s.claimStored(ctx, token, kinds, opt, &ended)
 	if err != nil || j == nil {
 		return j, err
 	}

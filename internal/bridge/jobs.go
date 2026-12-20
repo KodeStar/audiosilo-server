@@ -819,22 +819,26 @@ func (s *Service) Enqueue(ctx context.Context, j NewJob) (*Job, bool, error) {
 	if err := s.checkNewJob(ctx, &j); err != nil {
 		return nil, false, err
 	}
-	return s.enqueueChecked(ctx, j)
+	job, created, ended, err := s.enqueueChecked(ctx, j)
+	s.settle(ctx, ended)
+	return job, created, err
 }
 
 // enqueueChecked is Enqueue for a job checkNewJob has already passed (params
 // normalised): Subscribe checks an adopt-only request before it looks for the
-// open one, and the check isn't made twice.
-func (s *Service) enqueueChecked(ctx context.Context, j NewJob) (job *Job, created bool, err error) {
+// open one, and the check isn't made twice. ended is what its transaction ended
+// (lapsed leases, the stopping job this request replaced), with an error too
+// when that was committed: the caller settles it, holding no lock.
+func (s *Service) enqueueChecked(ctx context.Context, j NewJob) (job *Job, created bool, ended expiry, err error) {
 	// A new fetch's authorization is checked in the writer transaction below.
 	var refuse error
 	if j.fetch == nil {
 		h, err := s.LastHeartbeat(ctx)
 		if err != nil {
-			return nil, false, err
+			return nil, false, ended, err
 		}
 		if h == nil || !h.Offers(j.Kind) {
-			return nil, false, ErrKindUnavailable
+			return nil, false, ended, ErrKindUnavailable
 		}
 		refuse = heartbeatRefusal(h, j)
 	}
@@ -1003,21 +1007,19 @@ func (s *Service) enqueueChecked(ctx context.Context, j NewJob) (job *Job, creat
 		return err
 	})
 	if err != nil {
-		return nil, false, err
+		return nil, false, ended, err
 	}
 	if identityBusy {
 		s.wake.fire()
-		s.settle(ctx, exp) // the expiry committed with the cancel intent
-		return nil, false, ErrIdentityChanged
+		return nil, false, exp, ErrIdentityChanged // the expiry committed with the cancel intent
 	}
 	if created || promoted {
 		s.wake.fire()
 	}
-	s.settle(ctx, exp)
 	if stopping != nil {
-		s.report(ctx, stopping.job, stopping.from, "")
+		exp.failed = append(exp.failed, *stopping)
 	}
-	return job, created, nil
+	return job, created, exp, nil
 }
 
 // heartbeatRefusal is why h, the last heartbeat of a Bridge offering j's
@@ -1312,7 +1314,8 @@ const expireSQL = `UPDATE bridge_jobs SET
 	  WHERE ` + lapsedSQL
 
 // expiry is what expireTx ended: how many leases, and the jobs it failed (the
-// lease of their last attempt), each with the state it was in.
+// lease of their last attempt), each with the state it was in; a transaction
+// that ended more jobs adds them, for one settle.
 type expiry struct {
 	n      int64
 	failed []transition
@@ -1375,7 +1378,8 @@ func lastAttemptsLapsed(ctx context.Context, tx *sql.Tx, now string) ([]transiti
 }
 
 // settle follows a committed transaction whose expireTx ended e: it wakes the
-// waiting claims for the jobs it requeued and reports the jobs it failed.
+// waiting claims for the jobs it requeued and reports the jobs it failed. Never
+// called with secretFlowMu held: a report's fold may take its time.
 func (s *Service) settle(ctx context.Context, e expiry) {
 	if e.n > 0 {
 		s.wake.fire()
@@ -1481,8 +1485,9 @@ func (s *Service) ClaimWith(ctx context.Context, token int64, asked []string, wa
 // (highest priority, then oldest) that isn't held (nextQueued), leased for
 // Lease, or nil when there is none; ErrNotPaired once token is no longer the
 // paired Bridge's. An idle claim (claimDue false) answers from the reader pool
-// and writes nothing.
-func (s *Service) claimStored(ctx context.Context, token int64, kinds []string, opt ClaimOptions) (*Job, error) {
+// and writes nothing. What its transactions ended is added to ended, for the
+// caller to settle once it has let secretFlowMu go.
+func (s *Service) claimStored(ctx context.Context, token int64, kinds []string, opt ClaimOptions, ended *[]expiry) (*Job, error) {
 	due, hand, err := s.claimDue(ctx, token, kinds, opt)
 	if err != nil || !due {
 		return nil, err
@@ -1492,22 +1497,23 @@ func (s *Service) claimStored(ctx context.Context, token int64, kinds []string, 
 	// needs the fsync, its attempt number never handed out twice. The jobs it
 	// put back may be this claim's to lease, so it looks again.
 	if !hand {
-		if _, err := s.claimTx(ctx, s.db.WithTx, token, nil, ClaimOptions{}, false); err != nil {
+		if _, err := s.claimTx(ctx, s.db.WithTx, token, nil, ClaimOptions{}, false, ended); err != nil {
 			return nil, err
 		}
 		if id, err := s.nextQueued(ctx, s.db, kinds, opt); err != nil || id == 0 {
 			return nil, err
 		}
 	}
-	return s.claimTx(ctx, s.db.WithDurableTx, token, kinds, opt, true)
+	return s.claimTx(ctx, s.db.WithDurableTx, token, kinds, opt, true, ended)
 }
 
 // claimTx is a claim's transaction, run by withTx: it ends the lapsed leases
 // (expireTx) and the lost private requests (expirePrivateTx) and, with lease,
 // leases the next queued job of kinds (nil when none). Each write has its check
-// in claimDue, or an idle claim skips it.
+// in claimDue, or an idle claim skips it. What it ended, once committed, is
+// added to ended.
 func (s *Service) claimTx(ctx context.Context, withTx func(context.Context, string, func(*sql.Tx) error) error,
-	token int64, kinds []string, opt ClaimOptions, lease bool) (*Job, error) {
+	token int64, kinds []string, opt ClaimOptions, lease bool, ended *[]expiry) (*Job, error) {
 	var exp expiry
 	var job *Job
 	err := withTx(ctx, "bridge.Claim", func(tx *sql.Tx) error {
@@ -1544,7 +1550,7 @@ func (s *Service) claimTx(ctx context.Context, withTx func(context.Context, stri
 	if err != nil {
 		return nil, err
 	}
-	s.settle(ctx, exp) // the other waiting claims wake for the jobs it requeued
+	*ended = append(*ended, exp)
 	return job, nil
 }
 
