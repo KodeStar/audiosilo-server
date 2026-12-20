@@ -279,6 +279,13 @@ func TestItemWhileAnEbookIsCopiedOver(t *testing.T) {
 			t.Errorf("%s, %s: item = %s\nwant %s and %s", when, client, body, ebook, readalong)
 		}
 	}
+	// What /item offers is what /ebook and /readalong then answer.
+	serves := func(when, client, route string, code int, holds string) {
+		t.Helper()
+		if got, body := n.as(t, client, "GET", bookURL(n.lib.ID, route, cradleBook), n.samTok, ""); got != code || !strings.Contains(body, holds) {
+			t.Errorf("%s, %s: /%s = %d %.200q, want %d", when, client, route, got, body, code)
+		}
+	}
 	stored := fmt.Sprintf(`"ebook":{"path":%q,"size":%d}`, file, len(real))
 	narration := fmt.Sprintf(`"ebook":{"path":%q,"size":%d,"source":"transcript"}`, narrationEPUB, len(n.epub))
 	const ready, stale = `"readalong":{"state":"ready"`, `"readalong":{"state":"stale","reason":"ebook_changed"}`
@@ -288,6 +295,10 @@ func TestItemWhileAnEbookIsCopiedOver(t *testing.T) {
 	put(whole[:len(whole)/2])
 	want("mid-copy", clientNew, narration, ready)
 	want("mid-copy", clientOld, stored, stale)
+	serves("mid-copy", clientNew, "ebook", http.StatusOK, string(n.epub))
+	serves("mid-copy", clientNew, "readalong", http.StatusOK, `"coverage"`)
+	serves("mid-copy", clientOld, "ebook", http.StatusServiceUnavailable, codeShareNotAnswering)
+	serves("mid-copy", clientOld, "readalong", http.StatusConflict, `"ebook_changed"`)
 	// A map of the real ebook is not the narration EPUB's: stale beside it.
 	mapFile := cradleBook + "/.audiosilo/readalong.json"
 	writeMap(t, n.root, mapFile, readalongMapJSON(t, sha256Hex(real), bookAudio(t, n.cat, n.lib.ID, cradleBook)))
@@ -300,8 +311,10 @@ func TestItemWhileAnEbookIsCopiedOver(t *testing.T) {
 		t.Fatal(err)
 	}
 	want("mid-copy, no narration EPUB", clientNew, stored, stale)
+	serves("mid-copy, no narration EPUB", clientNew, "ebook", http.StatusServiceUnavailable, codeShareNotAnswering)
 
 	put(whole)
+	serves("the copy whole", clientNew, "ebook", http.StatusOK, string(whole))
 	want("the copy whole", clientNew, fmt.Sprintf(`"ebook":{"path":%q,"size":%d}`, file, len(whole)), stale)
 	put(real)
 	want("the mapped ebook back", clientNew, stored, ready)

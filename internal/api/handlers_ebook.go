@@ -1,8 +1,12 @@
 package api
 
 import (
+	"context"
 	"errors"
+	"fmt"
+	"io/fs"
 	"net/http"
+	"os"
 	"path"
 
 	"github.com/kodestar/audiosilo-server/internal/catalog"
@@ -33,7 +37,8 @@ const ebookCSP = "sandbox; default-src 'none'"
 // outside the caller's scope is 403. The open is a metadata.Bounded call
 // (streamWait, as the stream's looks): on a share that stopped answering, or
 // one failing as a share does that a retry may get past (EIO, ESTALE), it is a
-// 503 share_not_answering with Retry-After; one refused for good
+// 503 share_not_answering with Retry-After, as is a file still being copied over
+// the ebook (openEbookNow); one refused for good
 // (metadata.LastingFault: a permission, the device gone) is the 404 a file
 // gone is, as the stream answers it; any other (a limit of the server's own,
 // too many open files) is 500, logged.
@@ -70,7 +75,7 @@ func (a *API) serveEbook(w http.ResponseWriter, r *http.Request,
 		writeError(w, http.StatusNotFound, msgNoEbook)
 		return
 	}
-	f, info, err := library.OpenBookEbookBounded(r.Context(), *lib, book, a.streamWait)
+	f, info, err := a.openEbookNow(r.Context(), lib, book)
 	switch {
 	case metadata.GaveUp(err) || metadata.TransientFault(err):
 		if r.Context().Err() == nil {
@@ -97,6 +102,25 @@ func (a *API) serveEbook(w http.ResponseWriter, r *http.Request,
 		attach(h, book)
 	}
 	http.ServeContent(w, r, path.Base(book.Ebook.Path), info.ModTime(), f)
+}
+
+// openEbookNow opens the ebook /item answers for book now: its own (a file of
+// the size the index holds, so nothing more is looked at), else, with another
+// file at that path (library.Scanner.RefreshEbook), the new one, or while that is
+// no readable epub yet (a copy still being written over it) the EPUB made from
+// the narration. With neither it is metadata.ErrNotAnswered, a 503 to ask again:
+// a player keeps what it is sent (its download, its cache by the size /item
+// gave), so a file cut short would stay broken there.
+func (a *API) openEbookNow(ctx context.Context, lib *catalog.Library, book *catalog.Book) (*os.File, fs.FileInfo, error) {
+	f, info, err := library.OpenBookEbookBounded(ctx, *lib, book, a.streamWait)
+	if err != nil || book.Ebook.Narration() || info.Size() == book.Ebook.Size {
+		return f, info, err
+	}
+	_ = f.Close()
+	if a.scanner.RefreshEbook(ctx, *lib, book, a.fileWait) {
+		return nil, nil, fmt.Errorf("%s: no readable epub yet: %w", book.Ebook.Path, metadata.ErrNotAnswered)
+	}
+	return library.OpenBookEbookBounded(ctx, *lib, book, a.streamWait)
 }
 
 // msgNoEbook is the 404 for a book with no ebook, or one gone since the scan.

@@ -103,6 +103,13 @@ func (a *API) handleReadalong(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		digest, err = a.scanner.EbookDigestNow(ctx, *lib, idx, book, a.fileWait)
 	}
+	if err == nil && !strings.EqualFold(digest, head.Ebook.SHA256) && !book.Ebook.Narration() {
+		// Another file at the ebook's path, maybe one still being copied there:
+		// then the map is checked against the ebook /item answers meanwhile.
+		if a.scanner.RefreshEbook(ctx, *lib, book, a.fileWait); book.Ebook.Narration() {
+			digest, err = a.scanner.EbookDigestNow(ctx, *lib, idx, book, a.fileWait)
+		}
+	}
 	switch {
 	case metadata.TransientFault(err):
 		writeShareNotAnswering(w)

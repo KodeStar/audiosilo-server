@@ -2494,8 +2494,11 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   ebook (server#698): the book's narration EPUB when it has one the caller sees and the file is there
   (`narrationEbookNow`), its read-along of that EPUB, else the stored ebook with its read-along `stale`
   (`readalongReplaced`: nothing hashed, and never absent, as a player drops its download's kept map
-  with an answer that has no `readalong`; `TestItemWhileAnEbookIsCopiedOver`). `/ebook` and `/readalong`
-  serve the stored ebook's file as it is. A new, renamed or removed file still waits for the scan, and
+  with an answer that has no `readalong`; `TestItemWhileAnEbookIsCopiedOver`). `/ebook` (and
+  `/opds/ebook`) and `/readalong` follow that answer: the narration EPUB and its map while `/item` names
+  them; else `/ebook` is 503 `share_not_answering`, never the file cut short, which a player would keep
+  (`openEbookNow`, asked only of a file of another size than the index holds), and `/readalong` 409
+  `ebook_changed`. A new, renamed or removed file still waits for the scan, and
   a scan that meets the cut-short copy records none until the next one. A file that can't be read right now (a
   folder that won't list, a permission, a flaky mount: `EbookReading.Unread`) keeps what is stored, in
   a backfill and an index alike (`UpsertBook`; a new row gets none), so the next scan looks again
