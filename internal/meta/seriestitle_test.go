@@ -113,16 +113,20 @@ func TestBookPosition(t *testing.T) {
 		index   float64
 		title   string
 		several bool
+		cleared bool // the player's series_unnumbered
 		want    float64
 	}{
-		{0, "Saga, Book 5", false, 5},
-		{2.5, "Saga, Book 5", false, 2.5}, // its own index always wins
-		{2, "Saga, Book 5", true, 2},
-		{0, "Saga, Book 5", true, 0}, // of which of its series?
-		{0, "Saga", false, 0},
+		{0, "Saga, Book 5", false, false, 5},
+		{2.5, "Saga, Book 5", false, false, 2.5}, // its own index always wins
+		{2, "Saga, Book 5", true, false, 2},
+		{0, "Saga, Book 5", true, false, 0}, // of which of its series?
+		{0, "Saga", false, false, 0},
+		{0, "Saga, Book 5", false, true, 0}, // an admin cleared its number
+		{2, "Saga, Book 5", false, true, 2},
+		{0, "Saga, Book 5", true, true, 0},
 	} {
-		if got := BookPosition(tc.index, tc.title, "Saga", tc.several); got != tc.want {
-			t.Errorf("BookPosition(%v, %q, several %v) = %v, want %v", tc.index, tc.title, tc.several, got, tc.want)
+		if got := BookPosition(tc.index, tc.title, "Saga", tc.several, tc.cleared); got != tc.want {
+			t.Errorf("BookPosition(%v, %q, several %v, cleared %v) = %v, want %v", tc.index, tc.title, tc.several, tc.cleared, got, tc.want)
 		}
 	}
 }

@@ -1303,10 +1303,11 @@ func leaveEdited(ctx context.Context, tx *sql.Tx, libraryID int64, path string, 
 // so provenance, revert and undo treat them like any other; but a derived value
 // equal to what its field resolves to without an override (the scan's or the
 // folder layout's value; for series_index, only when the new main series is the
-// series that value numbers) is a revert of that field, not an edit, so swapping
-// back to a path-derived series #5 leaves series_index read off the path again
-// (unlocked, source path) rather than an edited 5, while making a listed Other #5
-// the main series of a book the path numbers Sherlock Holmes #5 still edits it.
+// series that value numbers, or there is no position either way) is a revert of
+// that field, not an edit, so swapping back to a path-derived series #5 leaves
+// series_index read off the path again (unlocked, source path) rather than an
+// edited 5, while making a listed Other #5 the main series of a book the path
+// numbers Sherlock Holmes #5 still edits it.
 // set and revert never share a field and never name one the edit sets or reverts
 // itself. An edit naming more_series swaps nothing, and neither does a community
 // edit: the match plan (matchrun.planSeries) lays out series itself. Both nil
@@ -1379,8 +1380,9 @@ func seriesSwap(ctx context.Context, tx *sql.Tx, bookID int64, edit BookEdit) (s
 			// The unedited position numbers the unedited series: it is the
 			// file's own for the new main series only when that is the same
 			// series (in any spelling), not another series that happens to
-			// share the number.
-			same = same && match.SameSeries(name, unedited[FieldSeries].Value)
+			// share the number. No position either way is none to write: a
+			// blank edit says an admin cleared the number (unnumberedExpr).
+			same = same && (v == "" || match.SameSeries(name, unedited[FieldSeries].Value))
 		}
 		if same {
 			revert = append(revert, field)

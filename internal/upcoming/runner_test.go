@@ -676,6 +676,23 @@ func TestRunnerSeriesNamedLooselyLocally(t *testing.T) {
 	}
 }
 
+// The looser name keeps every script's letters: a local series never finds one
+// that shares only its Latin letters and digits.
+func TestRunnerSeriesNamedLooselyOtherScript(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.expanse("2011", "2012")
+	f.md.series["expanse"].Name = "Метро 2033"
+	f.md.workRefs["e1"] = []meta.SeriesRef{{ID: "expanse", Name: "Метро 2033"}}
+	f.book(t, f.lib, "Сталкер 2033", 1, "A1", "e1")
+	if err := f.run(t); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.items(t); len(got) != 0 {
+		t.Fatalf("items = %v, want none", got)
+	}
+}
+
 // A re-resolution that fails to read a work and matches nothing keeps the
 // series it had (and its items) for the next run, never "none found".
 func TestRunnerSeriesReadFailureKeepsSeries(t *testing.T) {

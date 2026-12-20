@@ -24,8 +24,9 @@ import (
 // Holding follows meta.PlaceLocal: a book whose community work is known holds
 // that work's entry (a range: every entry inside it) and nothing else, whatever
 // its own number says; a book whose work isn't known holds the entry at its
-// position (its own, else its title's "Book <n>", meta.BookPosition; a range at
-// that range, a single entry the range starts on), and so does a book matched
+// position (its own, else its title's "Book <n>" unless an admin cleared its
+// number, meta.BookPosition; a range at that range, a single entry the range
+// starts on), and so does a book matched
 // in the console to a work the series doesn't list (an edition the community
 // files apart): that volume is the admin's, never missing nor a release to
 // announce, while the match still decides which work the book is. A matched
@@ -48,7 +49,8 @@ import (
 // known), whether that is its recorded console match's (Matched), its
 // own position in the series (a range's end, 0 for none), and its title and the
 // local series' name as the book spells it (the title fallback, titleMatch, and
-// the title's own number, place). Several is a book in more than one series.
+// the title's own number, place). Several is a book in more than one series,
+// Unnumbered one whose number an admin cleared: no number is read from its title.
 // Author is its author credit, for the series borrowed from other libraries
 // alone (heldElsewhere), and settled a book its own community series place, or
 // whose place among the borrowed ones is known or unclear, so none of those
@@ -61,6 +63,7 @@ type OwnedBook struct {
 	Title       string
 	Series      string
 	Several     bool
+	Unnumbered  bool
 	Author      string
 	settled     bool
 }
@@ -68,7 +71,7 @@ type OwnedBook struct {
 // place is the span b holds by its number: its own position, else the one its
 // title states (meta.BookPosition); none when it has neither.
 func (b OwnedBook) place() (span, bool) {
-	n := meta.BookPosition(b.Position, b.Title, b.Series, b.Several)
+	n := meta.BookPosition(b.Position, b.Title, b.Series, b.Several, b.Unnumbered)
 	return span{n, max(n, b.PositionEnd)}, n > 0
 }
 
@@ -251,7 +254,9 @@ func Classify(series []Series, owned []OwnedBook, now time.Time, window int) (it
 // position, else none (meta.WholeTitleWork, over every series). Any other title
 // stating one names only members there, or, when no series has one there,
 // unnumbered ones: the number places the book as an index does, and a name at
-// the same place only says which work it is.
+// the same place only says which work it is. Nor does the title of a book whose
+// number an admin cleared (Unnumbered) name a volume by the series and a number
+// alone; by a name of its own, or a member's whole title, it still does.
 func titledWorks(series []Series, owned []OwnedBook) []string {
 	out := make([]string, len(owned))
 	var titles meta.TitledWorks // every member, read only when a title states a position
@@ -284,6 +289,7 @@ func titledWorks(series []Series, owned []OwnedBook) []string {
 		for _, s := range series {
 			prefixes := meta.SeriesPrefixes(s.Name, b.Series)
 			title := meta.ReadSeriesTitle(b.Title, prefixes)
+			title.Numbered = title.Numbered && !b.Unnumbered
 			for _, m := range s.Members {
 				_, numbered := parseSpan(m.Position)
 				switch {

@@ -43,7 +43,6 @@ import (
 	"github.com/kodestar/audiosilo-server/internal/catalog"
 	"github.com/kodestar/audiosilo-server/internal/meta"
 	"github.com/kodestar/audiosilo-server/internal/pool"
-	"github.com/kodestar/audiosilo-server/pkg/match"
 )
 
 // Metadata is what the job asks the community metadata service
@@ -864,12 +863,11 @@ type workSeries struct {
 }
 
 // seriesOf is the community series a local series (by its spelling) is, read
-// from the series of its works: those named like it, primaries first (a variant
-// reading order only when no primary is); else those named like it give or take
-// an article or a trailing "Series". ok is false when a work's read failed and
-// none matched: what that work would have said is unknown, so the series keeps
-// what it had until a later run. A work's series are read once a run (memo):
-// a work several local series hold (a copy in each library) is asked once.
+// from the series of its works by their names (meta.SeriesNamed). ok is false
+// when a work's read failed and none matched: what that work would have said is
+// unknown, so the series keeps what it had until a later run. A work's series
+// are read once a run (memo): a work several local series hold (a copy in each
+// library) is asked once.
 func (r *Runner) seriesOf(ctx context.Context, name string, workIDs []string, memo map[string]workSeries) (ids []string, ok bool) {
 	var refs []meta.SeriesRef
 	failed := false
@@ -890,30 +888,11 @@ func (r *Runner) seriesOf(ctx context.Context, name string, workIDs []string, me
 			}
 		}
 	}
-	for _, fold := range []func(string) string{
-		func(n string) string { return cmp.Or(match.SeriesKey(n), n) },
-		func(n string) string { return match.SeriesKey(match.NormalizeSeries(n)) },
-	} {
-		want := fold(name)
-		var primaries, variants []string
-		for _, ref := range refs {
-			if want == "" || fold(ref.Name) != want {
-				continue
-			}
-			if ref.OrderingOf == "" {
-				primaries = appendNew(primaries, ref.ID)
-			} else {
-				variants = appendNew(variants, ref.ID)
-			}
-		}
-		if len(primaries) > 0 {
-			return primaries, true
-		}
-		if len(variants) > 0 {
-			return variants, true
-		}
+	named, _ := meta.SeriesNamed(name, refs)
+	for _, ref := range named {
+		ids = appendNew(ids, ref.ID)
 	}
-	return nil, !failed
+	return ids, len(ids) > 0 || !failed
 }
 
 func appendNew(s []string, v string) []string {
@@ -1160,7 +1139,8 @@ func (r *Runner) classify(ctx context.Context, locals []*localSeries, works map[
 		o := ownSeries{watched: map[string]bool{}, owned: make([]OwnedBook, len(l.books))}
 		for j, b := range l.books {
 			o.owned[j] = OwnedBook{WorkID: works[b.Ref], Matched: b.MatchWorkID != "", Position: b.Position,
-				PositionEnd: b.PositionEnd, Title: b.Title, Series: b.SeriesName, Several: b.Several, Author: b.Author}
+				PositionEnd: b.PositionEnd, Title: b.Title, Series: b.SeriesName, Several: b.Several,
+				Unnumbered: b.Unnumbered, Author: b.Author}
 		}
 		for _, row := range by[seriesKey{l.libraryID, l.key}] {
 			rec, ok := stored[row.SeriesID]

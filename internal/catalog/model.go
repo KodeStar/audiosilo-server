@@ -88,6 +88,10 @@ type Book struct {
 	// omnibus of books 1-3: SeriesIndex 1, SeriesIndexEnd 3); 0, and omitted,
 	// when it isn't one, so a client that knows only SeriesIndex reads the start.
 	SeriesIndexEnd float64 `json:"series_index_end,omitempty"`
+	// SeriesUnnumbered: an admin cleared the book's number in Series
+	// (unnumberedExpr), so nothing reads one from its title either
+	// (meta.BookPosition); omitted otherwise, for a number never set too.
+	SeriesUnnumbered bool `json:"series_unnumbered,omitempty"`
 	// SeriesList is every series the book is in, its main one (Series) first,
 	// with its position in each - present only for a book in more than one (see
 	// FieldMoreSeries); a client otherwise reads Series/SeriesIndex.

@@ -773,17 +773,21 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   whose series - the main one (`books.series_key`), or one their `more_series` names
   (`seriesMembers`, over `book_more_series`, migration 0041) - folds to a
   rail/ordering name by `match.SeriesKey`, the console's `seriesKey` - NFKD, case,
-  punctuation and spacing ignored; a book in several series is a candidate in each,
+  punctuation and spacing ignored; or is one of the requested book's own series that a rail is
+  give or take an article or a trailing "Series", keyed as that rail: `meta.SeriesAliases`, by
+  `meta.SeriesNamed` (`match.LooseSeriesKey`, only when no rail or ordering has the name itself, main names
+  before orderings), as the upcoming job's `seriesOf` goes by too, a book in another library only when it
+  shares an author with the requested one (`upcoming.SharedAuthor`); a book in several series is a candidate in each,
   at its position there) and `meta.PlaceLocal`
   places them: the current work's entry -> the requested book; else the book whose
   work id is known (`Book.work_id`, the shared column `catalog.workIDExpr`, else what
   `CachedWorkID` knows); else (orderings) the main view's book for that work;
-  else the book's position (its own series index, else its title's "Book <n>", `meta.BookPosition`: see
-  Upcoming releases) == the entry's numeric position on a series named like that
+  else the book's position (its own series index, else its title's "Book <n>", `meta.BookPosition`, never for a number an admin
+  cleared: see Upcoming releases) == the entry's numeric position on a series named like that
   view (a range entry "1-3" holds a book at that range; an entry at one number a book at it,
   else a book whose range starts there; `parseSpan`; one only its title numbers, `LocalBook.Titled`, comes after
   one at its own index, whatever the pick says, and one whose whole title is an entry's, "Book <n>" included, is
-  at that entry instead, wherever it sits: `meta.WholeTitleWork`). A book with a known work id is never placed by
+  at that entry instead, wherever it sits: `meta.WholeTitleWork`, the only place a cleared number leaves its book). A book with a known work id is never placed by
   index, bar one matched in the console (`LocalBook.Matched`, from `catalog.MatchWorkIDs`) to a work the view doesn't list, which
   holds its own position as in upcoming (an ordering that lists its work places it there alone, not where the
   main view placed it by index); one book per entry
@@ -888,7 +892,8 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   else its own position or range, as does a console-matched book whose work the series doesn't list
   (`OwnedBook.Matched`: that volume is never missing nor announced, the match still its work; one it lists
   unnumbered holds nothing); a book's position is `meta.BookPosition` (server#679, shared with `/meta`'s
-  `local`): its own series index always, else, for a book in one series, the whole "Book <n>" its title states
+  `local`): its own series index always, else, for a book in one series whose number no admin cleared
+  (`Book.SeriesUnnumbered`, `OwnedBook.Unnumbered`), the whole "Book <n>" its title states
   (`meta.TitlePosition`: digits or "one" to "twenty", ending the title or followed only by the series' name, set
   off by a separator or the series' name; none when unclear: "The Jungle Book 2", a range or decimal, another
   count ("1 of 5", "Era 2") or an omnibus before it, a title of several parts whose last one before the number isn't the
@@ -901,14 +906,14 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   spaces), the "Book <n>" ("Book" a word of its own) and a
   series name ending the rest as whole words after another word ("Hard Luck - Diary of a Wimpy Kid, Book 8"),
   and then only a member at position n or unnumbered, whose own "Book <m>" is n if it has one; a title that is the
-  series and its number alone, "The Primal Hunter: Book Two", matches one that is that number alone), but a title that
+  series and its number alone, "The Primal Hunter: Book Two", matches one that is that number alone, unless an admin cleared the book's number), but a title that
   states a position is the member of that whole title, "Book <n>" included, wherever it sits ("The Lion Mistress:
   Book 3" is 7 in The Eburosi Chronicles; of several works of that title the one at the number, else none by title:
   `meta.WholeTitleWork`, shared with `/meta`'s `local`), else names only members there (unnumbered
   ones when no series has one there), and one naming none is placed by the number; the player's
   `src/lib/series-title.ts` and `series-model.ts` keep the same rules, with the same vectors in the same order
   (`series-title.test.ts`; `TestTitleMatch`, `TestTitlePosition`; `series-model.test.ts`'s
-  `TestClassifyWholeTitle`): change both together); kinds in order preorder (future at the date's own precision,
+  `TestClassifyWholeTitle` and `TestClassifyClearedNumber`; `bookSeriesPlace`'s `TestBookPosition`): change both together); kinds in order preorder (future at the date's own precision,
   `releaseIsFuture`), released (within `upcoming.window_days`, counted from the date's first day), missing
   (a whole-number interior gap below the highest held, plus the first whole non-preorder slot after it;
   never a fractional position); a work in two series is the first's); `runner.go` is the job; `list.go` the
@@ -2666,7 +2671,11 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   position out of range still reads as it is, and a series-part tag's is bounded from 0 to 100000 where
   it is read, `seriesPartTag`, as an edit's is, `ValidSeriesPosition`; `FormatSeriesRange` the stored text). A `more_series` entry carries one as `position_end` (`SeriesRef.PositionEnd`,
   omitempty; `book_more_series.position_end`). Player `Book` JSON: `series_index_end` and
-  `series_list[].position_end`, both omitempty; the admin book row `series_index_end`. `seriesSwap`
+  `series_list[].position_end`, both omitempty; the admin book row `series_index_end`.
+  `series_unnumbered` beside them (server#733, only ever true): an admin
+  cleared the number in the main series (a blank `series_index` override of source edited, worked out in SQL by
+  `unnumberedExpr` beside the work id, so no column), so nothing reads one from the title either; a number never
+  set and a community match's blank are not it. `seriesSwap`
   carries a range both ways; the series aggregate's `positions` hold every whole number inside a
   range (`heldPositions`), so a player marking gaps sees none inside an owned omnibus.
   An admin edit that makes the main series a series its `more_series` lists (any spelling, `match.SameSeries`) -
@@ -2679,7 +2688,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   swaps back. A derived value equal to what its field resolves to without an override
   (`bookLayers.unedited`: the scan's or folder layout's value; layers loaded only when a
   swap happens; a position only when the new main series is the series it numbers, by
-  any case) is written as a revert of that field instead (`seriesSwap` returns sets
+  any case, or there is none either way: a blank edit would read as a cleared number) is written as a revert of that field instead (`seriesSwap` returns sets
   and reverts, disjoint, never a field the edit names), so swapping back to a
   path-derived Sherlock Holmes #5 leaves `series_index` read off the path (unlocked,
   source `path`), while a list that was an edit before the swap stays one, and a
@@ -2936,7 +2945,9 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   title + author, except that swapped tags (the title is the author folder, or the cleaned author
   is the path's title; never a tag that matches its own path fact, "Dune/Dune") or a junk title/author
   (`metadata.IsGenericTitle`, "Unknown", "Various Artists")
-  take the folders' facts, `metadata.FromPathLayout`);
+  take the folders' facts, `metadata.FromPathLayout`, and `title_position`, omitted for none: the number players
+  read from the title (`meta.BookPosition`) while the series number is empty and not cleared; the Details card
+  says so under it, and its "No number" saves the blank `series_index`);
   `GET /admin/libraries/{id}/book/match?path=` (`meta.Service.Candidates`: metaserve's
   STRUCTURED match `works/match`, then up to 6 works expanded, uncached, bounded by
   `workSem` via `fetchWork`. The match gets the book's facts separately

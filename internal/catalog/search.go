@@ -50,13 +50,15 @@ func (c *Catalog) Search(ctx context.Context, query string, scopes []Scope, limi
 }
 
 // prefixCols is a Book's columns for a books table named or aliased p ("b."):
-// bookBaseCols, each prefixed, then the work id (workIDExpr) as work_id.
+// bookBaseCols, each prefixed, then the work id (workIDExpr) as work_id and the
+// cleared number (unnumberedExpr) as series_unnumbered.
 func prefixCols(p string) string {
 	cols := strings.Split(bookBaseCols, ",")
 	for i, c := range cols {
 		cols[i] = p + strings.TrimSpace(c)
 	}
-	return strings.Join(cols, ", ") + ", " + workIDExpr(strings.TrimSuffix(p, ".")) + " AS work_id"
+	t := strings.TrimSuffix(p, ".")
+	return strings.Join(cols, ", ") + ", " + workIDExpr(t) + " AS work_id, " + unnumberedExpr(t) + " AS series_unnumbered"
 }
 
 // buildMatchQuery turns free user input into a safe FTS5 prefix query. Each

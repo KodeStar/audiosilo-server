@@ -515,6 +515,39 @@ func TestClassifyWholeTitle(t *testing.T) {
 	}
 }
 
+// A book whose number an admin cleared (OwnedBook.Unnumbered) holds nothing by
+// the number in its title, nor the volume a title of the series and a number
+// alone names; a name of its own, or a member's whole title, still names its
+// work. The player's series-model.test.ts has the same cases in the same order.
+func TestClassifyClearedNumber(t *testing.T) {
+	t.Parallel()
+	two, lion := "The Primal Hunter: Book Two", "The Lion Mistress: Book 3"
+	for _, tc := range []struct {
+		name, series, title string
+		members             []string // "position|title"
+		want, cleared       string   // the position of the member held: as it is, and cleared
+	}{
+		{"by its number", "The Primal Hunter", two, []string{"2|Second Blood"}, "2", ""},
+		{"the series and a number alone", "The Primal Hunter", two, []string{"2|Primal Hunter, Book 2"}, "2", ""},
+		{"a name of its own", "Diary of a Wimpy Kid", "Hard Luck (Book 8)", []string{"7|The Third Wheel", "8|Hard Luck"}, "8", "8"},
+		{"a member's whole title", "The Eburosi Chronicles", lion, []string{"3|The Forever King", "7|" + lion}, "7", "7"},
+		{"a member's whole title, the series and a number", "The Primal Hunter", two, []string{"2|" + two}, "2", "2"},
+	} {
+		s := Series{ID: "s", Name: tc.series}
+		for _, m := range tc.members {
+			pos, title, _ := strings.Cut(m, "|")
+			s.Members = append(s.Members, catalog.MetaSeriesMember{WorkID: pos, Position: pos, Title: title, ReleaseDate: "2015"})
+		}
+		for unnumbered, want := range map[bool]string{false: tc.want, true: tc.cleared} {
+			book := OwnedBook{Title: tc.title, Series: tc.series, Unnumbered: unnumbered}
+			_, held := Classify([]Series{s}, []OwnedBook{book}, now, 90)
+			if got := strings.Join(held[0], " "); got != want {
+				t.Errorf("%s: %q, cleared %v, holds %q, want %q", tc.name, tc.title, unnumbered, got, want)
+			}
+		}
+	}
+}
+
 // A book with no number of its own sits at its title's "Book <n>"
 // (server#679) when its title names no member; its own number always wins, and
 // a title that isn't plainly a place, or a book in several series, holds

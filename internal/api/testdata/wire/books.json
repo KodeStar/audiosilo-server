@@ -41,6 +41,7 @@
             "position_end": "number"
           }
         ],
+        "series_unnumbered": "boolean",
         "size": "number",
         "subtitle": "string",
         "tags": [

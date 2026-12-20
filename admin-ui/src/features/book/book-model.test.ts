@@ -16,7 +16,7 @@ import {
   ribbonSegments,
   saveRequest,
   shownValue,
-  undoRevertRequest,
+  undoRequest,
   displayValue,
 } from './book-model';
 
@@ -136,13 +136,30 @@ describe('drafts', () => {
     const f = bookDetail().fields;
     const title = { value: 'Dune', source: 'community' as const, scanned: 'x', locked: true };
     const before = { ...f, title };
-    expect(undoRevertRequest('title', before, f)).toEqual({
+    expect(undoRequest('title', before, f)).toEqual({
       set: { title: 'Dune' },
       source: 'community',
     });
-    expect(
-      undoRevertRequest('title', { ...f, title: { ...title, source: 'edited' } }, f).source,
-    ).toBe('edited');
+    expect(undoRequest('title', { ...f, title: { ...title, source: 'edited' } }, f).source).toBe(
+      'edited',
+    );
+  });
+
+  it("undoes No number with a revert, or the community's blank it wrote over", () => {
+    const f = bookDetail().fields;
+    const blank = { value: '', source: '' as const, scanned: '', locked: false };
+    const after = {
+      ...f,
+      series_index: { ...blank, source: 'edited' as const, locked: true },
+    };
+    expect(undoRequest('series_index', { ...f, series_index: blank }, after)).toEqual({
+      revert: ['series_index'],
+    });
+    const community = { ...blank, source: 'community' as const, scanned: '5', locked: true };
+    expect(undoRequest('series_index', { ...f, series_index: community }, after)).toEqual({
+      set: { series_index: '' },
+      source: 'community',
+    });
   });
 });
 

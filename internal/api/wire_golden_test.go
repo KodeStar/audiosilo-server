@@ -656,6 +656,11 @@ func newWireMainEnv(t *testing.T) *wireMainEnv {
 	writeMap(t, root, cradleBook+"/.audiosilo/characters.json",
 		[]byte(`{"characters":[{"id":"lindon","name":"Lindon","reveal":{"chapter":1}}]}`))
 	scanFixture(t, e, lib)
+	// Mistborn's number cleared by an admin: Book.series_unnumbered (server#733).
+	if err := e.cat.EditBook(ctx, lib.ID, mistbornBook, catalog.BookEdit{Set: map[string]string{
+		catalog.FieldSeries: "Mistborn", catalog.FieldSeriesIndex: ""}}); err != nil {
+		t.Fatal(err)
+	}
 
 	sam, samTok := newUserWithSession(t, e, "sam", false)
 	if err := e.cat.GrantWholeLibrary(ctx, sam, lib.ID); err != nil {

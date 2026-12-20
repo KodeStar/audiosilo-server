@@ -569,3 +569,105 @@ func TestInPlacementOrder(t *testing.T) {
 		t.Fatalf("order = %v, want %v", got, want)
 	}
 }
+
+// TestSeriesUnnumbered: a book carries SeriesUnnumbered while an admin's blank is
+// over its number in its main series, in every kind of query that reads a book
+// (its columns plain, prefixed and off a derived table), and on its main series'
+// row alone for the upcoming job. Never for a number not known, a community
+// match's blank, a book in no series, one numbered since, one reverted, or one
+// whose main series a swap changed with no position in either.
+func TestSeriesUnnumbered(t *testing.T) {
+	t.Parallel()
+	c, ctx := newTestCatalog(t)
+	lib, err := c.CreateLibrary(ctx, Library{Name: "Main", Root: "/tmp/main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	edit := func(path string, e BookEdit) {
+		t.Helper()
+		if err := c.EditBook(ctx, lib.ID, path, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	blank := map[string]string{FieldSeriesIndex: ""}
+	city := `[{"name":"City Watch","position":2}]`
+	var plain []Book // each row as GetBookByPath reads it, "watch" last
+	for _, b := range []struct {
+		path, series string
+		index        float64
+		edits        []BookEdit
+	}{
+		{"cleared", "Saga", 5, []BookEdit{{Set: blank}}},
+		{"cleared empty", "Saga", 0, []BookEdit{{Set: blank}, {Set: map[string]string{FieldMoreSeries: city}}}},
+		{"never set", "Saga", 0, nil},
+		{"community", "Saga", 5, []BookEdit{{Set: blank, Source: SourceCommunity}}},
+		{"no series", "", 0, []BookEdit{{Set: blank}}},
+		{"numbered since", "Saga", 5, []BookEdit{{Set: blank}, {Set: map[string]string{FieldSeriesIndex: "6"}}}},
+		{"reverted", "Saga", 0, []BookEdit{{Set: blank}, {Revert: []string{FieldSeriesIndex}}}},
+		{"swapped", "Other", 0, []BookEdit{{Set: map[string]string{FieldMoreSeries: `[{"name":"Saga","position":0}]`}},
+			{Set: map[string]string{FieldSeries: "Saga"}}}},
+		{"watch", "City Watch", 1, nil},
+	} {
+		if _, err := c.UpsertBook(ctx, &Book{LibraryID: lib.ID, RelPath: b.path, Title: "Book " + b.path, Series: b.series,
+			SeriesIndex: b.index, AddedAt: "2024-01-01T00:00:00Z"}); err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range append(b.edits, BookEdit{Match: &MatchAnchor{WorkID: "w"}, Source: SourceCommunity}) {
+			edit(b.path, e)
+		}
+		got, err := c.GetBookByPath(ctx, lib.ID, b.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plain = append(plain, *got)
+	}
+	all := Scope{LibraryID: lib.ID, AllowAll: true}
+	n := len(plain)
+	want := []string{"cleared", "cleared empty"}
+	check := func(name string, books []Book, err error, n int, want []string) {
+		t.Helper()
+		var got []string
+		for _, b := range books {
+			if b.WorkID != "w" {
+				t.Errorf("%s: %s has work %q", name, b.RelPath, b.WorkID) // the columns beside it
+			}
+			if b.SeriesUnnumbered {
+				got = append(got, b.RelPath)
+			}
+		}
+		slices.Sort(got)
+		if err != nil || len(books) != n || !slices.Equal(got, want) {
+			t.Errorf("%s: %d books, %q unnumbered, %v; want %d, %q", name, len(books), got, err, n, want)
+		}
+	}
+
+	check("GetBookByPath", plain, nil, n, want)
+	page, err := c.ListBooks(ctx, ListOptions{LibraryID: lib.ID, Limit: 50})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("ListBooks", page.Books, nil, n, want)
+	found, err := c.Search(ctx, "book", []Scope{all}, 50)
+	check("Search", found, err, n, want)
+	works, err := c.WorkBooks(ctx, []Scope{all}, []string{"w"}) // a derived table
+	check("WorkBooks", works, err, n, want)
+	next, _, err := c.NextInSeries(ctx, lib.ID, &plain[n-1], all) // a derived table and a position
+	if err != nil || next == nil {
+		t.Fatalf("next = %v, %v", next, err)
+	}
+	check("NextInSeries", []Book{*next}, nil, 1, []string{"cleared empty"})
+
+	rows, err := c.UpcomingBooks(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, r := range rows {
+		if r.Unnumbered {
+			got = append(got, r.Path+" in "+r.SeriesName)
+		}
+	}
+	if want := []string{"cleared in Saga", "cleared empty in Saga"}; !slices.Equal(got, want) {
+		t.Errorf("UpcomingBooks: %q unnumbered, want %q", got, want)
+	}
+}

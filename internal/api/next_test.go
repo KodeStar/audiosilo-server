@@ -274,6 +274,92 @@ func TestMetaLocalByTitlePosition(t *testing.T) {
 	if n := getNext(t, e.testEnv, e.url("next", "Saga/2"), e.memberTok); n.Next != nil || strings.Contains(n.raw, "Book Three") {
 		t.Fatalf("member next = %s", n.raw)
 	}
+
+	// Its number cleared by an admin, it is placed by none, and /item says so;
+	// reverted, its title counts again.
+	for _, step := range []struct {
+		edit        catalog.BookEdit
+		three, next string
+		cleared     bool
+	}{
+		{catalog.BookEdit{Set: map[string]string{catalog.FieldSeriesIndex: ""}}, "", "Saga, Book 4", true}, // the next number, 9
+		{catalog.BookEdit{Revert: []string{catalog.FieldSeriesIndex}}, "Saga, Book Three", "Saga, Book Three", false},
+	} {
+		if err := e.cat.EditBook(t.Context(), e.lib.ID, "Saga, Book Three", step.edit); err != nil {
+			t.Fatal(err)
+		}
+		if got := railLocals(t, e, "Saga/2", e.adminTok); got["three"] != step.three {
+			t.Fatalf("%+v: locals = %v, want three %q", step.edit, got, step.three)
+		}
+		if n := getNext(t, e.testEnv, e.url("next", "Saga/2"), e.adminTok); n.nextPath() != step.next {
+			t.Fatalf("%+v: next = %s", step.edit, n.raw)
+		}
+		if _, body := e.do(t, "GET", e.url("item", "Saga, Book Three"), e.adminTok, ""); strings.Contains(body, `"series_unnumbered":true`) != step.cleared {
+			t.Fatalf("%+v: item = %s", step.edit, body)
+		}
+	}
+}
+
+// TestMetaLocalLooseSeriesName: books in the requested book's local series are on
+// the rail that series is give or take an article (meta.SeriesAliases), by their
+// numbers and one matched in the console to a work the rail doesn't list among
+// them, only for a caller who can open them. A book in a series of the rail's own
+// name too is at its number there, and "Saga Chronicles" is another series.
+func TestMetaLocalLooseSeriesName(t *testing.T) {
+	t.Parallel()
+	e := newSagaEnv(t, true,
+		&catalog.Book{RelPath: "Saga/2", Series: "The Saga", SeriesIndex: 2, ASIN: "B0TWO"},
+		&catalog.Book{RelPath: "Dawn (Book 3)", Series: "The Saga"},
+		&catalog.Book{RelPath: "Edition/4", Series: "The Saga", SeriesIndex: 4},
+		&catalog.Book{RelPath: "Chronicles/1", Series: "Saga Chronicles", SeriesIndex: 1},
+	)
+	if err := e.cat.EditBook(t.Context(), e.lib.ID, "Edition/4", catalog.BookEdit{
+		Match: &catalog.MatchAnchor{WorkID: "elsewhere"}, Source: catalog.SourceCommunity}); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"one": "", "two": "Saga/2", "three": "Dawn (Book 3)", "four": "Edition/4"}
+	if got := railLocals(t, e, "Saga/2", e.adminTok); !reflect.DeepEqual(got, want) {
+		t.Fatalf("admin locals = %v, want %v", got, want)
+	}
+	if n := getNext(t, e.testEnv, e.url("next", "Saga/2"), e.adminTok); n.Source != nextCommunity || n.nextPath() != "Dawn (Book 3)" {
+		t.Fatalf("admin next = %s", n.raw)
+	}
+	// Denied: outside the member's grant none of them is placed.
+	want = map[string]string{"one": "", "two": "Saga/2", "three": "", "four": ""}
+	if got := railLocals(t, e, "Saga/2", e.memberTok); !reflect.DeepEqual(got, want) {
+		t.Fatalf("member locals = %v, want %v", got, want)
+	}
+
+	addBooks(t, e.testEnv, e.lib.ID, &catalog.Book{RelPath: "Both", Series: "The Saga", SeriesIndex: 1})
+	if got := railLocals(t, e, "Saga/2", e.adminTok); got["one"] != "Both" {
+		t.Fatalf("locals = %v, want one at Both", got)
+	}
+	setMoreSeries(t, e, "Both", `[{"name":"Saga","position":3}]`)
+	if got := railLocals(t, e, "Saga/2", e.adminTok); got["one"] != "" || got["three"] != "Both" {
+		t.Fatalf("locals = %v, want Both at three alone", got)
+	}
+}
+
+// TestMetaLocalLooseSeriesOtherLibrary: another library's book in the series the
+// rail is by a looser name is on it only when it shares an author with the
+// requested book, so /next never opens a stranger's book 3.
+func TestMetaLocalLooseSeriesOtherLibrary(t *testing.T) {
+	t.Parallel()
+	e := newSagaEnv(t, true, &catalog.Book{RelPath: "Saga/2", Series: "The Saga", SeriesIndex: 2, ASIN: "B0TWO", Author: "Ann Author"})
+	other, err := e.cat.CreateLibrary(t.Context(), catalog.Library{Name: "Other", Root: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ author, next string }{
+		{"Someone Else", ""},
+		{"", ""},
+		{"Author, Ann", "Other/3"},
+	} {
+		addBooks(t, e.testEnv, other.ID, &catalog.Book{RelPath: "Other/3", Series: "The Saga", SeriesIndex: 3, Author: tc.author})
+		if n := getNext(t, e.testEnv, e.url("next", "Saga/2"), e.adminTok); n.nextPath() != tc.next {
+			t.Fatalf("by %q: next = %s", tc.author, n.raw)
+		}
+	}
 }
 
 // TestMetaLocalWholeTitle: a book whose whole title is a rail entry's, number
@@ -294,6 +380,16 @@ func TestMetaLocalWholeTitle(t *testing.T) {
 	}
 	if got := railLocals(t, e, "Saga/2", e.memberTok); got["three"] != "" {
 		t.Fatalf("member locals = %v, want three unplaced", got)
+	}
+
+	// Its number cleared by an admin, its whole title still says which it is, as
+	// upcoming holds it.
+	if err := e.cat.EditBook(t.Context(), e.lib.ID, "Dawn (Book 4)", catalog.BookEdit{
+		Set: map[string]string{catalog.FieldSeriesIndex: ""}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := railLocals(t, e, "Saga/2", e.adminTok); !reflect.DeepEqual(got, want) {
+		t.Fatalf("cleared locals = %v, want %v", got, want)
 	}
 }
 

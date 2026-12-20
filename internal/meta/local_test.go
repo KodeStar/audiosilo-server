@@ -202,6 +202,10 @@ func TestPlaceLocalWholeTitle(t *testing.T) {
 		{"not the whole title", eburosi(), []LocalBook{titled("L", "The Lion Mistress: Book 7", 7)}, []string{"S/1", "", "L", ""}},
 		{"two entries, one at the number", twice("four@4", "twin@3"), []LocalBook{titled("L", lion, 3)}, []string{"S/1", "", "", "L"}},
 		{"two entries, neither there", twice("three@3", "twin@9"), []LocalBook{titled("L", lion, 3)}, []string{"S/1", "L", "", ""}},
+		// A number an admin cleared (0) leaves the whole title alone.
+		{"cleared, at its work's entry", eburosi(), []LocalBook{titled("L", lion, 0)}, []string{"S/1", "", "L", ""}},
+		{"cleared, no entry of its title", entries(named("S", "1", "one@1", "three@3", "nought@0", "extra@"), "One", "Three", "Nought", "Extra"),
+			[]LocalBook{titled("L", lion, 0)}, []string{"S/1", "", "", ""}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out := PlaceLocal([]MetaSeries{tc.rail}, "one", MetaLocal{LibraryID: 1, Path: "S/1"}, tc.books)[0].Works
@@ -381,6 +385,39 @@ func TestSeriesNames(t *testing.T) {
 	got := SeriesNames([]MetaSeries{r, named("Other", "2")})
 	if want := []string{"Main", "Chronological", "Other"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("SeriesNames = %q, want %q", got, want)
+	}
+}
+
+func TestSeriesAliases(t *testing.T) {
+	t.Parallel()
+	ordered := func(name string, orderings ...string) MetaSeries {
+		r := named(name, "1")
+		r.ID = name
+		for _, o := range orderings {
+			r.Orderings = append(r.Orderings, MetaSeriesOrdering{Name: o})
+		}
+		return r
+	}
+	for _, tc := range []struct {
+		name  string
+		rails []MetaSeries
+		names []string
+		want  map[string][]string
+	}{
+		{"an article", []MetaSeries{ordered("Saga")}, []string{"The Saga"}, map[string][]string{"thesaga": {"saga"}}},
+		{"a trailing Series", []MetaSeries{ordered("The Saga")}, []string{"Saga Series"}, map[string][]string{"sagaseries": {"thesaga"}}},
+		{"an equal name", []MetaSeries{ordered("the  Sága!")}, []string{"The Saga"}, map[string][]string{}},
+		{"an equal name before a loose one", []MetaSeries{ordered("Saga"), ordered("The Saga")}, []string{"The Saga"}, map[string][]string{}},
+		{"an equal ordering before a loose main name", []MetaSeries{ordered("Saga"), ordered("Other", "The Saga")}, []string{"The Saga"}, map[string][]string{}},
+		{"a main name before an ordering", []MetaSeries{ordered("Other", "Saga Series"), ordered("Saga")}, []string{"The Saga"}, map[string][]string{"thesaga": {"saga"}}},
+		{"an ordering alone", []MetaSeries{ordered("Other", "Saga")}, []string{"The Saga"}, map[string][]string{"thesaga": {"saga"}}},
+		{"two rails", []MetaSeries{ordered("Saga"), ordered("Saga Series")}, []string{"The Saga"}, map[string][]string{"thesaga": {"saga", "sagaseries"}}},
+		{"another series", []MetaSeries{ordered("Saga")}, []string{"Saga Chronicles", "!!", ""}, map[string][]string{}},
+		{"another script", []MetaSeries{ordered("Метро 2033")}, []string{"Сталкер 2033"}, map[string][]string{}},
+	} {
+		if got := SeriesAliases(tc.rails, tc.names); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: SeriesAliases(%q) = %v, want %v", tc.name, tc.names, got, tc.want)
+		}
 	}
 }
 

@@ -368,6 +368,34 @@ func TestAdminBookMatchQuery(t *testing.T) {
 	}
 }
 
+// The book page names the number players read from a title (title_position)
+// while the book has none in its one series and no admin cleared it.
+func TestAdminBookTitlePosition(t *testing.T) {
+	t.Parallel()
+	e := newTestEnv(t)
+	adminTok, _, _ := adminAndMember(t, e)
+	_, base := seedCatalog(t, e)
+	url := base + "/book?path=" + escape("Andy Weir/The Martian")
+	for _, step := range []struct{ patch, want string }{
+		{`{"set":{"title":"Dawn (Book 8)"}}`, ""}, // in no series
+		{`{"set":{"series":"Saga"}}`, "8"},
+		{`{"set":{"series_index":""}}`, ""}, // cleared
+		{`{"set":{"series_index":""},"source":"community"}`, "8"},
+		{`{"revert":["series_index"]}`, "8"},
+		{`{"set":{"series_index":"3"}}`, ""},
+		{`{"revert":["series_index"]}`, "8"},
+		{`{"set":{"more_series":"[{\"name\":\"Another\"}]"}}`, ""},
+	} {
+		resp, body := e.do(t, "PATCH", url, adminTok, step.patch)
+		var d struct {
+			TitlePosition json.RawMessage `json:"title_position"`
+		}
+		if err := json.Unmarshal([]byte(body), &d); err != nil || resp.StatusCode != 200 || string(d.TitlePosition) != step.want {
+			t.Fatalf("%s: %d title_position = %s, want %q: %s", step.patch, resp.StatusCode, d.TitlePosition, step.want, body)
+		}
+	}
+}
+
 func TestAdminBulkEditAPI(t *testing.T) {
 	t.Parallel()
 	e := newTestEnv(t)
