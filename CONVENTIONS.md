@@ -364,7 +364,8 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   token's `seen_version` and `document` (written only on a change; another copy's push in the row is
   dropped). **A superseded copy** (the document is not the partial MD5 of the file just opened,
   `kosync.Ebook.Document`, so from the moment the ebook is made again, before any scan) is never given a
-  converted place, only its own push echoed, else `{}` with nothing seen: an XPointer its file lacks makes
+  converted place, only its own push echoed, else `{}` with nothing seen (the token's `seen_version` back to 0,
+  `forgetSeen`: KOReader with no place of its own then opens page 1 and pushes it): an XPointer its file lacks makes
   KOReader open page 1 and push that, and nothing records which chapters the old file had, so a chapter's
   start is no safer (server#748). Its pushes are converted as above. The listening `progress` is never read
   or written.

@@ -346,23 +346,41 @@ func TestPushSeenPerCopy(t *testing.T) {
 // The ebook made again under a KOReader that had pulled the place: its copy is
 // superseded from then on (by the file itself, before any scan), so its pushes
 // in the chapter keep the reader's finer place, while going back a chapter, on
-// the place it saw, still applies.
+// the place it saw, still applies. Until a pull answers it nothing: KOReader with
+// no place of its own for the book (another device on the token, a wiped
+// sidecar) then opens page 1 and pushes it, so the copy has seen nothing, the
+// further place stays, and it goes on from there once it has read past it.
 func TestPushAfterARemake(t *testing.T) {
 	t.Parallel()
-	e := newEnv(t)
-	e.webSave(t, cfiEvils, 0.4, 0)
-	if p := e.pull(t, e.annReader(), doc); p == nil {
-		t.Fatal("setup: the pull gave nothing")
+	setup := func(t *testing.T) *env {
+		e := newEnv(t)
+		e.webSave(t, cfiEvils, 0.4, 0)
+		if p := e.pull(t, e.annReader(), doc); p == nil {
+			t.Fatal("setup: the pull gave nothing")
+		}
+		e.remake(t)
+		return e
 	}
-	e.remake(t)
-	if p := e.pull(t, e.annReader(), doc); p != nil {
-		t.Fatalf("a pull into the copy just superseded = %+v, want none", p)
-	}
+	e := setup(t)
 	if e.push(t, e.annReader(), doc, xEvilsTop, 0.42) {
 		t.Fatal("the superseded copy took the place back to the chapter's start")
 	}
 	if !e.push(t, e.annReader(), doc, xBefore, 0.2) {
 		t.Fatal("going back a chapter from the place it saw was not stored")
+	}
+
+	e = setup(t)
+	if p := e.pull(t, e.annReader(), doc); p != nil {
+		t.Fatalf("a pull into the copy just superseded = %+v, want none", p)
+	}
+	if e.push(t, e.annReader(), doc, xBefore, 0.001) {
+		t.Fatal("the first pages pushed after \"no progress\" were stored over the place")
+	}
+	if r := e.place(t); r.CFI != cfiEvils || r.Version != 1 {
+		t.Fatalf("after the first pages: %+v", r)
+	}
+	if !e.push(t, e.annReader(), doc, xSpineOf, 0.5) || !e.push(t, e.annReader(), doc, xBefore, 0.2) {
+		t.Fatal("reading on past the place, then back from its own, was not stored")
 	}
 }
 

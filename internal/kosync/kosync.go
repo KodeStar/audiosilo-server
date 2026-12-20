@@ -214,7 +214,8 @@ func (s *Service) Push(ctx context.Context, who Reader, in Push) (bool, error) {
 // is a position in the file the book has now, which that copy may not hold
 // (KOReader then opens it at its start and pushes that, server#748), and
 // nothing says which chapters the old copy had, so not the chapter's start
-// either: nil, and the token has seen nothing.
+// either: nil, and that copy has seen nothing, not even what it was answered
+// before the remake (forgetSeen).
 func (s *Service) Pull(ctx context.Context, who Reader, document string) (*Place, error) {
 	lib, b, err := s.book(ctx, who, document)
 	if err != nil || b == nil {
@@ -252,6 +253,9 @@ func (s *Service) Pull(ctx context.Context, who Reader, document string) (*Place
 			}
 		}
 		done()
+		if eb.Document != document {
+			return nil, s.forgetSeen(ctx, who, ref, document)
+		}
 		if place.Progress == "" {
 			return nil, nil
 		}
@@ -276,6 +280,19 @@ func (s *Service) markSeen(ctx context.Context, who Reader, ref catalog.Ref, doc
 		return nil
 	}
 	return s.cat.MarkKosyncSeen(ctx, who.Caller.ID, who.TokenID, ref, document, version)
+}
+
+// forgetSeen drops the version the token's superseded copy (document) had seen,
+// when its row says one: a pull that answers nothing leaves KOReader where its
+// own sidecar puts it, page 1 with none (another device on the token, a sidecar
+// wiped), and its next push, on a place it was answered before the remake, would
+// take that page for a move back on purpose. On no base the further place stays.
+func (s *Service) forgetSeen(ctx context.Context, who Reader, ref catalog.Ref, document string) error {
+	row, err := s.cat.GetKosyncPlace(ctx, who.TokenID, ref)
+	if err != nil || row == nil || row.Document != document || row.SeenVersion == 0 {
+		return err
+	}
+	return s.cat.MarkKosyncSeen(ctx, who.Caller.ID, who.TokenID, ref, document, 0)
 }
 
 // firstOf is the first of convs' answers for in that converts to something.
