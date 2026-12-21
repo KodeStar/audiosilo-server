@@ -290,8 +290,9 @@ type NamedPortraits struct {
 // that credit's role, to a person with at least one portrait: each spelling once
 // per role, by name and then role. A name credited only as a narrator is never
 // listed as an author, however an author of that name is linked, and the other
-// way round. A name in no book the caller can see is never listed, so the answer
-// says nothing about another part of the server.
+// way round. A name in no book the caller can see is never listed. The links
+// are the server's, though, worked out over every library: a visible name may
+// carry a link only a book the caller can't see made.
 func (c *Catalog) ScopedPersonPortraits(ctx context.Context, scopes []Scope) ([]NamedPortraits, error) {
 	type linked struct {
 		key LinkKey
