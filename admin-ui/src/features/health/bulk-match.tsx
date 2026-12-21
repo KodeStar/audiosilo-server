@@ -1065,7 +1065,7 @@ function ItemRow({
           const [first, too] = HOLD_TEXT[reason];
           return (
             <span key={reason} className="text-[12.5px] text-warning [overflow-wrap:anywhere]">
-              {t(i === 0 ? first : too, reason === 'length_differs' ? lengths : undefined)}
+              {t(i === 0 ? first : too, reason === 'length_differs' ? (lengths ?? {}) : {})}
             </span>
           );
         })}
