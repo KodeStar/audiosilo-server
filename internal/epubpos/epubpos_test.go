@@ -378,6 +378,66 @@ func TestConverterRules(t *testing.T) {
 	}
 }
 
+// TestSentenceSpans: a chapter as the Bridge's narration EPUB lays it out
+// (audiosilo-bridge internal/narration: each sentence in a span with an id, a
+// space between two) converts both ways, inside the spans and between them.
+func TestSentenceSpans(t *testing.T) {
+	t.Parallel()
+	b := openBytes(t, makeEpub(t, false, `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en" xml:lang="en">
+<head>
+<meta charset="UTF-8"/>
+<title>One</title>
+<link rel="stylesheet" type="text/css" href="../style.css"/>
+</head>
+<body>
+<h1>One</h1>
+<p><span id="as-1">Only one here.</span></p>
+<p><span id="as-2">It was a &quot;dark&quot; &amp; stormy night!</span> <span id="as-3">“🎧 on,” she said.</span> <span id="as-4">Then quiet.</span></p>
+</body>
+</html>
+`))
+	const p1, p2 = "/body/DocFragment[1]/body/p[1]", "/body/DocFragment[1]/body/p[2]"
+	for _, c := range []struct{ name, x, cfi, written string }{
+		{"the heading", "/body/DocFragment[1]/body/h1/text().0", "epubcfi(/6/2!/4/2/1:0)", "epubcfi(/6/2!/4/2/1:0)"},
+		{"a paragraph's only sentence", p1 + "/span/text().5", "epubcfi(/6/2!/4/4/2/1:5)", "epubcfi(/6/2!/4/4/2[as-1]/1:5)"},
+		{"a first sentence, past the escapes", p2 + "/span[1]/text().18", "epubcfi(/6/2!/4/6/2/1:18)", "epubcfi(/6/2!/4/6/2[as-2]/1:18)"},
+		{"a first sentence's end", p2 + "/span[1]/text().31", "epubcfi(/6/2!/4/6/2/1:31)", "epubcfi(/6/2!/4/6/2[as-2]/1:31)"},
+		{"the space after it", p2 + "/text()[1].0", "epubcfi(/6/2!/4/6/3:0)", "epubcfi(/6/2!/4/6/3:0)"},
+		{"the next space's end", p2 + "/text()[2].1", "epubcfi(/6/2!/4/6/5:1)", "epubcfi(/6/2!/4/6/5:1)"},
+		{"a second sentence, past a surrogate pair", p2 + "/span[2]/text().3", "epubcfi(/6/2!/4/6/4/1:4)", "epubcfi(/6/2!/4/6/4[as-3]/1:4)"},
+		{"a last sentence", p2 + "/span[3]/text().5", "epubcfi(/6/2!/4/6/6/1:5)", "epubcfi(/6/2!/4/6/6[as-4]/1:5)"},
+		// The reader's page starting at a whole sentence, and the paragraph's start.
+		{"a sentence's element", p2 + "/span[2].0", "epubcfi(/6/2!/4/6/4)", "epubcfi(/6/2!/4/6,/4[as-3],/6[as-4]/1:11)"},
+		{"a paragraph", p2 + ".0", "epubcfi(/6/2!/4/6)", "epubcfi(/6/2!/4/6)"},
+	} {
+		// KOReader's push, and its way back.
+		if got, err := b.ToCFI(c.x); err != nil || got != c.cfi {
+			t.Errorf("%s: ToCFI(%s) = %q, %v; want %q", c.name, c.x, got, err, c.cfi)
+		}
+		// The CFI as ToCFI writes it and as foliate-js does, its ids asserted.
+		for _, cfi := range []string{c.cfi, c.written} {
+			if got, err := b.ToXPointer(cfi); err != nil || got != c.x {
+				t.Errorf("%s: ToXPointer(%s) = %q, %v; want %q", c.name, cfi, got, err, c.x)
+			}
+		}
+	}
+	// A sentence of the read-along map, a range over one span, is its start.
+	if got, err := b.ToXPointer("epubcfi(/6/2!/4/6/4[as-3],/1:0,/1:17)"); err != nil || got != p2+"/span[2]/text().0" {
+		t.Errorf("a map's sentence = %q, %v", got, err)
+	}
+	// A fraction lands in a sentence, never in the space between two.
+	for _, f := range []float64{0.2, 0.5, 0.7, 0.9, 1} {
+		x, err := b.XPointerAt(f)
+		if err != nil || !strings.Contains(x, "/span") {
+			t.Errorf("XPointerAt(%v) = %q, %v", f, x, err)
+		} else if _, err := b.ToCFI(x); err != nil {
+			t.Errorf("XPointerAt(%v) = %q, which doesn't resolve: %v", f, x, err)
+		}
+	}
+}
+
 // TestLatin1Item: a spine item declaring another encoding is decoded first.
 func TestLatin1Item(t *testing.T) {
 	t.Parallel()
@@ -523,4 +583,31 @@ func TestConcurrentUse(t *testing.T) {
 		})
 	}
 	wg.Wait()
+}
+
+// CFIBefore orders two places of one spine item by their CFIs alone, whatever
+// assertions each carries; a range counts as its start, and places in two items
+// (or unreadable) are in no order.
+func TestCFIBefore(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		a, b string
+		want bool
+	}{
+		{"epubcfi(/6/4!/4/2)", "epubcfi(/6/4!/4/18/1:499)", true}, // a chapter's start
+		{"epubcfi(/6/4!/4/18/1:499)", "epubcfi(/6/4!/4/2)", false},
+		{"epubcfi(/6/4[ch02]!/4/18/1:2)", "epubcfi(/6/4!/4,/18/1:499,/24/1:107)", true},
+		{"epubcfi(/6/4!/4/18/1:499)", "epubcfi(/6/4!/4,/18/1:499,/24/1:107)", false}, // the same place
+		{"epubcfi(/6/4!/4/18)", "epubcfi(/6/4!/4/18/1:0)", true},                     // an element, its text
+		{"epubcfi(/6/4!/4/18/1)", "epubcfi(/6/4!/4/18/1:0)", false},                  // no offset is 0
+		{"epubcfi(/6/4!/4/8/1:0)", "epubcfi(/6/4!/4/18[as-42]/2/1:0)", true},         // numbers, not text
+		{"epubcfi(/6/4!/4/2)", "epubcfi(/6/6!/4/18/1:499)", false},                   // another item
+		{"epubcfi(/6/6!/4/2)", "epubcfi(/6/4!/4/18/1:499)", false},
+		{"epubcfi(/6/4!/4/2)", "epubcfi(nonsense)", false},
+		{"", "epubcfi(/6/4!/4/2)", false},
+	} {
+		if got := CFIBefore(tc.a, tc.b); got != tc.want {
+			t.Errorf("CFIBefore(%s, %s) = %v, want %v", tc.a, tc.b, got, tc.want)
+		}
+	}
 }

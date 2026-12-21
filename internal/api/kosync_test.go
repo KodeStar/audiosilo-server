@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/kodestar/audiosilo-server/internal/auth"
 	"github.com/kodestar/audiosilo-server/internal/catalog"
+	"github.com/kodestar/audiosilo-server/internal/epubpos"
 	"github.com/kodestar/audiosilo-server/internal/kosync"
 )
 
@@ -791,5 +793,51 @@ func TestKosyncConversions(t *testing.T) {
 		if got := kosyncPull(t, m.testEnv, secret, kosyncDoc); got == nil || got.Progress != f.want || got.Percentage != 0.5 {
 			t.Fatalf("%s: pull = %+v, want %s", f.name, got, f.want)
 		}
+	}
+}
+
+// server#748 over HTTP: the book's ebook made again and scanned. The KOReader
+// still holding the old copy reaches its book by the old document id, but is
+// given no place worked out in the new file, and its push in the chapter leaves
+// the reader's place; the new copy's pull is exact. An id no book ever had says
+// nothing.
+func TestKosyncSupersededCopy(t *testing.T) {
+	t.Parallel()
+	m := newMemberEnv(t)
+	addEbook(t, m.testEnv, m.lib, cradleBook)
+	lib, err := m.cat.GetLibrary(context.Background(), m.lib)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remade := epubposFixture(t, "pg84.epub")
+	remade[10] ^= 1 // a zip entry's time: the same text, another document id
+	writeMap(t, lib.Root, cradleBook+"/pg84.epub", remade)
+	scanFixture(t, m.testEnv, lib)
+	newDoc, err := epubpos.PartialMD5(bytes.NewReader(remade), int64(len(remade)))
+	if err != nil || newDoc == kosyncDoc {
+		t.Fatalf("the remade file's id = %s %v", newDoc, err)
+	}
+
+	const cfi, x = "epubcfi(/6/10!/4/2/18/1:712)", "/body/DocFragment[5]/body/div/p[8]/text().712"
+	if code := m.status(t, "PUT", bookURL(m.lib, "reading-progress", cradleBook), m.bobTok,
+		fmt.Sprintf(`{"cfi":%q,"progression":0.05,"device_id":"web-1","updated_at":%q,"base_version":0}`,
+			cfi, time.Now().UTC().Format(time.RFC3339Nano))); code != http.StatusOK {
+		t.Fatalf("web save = %d", code)
+	}
+	_, secret := mintReader(t, m.testEnv, m.bobTok, "Kobo")
+	for _, doc := range []string{kosyncDoc, strings.Repeat("0", 32)} {
+		if got := kosyncPull(t, m.testEnv, secret, doc); got != nil {
+			t.Fatalf("a pull by %s = %+v, want none", doc, got)
+		}
+	}
+	if code, body := kosyncCall(t, m.testEnv, "PUT", "/kosync/syncs/progress", "bob", auth.ReaderKey(secret),
+		kosyncPush(kosyncDoc, "/body/DocFragment[5]/body/section/p[999]/text().1", 0.06, "KOBO1")); code != http.StatusOK {
+		t.Fatalf("the old copy's push = %d %s", code, body)
+	}
+	if p := readingPlace(t, m.testEnv, m.bobTok, "", m.lib, cradleBook); p == nil || p.CFI != cfi || p.DeviceID != "web-1" {
+		t.Fatalf("the reader's place after the old copy's push = %+v", p)
+	}
+	if got := kosyncPull(t, m.testEnv, secret, newDoc); got == nil || got.Progress != x {
+		t.Fatalf("the new copy's pull = %+v, want %s", got, x)
 	}
 }

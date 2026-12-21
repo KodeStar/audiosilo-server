@@ -64,8 +64,9 @@ func (f *kosyncFixture) reading(t *testing.T) *ReadingProgress {
 // A push goes through ResolvePlace on the base its token last saw: the first
 // push diverges from a reader's place (the further kept), a push after a pull
 // is last-write-wins, an older push after a newer reader save keeps the reader's
-// place, and the token's row keeps every push verbatim with the version it
-// wrote. The place carries KOReader's device and source.
+// place, and the token's row keeps every kept push verbatim with the version it
+// wrote, a push not kept leaving it as it was. The place carries KOReader's
+// device and source.
 func TestSaveKosyncPush(t *testing.T) {
 	t.Parallel()
 	f := newKosyncFixture(t)
@@ -81,8 +82,8 @@ func TestSaveKosyncPush(t *testing.T) {
 	if r := f.reading(t); r.DeviceID != "web" || r.Version != 1 {
 		t.Fatalf("after a diverged push behind: %+v", r)
 	}
-	if p := f.place(t, f.kobo); p == nil || p.Progress != x1 || p.WroteVersion != 0 || p.SeenVersion != 0 || p.Device != "Kobo Clara" {
-		t.Fatalf("its row = %+v, want the push verbatim, nothing written or seen", p)
+	if p := f.place(t, f.kobo); p != nil {
+		t.Fatalf("its row = %+v, want none: a push not kept is not remembered", p)
 	}
 	// First push, further: diverged, KOReader's further place kept.
 	x2 := "/body/DocFragment[25]/body/div/p[4]/text().64"
@@ -93,8 +94,8 @@ func TestSaveKosyncPush(t *testing.T) {
 	if r.DeviceID != KoreaderDevicePrefix+"DEV1" || r.DeviceName != "Kobo" || r.Source != SourceKoreader || r.Version != 2 || r.CFI != "epubcfi(/6/50!/4/2/8/1:64)" {
 		t.Fatalf("after a push further on: %+v", r)
 	}
-	if p := f.place(t, f.kobo); p.WroteVersion != 2 || p.SeenVersion != 2 {
-		t.Fatalf("its row = %+v, want wrote and seen 2", p)
+	if p := f.place(t, f.kobo); p.WroteVersion != 2 || p.SeenVersion != 2 || p.Progress != x2 || p.Device != "Kobo Clara" {
+		t.Fatalf("its row = %+v, want the push verbatim, wrote and seen 2", p)
 	}
 	// The same token goes back on purpose (it saw version 2): last-write-wins.
 	if !f.push(t, f.kobo, "epubcfi(/6/42!/4/2/26/1:650)", 0.5, x1) {
@@ -112,7 +113,8 @@ func TestSaveKosyncPush(t *testing.T) {
 	}
 	// The web reader saves further (version 6); the token, offline, pushes an
 	// older place on the version it last saw (5): the reader's place stays,
-	// and the token's seen version does not move (KOReader never read it).
+	// and the token's row keeps its kept push (5) and the version it saw
+	// (KOReader never read the newer one).
 	f.save(t, f.ann, ReadingSave{CFI: "epubcfi(/6/60!/4/2/1:0)", Progression: 0.95, DeviceID: "web",
 		UpdatedAt: "2026-10-25T14:00:00Z", BaseVersion: base(5)})
 	if f.push(t, f.kobo, "epubcfi(/6/44!/4/2/1:0)", 0.55, "/body/DocFragment[22]/body/div.0") {
@@ -121,18 +123,19 @@ func TestSaveKosyncPush(t *testing.T) {
 	if r := f.reading(t); r.DeviceID != "web" || r.Progression != 0.95 || r.Version != 6 {
 		t.Fatalf("after the offline push: %+v", r)
 	}
-	if p := f.place(t, f.kobo); p.WroteVersion != 0 || p.SeenVersion != 5 || p.Progress != "/body/DocFragment[22]/body/div.0" {
-		t.Fatalf("its row = %+v, want the push kept, nothing written, seen 5", p)
+	kept := f.place(t, f.kobo)
+	if kept.WroteVersion != 5 || kept.SeenVersion != 5 || kept.Progress != x1 || kept.Percentage != 0.5 {
+		t.Fatalf("its row = %+v, want its kept push, wrote and seen 5", kept)
 	}
-	// An XPointer that converts to nothing leaves the place alone, its row kept.
+	// An XPointer that converts to nothing leaves the place and the row alone.
 	if f.push(t, f.kobo, "", 0.99, "/body/DocFragment[99]/body/p.0") {
 		t.Fatal("a push with no CFI was stored")
 	}
 	if r := f.reading(t); r.Version != 6 {
 		t.Fatalf("a push with no CFI moved the place: %+v", r)
 	}
-	if p := f.place(t, f.kobo); p.Progress != "/body/DocFragment[99]/body/p.0" || p.Percentage != 0.99 {
-		t.Fatalf("its row = %+v", p)
+	if p := f.place(t, f.kobo); *p != *kept {
+		t.Fatalf("its row = %+v, want %+v", p, kept)
 	}
 	// Another token of ann's has a row of its own.
 	if p := f.place(t, f.boox); p != nil {
@@ -243,6 +246,103 @@ func TestKosyncSeenAndEcho(t *testing.T) {
 		if echo, err := f.c.KosyncEcho(ctx, q.user, ref, q.device, q.version, q.doc); err != nil || echo != nil {
 			t.Errorf("%s: echo = %+v %v, want none", name, echo, err)
 		}
+	}
+}
+
+// A pull into another copy of the ebook makes the row that copy's: the push it
+// held, the other copy's words, is dropped, so neither copy is echoed the
+// other's, and the other copy's next push has no base (the further place kept).
+func TestKosyncSeenInAnotherCopy(t *testing.T) {
+	t.Parallel()
+	f := newKosyncFixture(t)
+	ctx, ref := t.Context(), f.ref("A/Book")
+	const pushed, other = "ae2666c78baed5346c8084413e9ce345", "15dd3107f199ca36c96cde18893e6073"
+	if !f.push(t, f.kobo, "epubcfi(/6/20!/4/2/1:0)", 0.6, "/body/DocFragment[10]/body/p.0") {
+		t.Fatal("setup push not stored")
+	}
+	// The same copy pulling keeps its push.
+	if err := f.c.MarkKosyncSeen(ctx, f.ann, f.kobo, ref, pushed, 1); err != nil {
+		t.Fatal(err)
+	}
+	if p := f.place(t, f.kobo); p.Progress == "" || p.WroteVersion != 1 {
+		t.Fatalf("after its own pull: %+v", p)
+	}
+	if err := f.c.MarkKosyncSeen(ctx, f.ann, f.kobo, ref, other, 1); err != nil {
+		t.Fatal(err)
+	}
+	if p := f.place(t, f.kobo); p.Document != other || p.SeenVersion != 1 || p.WroteVersion != 0 || p.Progress != "" || p.Percentage != 0 {
+		t.Fatalf("after the other copy's pull: %+v", p)
+	}
+	for _, doc := range []string{pushed, other} {
+		if echo, err := f.c.KosyncEcho(ctx, f.ann, ref, "DEV1", 1, doc); err != nil || echo != nil {
+			t.Fatalf("%s is echoed %+v %v", doc, echo, err)
+		}
+	}
+	if f.push(t, f.kobo, "epubcfi(/6/8!/4/2/1:0)", 0.2, "/body/DocFragment[4]/body/p.0") {
+		t.Fatal("a push from the copy that saw nothing moved the place back")
+	}
+}
+
+// A pull answered just before the token's own push lands marks the older version
+// seen after it. The place is still the pushing device's own, so it may go back
+// within the chapter (last-write-wins, as ResolvePlace has it); another device's
+// place since is one it never saw.
+func TestKosyncOwnPlaceOnAnOlderSeenVersion(t *testing.T) {
+	t.Parallel()
+	f := newKosyncFixture(t)
+	const doc = "ae2666c78baed5346c8084413e9ce345"
+	seen := func(version int64) {
+		t.Helper()
+		if err := f.c.MarkKosyncSeen(t.Context(), f.ann, f.kobo, f.ref("A/Book"), doc, version); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.save(t, f.ann, ReadingSave{CFI: "epubcfi(/6/20!/4/2/1:0)", Progression: 0.6, DeviceID: "web",
+		UpdatedAt: "2026-10-25T12:00:00Z", BaseVersion: base(0)})
+	seen(1)
+	if !f.push(t, f.kobo, "epubcfi(/6/20!/4/20/1:0)", 0.62, "x") {
+		t.Fatal("setup push not stored")
+	}
+	seen(1)
+	if !f.push(t, f.kobo, "epubcfi(/6/20!/4/10/1:0)", 0.61, "y") {
+		t.Fatal("going back within the chapter from its own place was not stored")
+	}
+	f.save(t, f.ann, ReadingSave{CFI: "epubcfi(/6/20!/4/30/1:0)", Progression: 0.6, DeviceID: "web",
+		UpdatedAt: "2026-10-25T13:00:00Z", BaseVersion: base(3)})
+	if f.push(t, f.kobo, "epubcfi(/6/20!/4/12/1:0)", 0.65, "z") {
+		t.Fatal("a push took back, within its chapter, a place it never saw")
+	}
+}
+
+// ForgetKosyncSeen drops only what the named copy had seen up to the version a
+// pull found: never a push's stored since, nor another copy's row.
+func TestForgetKosyncSeen(t *testing.T) {
+	t.Parallel()
+	f := newKosyncFixture(t)
+	const doc, other = "ae2666c78baed5346c8084413e9ce345", "15dd3107f199ca36c96cde18893e6073"
+	forget := func(document string, upTo int64) {
+		t.Helper()
+		if err := f.c.ForgetKosyncSeen(t.Context(), f.kobo, f.ref("A/Book"), document, upTo); err != nil {
+			t.Fatal(err)
+		}
+	}
+	forget(doc, 1)
+	if p := f.place(t, f.kobo); p != nil {
+		t.Fatalf("a row made by forgetting: %+v", p)
+	}
+	for i, pct := range []float64{0.5, 0.6} {
+		if !f.push(t, f.kobo, "epubcfi(/6/20!/4/2/1:0)", pct, "x") {
+			t.Fatalf("setup push %d not stored", i)
+		}
+	}
+	forget(other, 2)
+	forget(doc, 1) // a pull that read version 1, before the second push
+	if p := f.place(t, f.kobo); p.Document != doc || p.SeenVersion != 2 || p.WroteVersion != 2 || p.Progress != "x" {
+		t.Fatalf("forgotten for another copy or an older version: %+v", p)
+	}
+	forget(doc, 2)
+	if p := f.place(t, f.kobo); p.SeenVersion != 0 || p.WroteVersion != 2 || p.Progress != "x" {
+		t.Fatalf("after forgetting: %+v, want nothing seen, the push kept", p)
 	}
 }
 

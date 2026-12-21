@@ -7,12 +7,14 @@ import (
 	"errors"
 	"slices"
 	"time"
+
+	"github.com/kodestar/audiosilo-server/internal/epubpos"
 )
 
 // KOReader sync (v2.8.0 B1, server#234, migration 0103): a KOReader device's
 // place in a book's ebook is the same reading_progress row the AudioSilo reader
 // keeps, saved through ResolvePlace (saveReadingTx). Beside it, kosync_places
-// remembers per reader token and book what that token last pushed (KOReader's
+// remembers per reader token and book the last push of that token it kept (KOReader's
 // own XPointer, verbatim, so a pull can echo it) and the reading_progress
 // version it last saw or wrote (the push's base, so a stale offline push
 // diverges and the further place is kept). The api's internal/kosync drives it;
@@ -22,16 +24,20 @@ import (
 type KosyncPlace struct {
 	TokenID int64
 	Ref
+	// Document is the copy of the ebook (KOReader's id of the file) the row is
+	// about: the one last pulled, or pushed and kept (a push not kept leaves the
+	// row as it is). Progress and both versions are that copy's alone.
 	Document   string
 	Device     string
 	DeviceID   string // KOReader's own id, without KoreaderDevicePrefix
 	Progress   string
 	Percentage float64
-	// WroteVersion is the reading_progress version the token's last push
-	// stored, 0 when that push was not kept.
+	// WroteVersion is the reading_progress version the token's last kept push
+	// stored (0 for none, or a pull in another copy since). Progress,
+	// Percentage, Device and UpdatedAt are that push's.
 	WroteVersion int64
-	// SeenVersion is the version the token last pulled or wrote: its next
-	// push's base.
+	// SeenVersion is the version the token last pulled or wrote in Document:
+	// that copy's next push's base (another copy's is 0, SaveKosyncPush).
 	SeenVersion int64
 	UpdatedAt   string
 }
@@ -93,20 +99,33 @@ type KosyncPush struct {
 	Percentage float64
 	CFI        string
 	DeviceName string
+	// Superseded: Document is not the file the book's ebook is now (a copy from
+	// before it was made again), so CFI is sure of its chapter at most.
+	Superseded bool
 }
 
-// SaveKosyncPush applies a push in one writer transaction. A push whose token
-// was revoked since the request's check stores nothing. With a CFI it saves the
-// place through ResolvePlace (saveReadingTx) as device "koreader:"+DeviceID,
-// stamped now but after the stored place (kosyncStamp), on the base the token
-// last saw (its row's SeenVersion; 0 with no row: the
-// diverged rule, the further place kept); without one (an XPointer from another
-// file, a DOM the converter can't follow) reading_progress is left alone. Either
-// way the token's row then holds the push verbatim, WroteVersion the version
-// stored if the push was kept (else 0), and SeenVersion that version when kept
-// (else unchanged: KOReader never reads a push's answer, so a place it was not
-// told about is not one it saw). It returns whether the place was stored.
+// SaveKosyncPush applies a push in one writer transaction and returns whether
+// its place was stored. A push whose token was revoked since the request's
+// check stores nothing.
+//
+// With a CFI it saves the place through ResolvePlace (saveReadingTx) as device
+// "koreader:"+DeviceID, stamped now but after the stored place (kosyncStamp),
+// unless it would take the place back within its chapter unseen
+// (behindInChapter). Its base is the version the token last saw in this copy of
+// the ebook: its row's SeenVersion, or 0 (diverged, the further place kept) with
+// no row or one about another Document, a place shown in one file not having
+// been seen in the other. Without a CFI (an XPointer from another file, a DOM
+// the converter can't follow) it stores nothing.
+//
+// A kept push then makes the token's row this copy's: the push verbatim, and
+// WroteVersion and SeenVersion the version it stored. A push not kept leaves the
+// row as it is: KOReader never reads a push's answer, so it saw nothing, and the
+// row's kept push is still the one a pull echoes and is dated after (kosync's
+// afterPush).
 func (c *Catalog) SaveKosyncPush(ctx context.Context, userID int64, in KosyncPush) (bool, error) {
+	if in.CFI == "" {
+		return false, nil
+	}
 	var stored bool
 	err := c.db.WithUserStateTx(ctx, "SaveKosyncPush", func(tx *sql.Tx) error {
 		if live, err := readerTokenLive(ctx, tx, userID, in.TokenID); err != nil || !live {
@@ -117,25 +136,21 @@ func (c *Catalog) SaveKosyncPush(ctx context.Context, userID int64, in KosyncPus
 			return err
 		}
 		var seen int64
-		if prev != nil {
+		if prev != nil && prev.Document == in.Document {
 			seen = prev.SeenVersion
 		}
-		var wrote int64
-		if in.CFI != "" {
-			base := seen
-			at, err := c.kosyncStamp(ctx, tx, userID, in.Ref)
-			if err != nil {
-				return err
-			}
-			kept, _, applied, err := c.saveReadingTx(ctx, tx, userID, ReadingSave{Ref: in.Ref, CFI: in.CFI,
-				Progression: in.Percentage, DeviceID: KoreaderDevicePrefix + in.DeviceID, DeviceName: in.DeviceName,
-				UpdatedAt: at, BaseVersion: &base})
-			if err != nil {
-				return err
-			}
-			if applied {
-				wrote, seen, stored = kept.Version, kept.Version, true
-			}
+		place, err := getReading(ctx, tx, userID, in.Ref)
+		if err != nil {
+			return err
+		}
+		if in.behindInChapter(place, seen) {
+			return nil
+		}
+		kept, _, applied, err := c.saveReadingTx(ctx, tx, userID, ReadingSave{Ref: in.Ref, CFI: in.CFI,
+			Progression: in.Percentage, DeviceID: KoreaderDevicePrefix + in.DeviceID, DeviceName: in.DeviceName,
+			UpdatedAt: c.kosyncStamp(place), BaseVersion: &seen})
+		if err != nil || !applied {
+			return err
 		}
 		_, err = tx.ExecContext(ctx,
 			`INSERT INTO kosync_places(token_id, library_id, rel_path, document, device, device_id, progress, percentage,
@@ -146,33 +161,52 @@ func (c *Catalog) SaveKosyncPush(ctx context.Context, userID int64, in KosyncPus
 			     progress=excluded.progress, percentage=excluded.percentage, wrote_version=excluded.wrote_version,
 			     seen_version=excluded.seen_version, updated_at=excluded.updated_at`,
 			in.TokenID, in.LibraryID, in.Path, in.Document, in.Device, in.DeviceID, in.Progress, in.Percentage,
-			wrote, seen, c.stamp())
+			kept.Version, kept.Version, c.stamp())
+		stored = err == nil
 		return err
 	})
 	return stored, err
 }
 
-// kosyncStamp is a KOReader push's updated_at, read inside tx: KOReader sends
-// no time, so it is the server's clock, but always after the stored place's,
-// whose time a player's clock wrote (ahead by up to plausibleUpdatedAt's
-// skew). A push the conflict rule orders by time (its token saw the stored
-// place, or its device wrote it) came after that place, so a player's clock
-// running ahead must not make it the older one (PlaceStale: dropped unseen).
-func (c *Catalog) kosyncStamp(ctx context.Context, tx *sql.Tx, userID int64, ref Ref) (string, error) {
+// behindInChapter reports whether the push would take the stored place back
+// within its chapter without the right to: its CFI is before the stored one in
+// the same spine item, and either the pushing copy never saw the stored place
+// (seen, its base: 0, or not the place's version when another device wrote it,
+// as ResolvePlace has it), or the copy is superseded and another device wrote
+// that place (a superseded copy's CFI is often its chapter's start, server#748).
+// The conflict rule can't tell: it compares percentages, KOReader's counted in
+// its own pages, and the push's is that of the place KOReader is at, not of the
+// CFI it converts to.
+func (in KosyncPush) behindInChapter(stored *ReadingProgress, seen int64) bool {
+	if stored == nil || !epubpos.CFIBefore(in.CFI, stored.CFI) {
+		return false
+	}
+	if stored.DeviceID == KoreaderDevicePrefix+in.DeviceID {
+		return seen == 0
+	}
+	return seen != stored.Version || in.Superseded
+}
+
+// kosyncStamp is the updated_at of a KOReader push over the stored place (nil
+// for none): KOReader sends no time, so it is the server's clock, but always
+// after the stored place's, whose time a player's clock wrote (ahead by up to
+// plausibleUpdatedAt's skew). A push its device or token made having seen that
+// place came after it, so the row's time must not say otherwise, nor the
+// conflict rule, where it orders the two by time (PlaceStale: dropped unseen).
+func (c *Catalog) kosyncStamp(stored *ReadingProgress) string {
 	at := c.now()
-	stored, err := getReading(ctx, tx, userID, ref)
-	if err != nil || stored == nil {
-		return formatSessionTime(at), err
+	if stored != nil {
+		if t, err := time.Parse(time.RFC3339, stored.UpdatedAt); err == nil && !at.After(t) {
+			at = t.Add(time.Millisecond)
+		}
 	}
-	if t, err := time.Parse(time.RFC3339, stored.UpdatedAt); err == nil && !at.After(t) {
-		at = t.Add(time.Millisecond)
-	}
-	return formatSessionTime(at), nil
+	return formatSessionTime(at)
 }
 
 // MarkKosyncSeen records that reader token tokenID was answered reading_progress
-// version for the book at ref (a pull): its next push's base. A new row holds
-// no push (empty fields, WroteVersion 0) and document, the one pulled. A token
+// version for the book at ref in document (a pull): that copy's next push's
+// base. A new row holds no push (empty fields, WroteVersion 0), and neither
+// does one that was about another document: its push is not this copy's. A token
 // revoked since the request's check, and a row that already says so, are left
 // alone; the caller skips the write when the row it read says so already.
 func (c *Catalog) MarkKosyncSeen(ctx context.Context, userID, tokenID int64, ref Ref, document string, version int64) error {
@@ -184,11 +218,28 @@ func (c *Catalog) MarkKosyncSeen(ctx context.Context, userID, tokenID int64, ref
 			`INSERT INTO kosync_places(token_id, library_id, rel_path, document, device, device_id, progress, percentage,
 			     wrote_version, seen_version, updated_at)
 			 VALUES(?,?,?,?,'','','',0,0,?,?)
-			 ON CONFLICT(token_id, library_id, rel_path) DO UPDATE SET seen_version=excluded.seen_version
-			  WHERE seen_version <> excluded.seen_version`,
+			 ON CONFLICT(token_id, library_id, rel_path) DO UPDATE SET seen_version=excluded.seen_version,
+			     document=excluded.document,
+			     progress=CASE WHEN document = excluded.document THEN progress ELSE '' END,
+			     percentage=CASE WHEN document = excluded.document THEN percentage ELSE 0 END,
+			     wrote_version=CASE WHEN document = excluded.document THEN wrote_version ELSE 0 END
+			  WHERE seen_version <> excluded.seen_version OR document <> excluded.document`,
 			tokenID, ref.LibraryID, ref.Path, document, version, c.stamp())
 		return err
 	})
+}
+
+// ForgetKosyncSeen drops the version reader token tokenID's copy document of the
+// book at ref had seen, so that copy's next push has no base. Only while the row
+// is still that copy's and says no version after upTo, the place's when the
+// caller read it: a push stored since is a place the copy has. One statement, so
+// the check holds as it writes; it makes no row.
+func (c *Catalog) ForgetKosyncSeen(ctx context.Context, tokenID int64, ref Ref, document string, upTo int64) error {
+	_, err := c.db.ExecUserState(ctx,
+		`UPDATE kosync_places SET seen_version = 0
+		  WHERE token_id = ? AND library_id = ? AND rel_path = ? AND document = ? AND seen_version BETWEEN 1 AND ?`,
+		tokenID, ref.LibraryID, ref.Path, document, upTo)
+	return err
 }
 
 // readerTokenLive reports whether tokenID is userID's live reader token, read

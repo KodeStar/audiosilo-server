@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -11,7 +12,8 @@ func base(v int64) *int64 { return &v }
 // ResolvePlace is Sync v2's conflict rule: a save diverges only when a row is
 // stored, a base is sent that isn't the stored version, and another device wrote
 // the row or the base is 0 (saw nothing, whatever the device); a diverged save
-// keeps the further place, any other is last-write-wins.
+// keeps the further place. One that saw another device's row applies whatever
+// its clock says (server#746); any other is last-write-wins.
 func TestResolvePlace(t *testing.T) {
 	t.Parallel()
 	const earlier, later = "2026-10-25T10:00:00Z", "2026-10-25T11:00:00Z"
@@ -24,11 +26,16 @@ func TestResolvePlace(t *testing.T) {
 		want   PlaceOutcome
 	}{
 		{"nothing stored", nil, Place{Progression: 0.1, DeviceID: "web", UpdatedAt: earlier, Version: 1}, base(7), PlaceApply},
-		// Not diverged: last-write-wins.
+		// Saw another device's row: applied, whatever the clocks say.
 		{"saw the stored row, later", stored, Place{Progression: 0.2, DeviceID: "web", UpdatedAt: later, Version: 4}, base(3), PlaceApply},
-		{"saw the stored row, older", stored, Place{Progression: 0.9, DeviceID: "web", UpdatedAt: "2026-10-25T09:00:00Z", Version: 4}, base(3), PlaceStale},
+		{"saw the stored row, a slow clock, further", stored, Place{Progression: 0.9, DeviceID: "web", UpdatedAt: "2026-10-25T09:00:00Z", Version: 4}, base(3), PlaceApply},
+		{"saw the stored row, a slow clock, back", stored, Place{Progression: 0.1, DeviceID: "web", UpdatedAt: "2026-10-25T09:00:00Z", Version: 4}, base(3), PlaceApply},
+		// The row's own device: its one clock orders its saves, whatever the base.
+		{"the row's device on its version, later", stored, Place{Progression: 0.2, DeviceID: "phone", UpdatedAt: later, Version: 4}, base(3), PlaceApply},
+		{"the row's device on its version, older", stored, Place{Progression: 0.9, DeviceID: "phone", UpdatedAt: "2026-10-25T09:00:00Z", Version: 4}, base(3), PlaceStale},
 		{"same device, stale base", stored, Place{Progression: 0.1, DeviceID: "phone", UpdatedAt: later, Version: 4}, base(1), PlaceApply},
 		{"same device, stale base, older", stored, Place{Progression: 0.9, DeviceID: "phone", UpdatedAt: "2026-10-25T09:00:00Z", Version: 4}, base(1), PlaceStale},
+		{"no base sent, older", stored, Place{Progression: 0.9, DeviceID: "web", UpdatedAt: "2026-10-25T09:00:00Z", Version: 4}, nil, PlaceStale},
 		{"no base sent, back", stored, Place{Progression: 0.1, DeviceID: "web", UpdatedAt: later, Version: 4}, nil, PlaceApply},
 		{"same time, the version breaks the tie", stored, Place{Progression: 0.1, DeviceID: "web", UpdatedAt: earlier, Version: 4}, base(3), PlaceApply},
 		// Diverged: the further place, whatever the times say.
@@ -92,8 +99,9 @@ func TestSaveReadingProgress(t *testing.T) {
 	if other != nil || kept.Version != 2 || kept.Progression != 0.4 {
 		t.Fatalf("same device = %+v, other %+v", kept, other)
 	}
-	// A stale save that saw the row: the stored row echoed, nothing offered.
-	kept, other = f.save(t, f.ann, ReadingSave{CFI: "epubcfi(/6/2!/4/2/1:0)", Progression: 0.9, DeviceID: "web",
+	// An older save of the same device arriving late: the stored row echoed,
+	// nothing offered.
+	kept, other = f.save(t, f.ann, ReadingSave{CFI: "epubcfi(/6/2!/4/2/1:0)", Progression: 0.9, DeviceID: "phone",
 		UpdatedAt: "2026-10-25T10:01:00Z", BaseVersion: base(2)})
 	if other != nil || kept.Version != 2 || kept.Progression != 0.4 {
 		t.Fatalf("stale save = %+v, other %+v", kept, other)
@@ -160,6 +168,122 @@ func TestSaveReadingProgressSameDeviceSawNothing(t *testing.T) {
 		UpdatedAt: "2026-10-25T11:01:00Z", BaseVersion: base(2)})
 	if other != nil || kept.Version != 3 || kept.Progression != 0.02 {
 		t.Fatalf("after Stay = %+v, other %+v", kept, other)
+	}
+}
+
+// server#746: the phone's clock is 10 minutes slow. Once it has seen the
+// tablet's place (Stay, Jump), each save it makes is kept, back or on, though
+// dated before the tablet's. What it must not let in: the phone's own older
+// save landing late (two saves in flight on one base), a request sent twice, a
+// save of either device that never saw the row (the further kept), and one sent
+// with no base.
+func TestSaveReadingProgressSlowClock(t *testing.T) {
+	t.Parallel()
+	f := newReadingFixture(t)
+	save := func(device string, pct float64, at string, b *int64) (*ReadingProgress, *OtherPlace) {
+		t.Helper()
+		return f.save(t, f.ann, ReadingSave{CFI: "epubcfi(/6/4!/4/2/1:" + strconv.Itoa(int(pct*1000)) + ")",
+			Progression: pct, DeviceID: device, UpdatedAt: "2026-10-25T" + at + "Z", BaseVersion: b})
+	}
+	want := func(what string, kept *ReadingProgress, other *OtherPlace, device string, pct float64, version int64, offered bool) {
+		t.Helper()
+		if kept.DeviceID != device || kept.Progression != pct || kept.Version != version || (other != nil) != offered {
+			t.Fatalf("%s: %+v, other %+v; want %s at %v, version %d, offered %v", what, kept, other, device, pct, version, offered)
+		}
+	}
+	kept, other := save("tablet", 0.5, "12:00:00", base(0))
+	want("the tablet", kept, other, "tablet", 0.5, 1, false)
+
+	// Refused: the phone never saw the tablet's place.
+	kept, other = save("phone", 0.3, "11:51:00", base(0))
+	want("the phone before it saw the row", kept, other, "tablet", 0.5, 1, true)
+
+	// Allowed: Stay, then reading on.
+	kept, other = save("phone", 0.31, "11:51:10", base(1))
+	want("the phone after Stay", kept, other, "phone", 0.31, 2, false)
+	if kept.UpdatedAt != "2026-10-25T11:51:10.000Z" {
+		t.Fatalf("stored at %s, want the phone's own time (its next saves compare with it)", kept.UpdatedAt)
+	}
+	// Refused: the save made before that one, on the same base, landing late.
+	kept, other = save("phone", 0.3, "11:51:05", base(1))
+	want("the phone's older save, late", kept, other, "phone", 0.31, 2, false)
+	kept, other = save("phone", 0.32, "11:52:00", base(2))
+	want("the phone reading on", kept, other, "phone", 0.32, 3, false)
+	// Harmless: that save stored, sent again when its answer was lost.
+	kept, other = save("phone", 0.32, "11:52:00", base(2))
+	if kept.DeviceID != "phone" || kept.Progression != 0.32 || other != nil {
+		t.Fatalf("the save sent twice: %+v, other %+v", kept, other)
+	}
+	// ... and one before it, sent again: refused.
+	again, other := save("phone", 0.31, "11:51:10", base(1))
+	want("an older save sent twice", again, other, "phone", 0.32, kept.Version, false)
+	// Refused too on the row's own version: a player sends a save made on 0 on
+	// the version its later save was answered with, so the base proves nothing.
+	again, other = save("phone", 0.1, "11:51:30", base(kept.Version))
+	want("an older save raised to the row's version", again, other, "phone", 0.32, kept.Version, false)
+	// Refused: the tablet's queued save from before it saw any of this, and one
+	// with no base dated before the row.
+	again, other = save("tablet", 0.2, "12:00:30", base(1))
+	want("the tablet, not having seen the phone's", again, other, "phone", 0.32, kept.Version, true)
+	again, other = save("tablet", 0.2, "11:50:00", nil)
+	want("an older save with no base", again, other, "phone", 0.32, kept.Version, false)
+}
+
+// The other way round: the tablet's clock is 4 minutes fast (a time kept as
+// sent), and the phone, on the right time, moves back from its place. One
+// faster than the server believes is stored at the server's time, and the
+// device's next saves still follow.
+func TestSaveReadingProgressFastClock(t *testing.T) {
+	t.Parallel()
+	f := newReadingFixture(t) // 12:00:00
+	save := func(device string, pct float64, at time.Duration, b int64) *ReadingProgress {
+		t.Helper()
+		kept, _ := f.save(t, f.ann, ReadingSave{CFI: "epubcfi(/6/4!/4/2/1:0)", Progression: pct, DeviceID: device,
+			UpdatedAt: f.clock.Add(at).Format(time.RFC3339Nano), BaseVersion: &b})
+		return kept
+	}
+	if p := save("tablet", 0.5, 4*time.Minute, 0); p.UpdatedAt != "2026-10-25T12:04:00.000Z" {
+		t.Fatalf("setup: %+v", p)
+	}
+	f.clock = f.clock.Add(10 * time.Second)
+	if p := save("phone", 0.4, 0, 1); p.DeviceID != "phone" || p.Progression != 0.4 || p.Version != 2 {
+		t.Fatalf("the phone moving back from a place dated ahead: %+v", p)
+	}
+	f.clock = f.clock.Add(10 * time.Second)
+	for i, pct := range []float64{0.35, 0.36} { // an hour fast
+		f.clock = f.clock.Add(time.Second)
+		if p := save("tablet", pct, time.Hour, int64(2+i)); p.DeviceID != "tablet" || p.Progression != pct ||
+			p.UpdatedAt != formatSessionTime(f.clock) {
+			t.Fatalf("the tablet an hour fast, save %d: %+v", i, p)
+		}
+	}
+}
+
+// How slow the phone's clock is makes no difference once it has seen the
+// tablet's place: 3 minutes, or 10.
+func TestSaveReadingProgressSlowBy(t *testing.T) {
+	t.Parallel()
+	for _, slow := range []time.Duration{3 * time.Minute, 10 * time.Minute} {
+		t.Run(slow.String(), func(t *testing.T) {
+			t.Parallel()
+			f := newReadingFixture(t)
+			save := func(device string, pct float64, at time.Duration, b int64) (*ReadingProgress, *OtherPlace) {
+				t.Helper()
+				return f.save(t, f.ann, ReadingSave{CFI: "epubcfi(/6/4!/4/2/1:0)", Progression: pct, DeviceID: device,
+					UpdatedAt: f.clock.Add(at).Format(time.RFC3339Nano), BaseVersion: &b})
+			}
+			save("tablet", 0.5, 0, 0)
+			f.clock = f.clock.Add(10 * time.Second)
+			if kept, other := save("phone", 0.3, -slow, 0); kept.DeviceID != "tablet" || other == nil {
+				t.Fatalf("before it saw the tablet's place: %+v, other %+v", kept, other)
+			}
+			for i, pct := range []float64{0.3, 0.31, 0.2} { // Stay, reading on, back
+				f.clock = f.clock.Add(10 * time.Second)
+				if kept, other := save("phone", pct, -slow, int64(1+i)); kept.DeviceID != "phone" || kept.Progression != pct || other != nil {
+					t.Fatalf("save %d: %+v, other %+v", i, kept, other)
+				}
+			}
+		})
 	}
 }
 

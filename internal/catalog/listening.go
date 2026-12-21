@@ -233,13 +233,12 @@ func (c *Catalog) SaveProgressFrom(ctx context.Context, userID, tokenID int64, i
 			ev.status, ev.reason = statusNotApplied, reasonOlder
 			return insertEvent(ctx, tx, ev)
 		}
-		if in.Version == 0 {
-			in.Version = 1
-			if existing != nil {
-				in.Version = existing.Version + 1
-			}
-		}
-		if existing == nil {
+		if existing != nil {
+			// Always past the row's: a version names one write, so a device whose
+			// base is the row's version has seen the row (ResolvePlace). Kept as
+			// sent, a PUT's own version could be the one it replaced.
+			in.Version = max(in.Version, existing.Version+1)
+		} else {
 			// A row deleted here before (an import's undo) took its versions
 			// with it: the new row starts above them, as a sync's does, so a
 			// base a device holds from before names no version of this row.
@@ -298,9 +297,9 @@ const (
 // endSpanChain is the ON CONFLICT assignment of every progress write that is
 // not a sync span's (a PUT, an edit, an import, a move): the row no longer
 // holds a device's last applied span, so its device's next sync span compares
-// with updated_at again (span_at, 0062; see chainOf). A PUT may keep the
-// version, so the version check alone wouldn't end it. It also drops the row's
-// last listen span (last_span_*, 0098: Progress.LastSpan, its place is no
+// with updated_at again (span_at, 0062; see chainOf). The version the write
+// raises would end it too; cleared, nothing of it is left on the row. It also
+// drops the row's last listen span (last_span_*, 0098: Progress.LastSpan, its place is no
 // span's any more) and ends a Stay's hold (endStayHold).
 const endSpanChain = `span_at=NULL, span_version=NULL, ` + clearLastSpan + `, ` + endStayHold
 
@@ -350,9 +349,12 @@ func finishChangeAt(saved, now time.Time) string {
 // permanently wedge the book's progress at that write; the caller substitutes
 // server time (now) instead.
 func plausibleUpdatedAt(t, now time.Time) bool {
-	const maxSkew = 5 * time.Minute
-	return !t.After(now.Add(maxSkew))
+	return !t.After(now.Add(maxClockAhead))
 }
+
+// maxClockAhead is how far ahead of the server's clock a client's updated_at is
+// still believed (plausibleUpdatedAt), so how far ahead a stored one may be.
+const maxClockAhead = 5 * time.Minute
 
 // IsNewer reports whether candidate should replace current under last-write-wins
 // (newer updated_at wins; version breaks ties for same-timestamp updates).

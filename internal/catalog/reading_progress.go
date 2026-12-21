@@ -171,7 +171,9 @@ func (c *Catalog) SaveReadingProgress(ctx context.Context, userID int64, in Read
 // PlaceApplyDiverged). An applied save is stored with the version after the
 // stored one (1 for the first). Its updated_at is kept as fixed-width UTC
 // milliseconds; a far-future one is replaced by server time, as SaveProgress
-// does (plausibleUpdatedAt).
+// does (plausibleUpdatedAt). It is the saving device's own time even when the
+// row it replaces was later (a slow clock): the device's next saves compare
+// with it.
 func (c *Catalog) saveReadingTx(ctx context.Context, tx *sql.Tx, userID int64, in ReadingSave) (kept *ReadingProgress, other *OtherPlace, applied bool, err error) {
 	// Stored as fixed-width UTC milliseconds (as session times are), so a move's
 	// merge (carryListeningState) can compare two rows' times as text.
@@ -239,8 +241,9 @@ type Place struct {
 type PlaceOutcome int
 
 const (
-	// PlaceApply stores the save: there was nothing stored, or it is newer than
-	// the stored row (last-write-wins, IsNewer's order).
+	// PlaceApply stores the save: there was nothing stored, its device had seen
+	// another device's stored row, or it is newer than the stored row
+	// (last-write-wins, IsNewer's order).
 	PlaceApply PlaceOutcome = iota
 	// PlaceStale keeps the stored row: an older save that didn't diverge. It is
 	// echoed back with no other place.
@@ -265,11 +268,18 @@ const (
 // the further place: the safe side. A diverged save never moves the place back
 // silently: the further place by progression is kept (the save when it is
 // further, else the stored row; a tie keeps the stored row) and the other is
-// offered. Any other save (the same device's own saves on
-// a version it saw, one that saw the stored row, one sent with no base) is
-// last-write-wins exactly like progress (IsNewer: the later updated_at, the
-// version breaking a tie), so moving back on purpose works. Pure: reading
-// progress and listening sync (SyncListening, Track W1) use it.
+// offered. A save that saw another device's row (base is the row's version)
+// was made after it, so it applies whatever the two clocks say (server#746: a
+// phone 10 minutes slow lost each place it saved after a tablet's until its
+// clock passed the tablet's time), and moving back on purpose works. Any other
+// save (one of the row's own device, one sent with no base) is last-write-wins
+// exactly like progress (IsNewer: the later updated_at, the version breaking a
+// tie). The row's own device is never taken at its base's word: its saves carry
+// one clock, so their times order them, and a base can be newer than its save
+// (a player sends a save made on 0 on the version its own later save was
+// answered with). Pure: reading progress, KOReader's pushes (SaveKosyncPush)
+// and listening sync (SyncListening, Track W1) use it. It holds only while a
+// version names one write: every writer of a row raises it.
 func ResolvePlace(stored *Place, in Place, base *int64) PlaceOutcome {
 	switch {
 	case stored == nil:
@@ -279,6 +289,8 @@ func ResolvePlace(stored *Place, in Place, base *int64) PlaceOutcome {
 			return PlaceApplyDiverged
 		}
 		return PlaceKeepStored
+	case base != nil && *base == stored.Version && stored.DeviceID != in.DeviceID:
+		return PlaceApply
 	case newerStamp(in.UpdatedAt, in.Version, stored.UpdatedAt, stored.Version):
 		return PlaceApply
 	default:

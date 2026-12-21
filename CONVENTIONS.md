@@ -347,16 +347,35 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   spine item's start; else no reading place) and
   saves it as the owner's reading place by Sync v2's rule (`saveReadingTx`, `ResolvePlace`) as device
   `koreader:<device_id>` (reserved: a player's save naming one is 400), the token's name its device name,
-  the base the token's `seen_version` (0 without a row: diverged, the further place kept), stamped with
+  the base the token's `seen_version` in this copy (0 without a row, or one whose `document` is another
+  file's: diverged, the further place kept), stamped with
   the server's clock but after the stored place (`kosyncStamp`: a player's clock may run ahead, and a push
-  ordered by time came after the place it saw). Either way the
-  token's `kosync_places` row keeps KOReader's words (progress, percentage, device); `wrote_version` and
-  `seen_version` advance only when the push was applied (KOReader never reads the PUT's answer). **A
+  ordered by time came after the place it saw). A push whose CFI is before the stored place's in the same
+  spine item (`epubpos.CFIBefore`) is not saved when its copy never saw that place (as `ResolvePlace` has it:
+  no base, or an older one over another device's place), or is superseded and
+  another device wrote it (`behindInChapter`, server#748): a place that only resolves to its chapter's start
+  still carries KOReader's own percentage, so the rule would take it for further on. A push
+  applied makes the token's `kosync_places` row this copy's: KOReader's words (progress, percentage, device),
+  `wrote_version` and `seen_version` the version stored. A push not applied leaves the row as it is
+  (KOReader never reads the PUT's answer, so it saw nothing; the row's kept push stays what a pull is dated
+  after, below, and what it echoes). **A
   pull** gives KOReader its own XPointer back while the reading place is still that push (a place row of
   the owner's with that device id, `wrote_version` the place's version and the same document; the id
   without `koreader:`), else the place's CFI converted (exact, else its spine item's start, else its
-  progression as a position), else `{}`, never a CFI or an empty progress; it then sets the token's
-  `seen_version` (written only on a change). The listening `progress` is never read or written.
+  progression as a position), else `{}`, never a CFI or an empty progress; its `timestamp` is the row's
+  `updated_at`, or just after the token's last kept push in the same copy when the place replaced that push but is
+  dated before it (`afterPush`, a slow clock, server#746: KOReader does not go to a place older than its last
+  page turn; KOReader re-pushes its page, refused, as it goes to sleep, so the time must still beat it on wake);
+  an answered one then sets the
+  token's `seen_version` and `document` (written only on a change; another copy's push in the row is
+  dropped). **A superseded copy** (the document is not the partial MD5 of the file just opened,
+  `kosync.Ebook.Document`, so from the moment the ebook is made again, before any scan) is never given a
+  converted place, only its own push echoed, else `{}` with nothing seen (the token's `seen_version` back to 0,
+  `forgetSeen`, one conditional statement that spares a push stored while the ebook opened: KOReader with no place
+  of its own then opens page 1 and pushes it): an XPointer its file lacks makes
+  KOReader open page 1 and push that, and nothing records which chapters the old file had, so a chapter's
+  start is no safer (server#748). Its pushes are converted as above. The listening `progress` is never read
+  or written.
   `kosync_places` is a sync cache in `userStateTables`, not durable state: deleted with its token (the
   FK's cascade, and `0103`'s trigger on a revoke), never carried by a move; a lost row only makes the
   next push diverge. Reading places KOReader wrote carry `source: "koreader"` (omitempty).
@@ -2613,8 +2632,9 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   (`lookTimeout`; the pass stops once one is given up on). `RecordEbookHash` adds or refreshes a row
   (only while a book is indexed at the path) and keeps a book's newest 8: a replaced ebook's old ids
   stay, so a device holding an older copy still finds the book (KOReader keeps the first id it saw in
-  its sidecar). A move carries them with the book's own state (`moveEbookHashes` in `moveBookState`,
-  dropping what an earlier book left at the new path); a join leaves the parts' ids to the prune;
+  its sidecar, even when the file is replaced in place) and its pushes land; it is given no converted place
+  (A superseded copy, KOReader sync). A move carries them with the book's own state
+  (`moveEbookHashes` in `moveBookState`, dropping what an earlier book left at the new path); a join leaves the parts' ids to the prune;
   the ids of a path no book is at go 90 days after the last full scan that saw its book
   (`PruneEbookHashes`, a full scan's post-pass, which first marks each present book's current id
   seen, at most daily).
@@ -5860,10 +5880,20 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   further `progression` is kept (the save applied, or the stored row kept; a tie keeps the stored
   row) and the place not kept comes back as `other_place` (for reading progress response only, never
   stored; listening sync stores it on the row, see Listening sync), which the
-  reader offers ("On {device} you were at {percent}. Jump there?"). Any other save is last-write-wins
+  reader offers ("On {device} you were at {percent}. Jump there?"). A save whose base is the row's
+  version **saw** the row: when another device wrote it, the save applies whatever the clocks say
+  (server#746: a phone 10 minutes slow lost every place it saved after a tablet's until its clock passed
+  the tablet's time), so moving back on purpose works. Any other save (the row's own device's, whatever
+  its base; one with no base) is last-write-wins
   exactly as above (`newerStamp`, which `IsNewer` shares; the save compared at the version it would
-  be stored with, so a tie in time applies), a stale one echoing the stored row, so moving back on
-  purpose works (listening sync adds its backstop, see Listening sync). The server bumps `version` on every applied write; `updated_at` is stored as
+  be stored with, so a tie in time applies), a stale one echoing the stored row (listening sync adds its
+  backstop, see Listening sync). The row's own device is never taken at its base's word: one clock orders
+  its saves, and a base can be newer than its save (the player sends a save made on 0 on the version its
+  own later save was answered with, `onOwnVersion`), so its older save landing late stays refused, and so
+  does one made after its clock was set back, until that passes the row's time. The rule needs a
+  version to name one write: the server bumps `version` on every applied write, a `PUT` progress that
+  sends the row's version (or a lower one) included, and a reading row keeps the time of the device
+  that wrote it, so that device's next saves compare with its own clock. `updated_at` is stored as
   fixed-width UTC milliseconds (a far-future one replaced by server time) so a move's merge compares
   it as text; `device_name` is the saving token's.
 - **Listening sync** (Sync v2, Track W1, capability `listening_sync`, `catalog/listening_sync.go`,
@@ -5963,7 +5993,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   `ListeningLastSpan`): the listen span that last placed the row as its device sent it, `{ended_at, to_pos}`,
   its end on that device's own clock (never the batch's clock-corrected time `updated_at` carries) and its place
   before the file remap, recorded by `writePlace` at the row's version and read only while the row is still at it
-  (a finish or unfinish moves it on); every other writer drops it (`endSpanChain`: a PUT may keep the version),
+  (a finish or unfinish moves it on); every other writer drops it (`endSpanChain`),
   and an Audible account's furthest-only place records none (no device clock dated it).
   The watches take their own row only when that span ended after their own place and was not remapped. The chain lasts across POSTs (server#289, `0062`,
   `chainOf`): `writePlace` keeps the span's end on the row as `span_at` at its version (`span_version`; a
@@ -5978,8 +6008,16 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   starting 0-60 s after `span_at`, 2 s overlap), and so do the POST's base-0 spans after it (in-batch chaining);
   until one does, each is judged on its own, so one that does not still diverges from its own place (a device signed out and
   back in, but also a backlog that resumes after a pause and a seek: one POST would have chained it). Every
-  other writer ends the chain (`endSpanChain`: the PUT, which can keep the client's version, `EditProgress`, an
+  other writer ends the chain (`endSpanChain`: the PUT, `EditProgress`, an
   import's apply and undo, a move or join). An Audible account's batch is furthest only (`SyncBatch.FurthestOnly`, see Audible sync).
+  **A base is not proof in listening** (`sawRow`, server#746): a player closes a span a killed app or tab left open
+  on the version acknowledged since (`baseAtClose`, up to 2.7.1 at least), so a span from before another device's
+  row can name that row's version. Its time is corrected, so one that ended before the server wrote the row's place
+  (`writtenAt`, less 2 s) did not see it and is ordered by time (`older`), a Stay too. `writtenAt` is the `received_at`
+  of the newest event of the row's device in the log that took the row, not a time on the row: an old app's `PUT` is
+  dated by its device (up to 5 minutes ahead), and a late backlog further on, applied over newer listening, ended
+  long before it was received. A row an edit, an import or a move wrote has no event: its `updated_at`; one whose
+  event is pruned, `updated_at` less those 5 minutes.
   **Stay wins** (row 9c-2, capability `listening_stay`, migration `0080`, `listening_sync_stay_test.go`): a listen's
   `start` may be `stay`, the listener's Stay on another device's offer (a player sends it only when `/server` says
   `listening_stay`: an older server's strict decoder refuses the start as `invalid`). In `resolveListen`, never
@@ -5988,7 +6026,9 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   the row's version, the row is not finished, no other device's Stay holds the row at a version above that base, no
   explicit non-listening write came after that base (`progress.edit_version`: the version an `EditProgress`, an
   import's apply or undo (`progressUpsert`), a move or join (`carryProgress`) or a sync finish or unfinish wrote;
-  `explicitWriteSet`), and the row's time (`updated_at`, never `span_at`: an old place applied over newer listening,
+  `explicitWriteSet`), and either its base is the version of a row another device wrote before the Stay ended
+  (`sawRow`; nothing was written since, so a row dated later is a clock's fault, server#746; on the device's own row it is measured from
+  when the server had its last span, `writtenAt`) or the row's time (`updated_at`, never `span_at`: an old place applied over newer listening,
   a late backlog further on or an Audible place, keeps the later `updated_at`) is no more than `staySlack`
   (2 min) after the Stay's corrected end; otherwise it resolves as a `jump`. A `PUT` is an old app's listening, not
   an edit: it sets no `edit_version`, so a PUT since the offer does not stop a Stay (only its time counts). **S2**

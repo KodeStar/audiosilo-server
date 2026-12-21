@@ -38,8 +38,8 @@ func TestSyncLastSpanIsTheSpanAsSent(t *testing.T) {
 
 // Only a listen that moves the row is its last span: another device's span
 // the row kept leaves the last one, a diverged span that was kept replaces it,
-// and every other writer drops it (a finish, a PUT that keeps the version, an
-// edit, a move), so the field is omitted.
+// and every other writer drops it (a finish, a PUT, an edit, a move), so the field is
+// omitted.
 func TestSyncLastSpanFollowsTheWritesThatPlaceTheRow(t *testing.T) {
 	t.Parallel()
 	f := newSyncFixture(t)
@@ -84,10 +84,10 @@ func TestSyncLastSpanFollowsTheWritesThatPlaceTheRow(t *testing.T) {
 	if p.LastSpan == nil || p.LastSpan.ToPos != 300 {
 		t.Fatalf("after the restart: %+v", p.LastSpan)
 	}
-	// An old app's PUT that keeps the row's version (sent with it) still drops it.
+	// An old app's PUT drops it too, and raises the version it sent (the row's).
 	saved, err := f.c.SaveProgress(f.ctx, f.user, Progress{Ref: f.book, Position: 310, Duration: syncBookLen,
 		Version: p.Version, DeviceID: "old-app", UpdatedAt: f.clock.Format(time.RFC3339)})
-	if err != nil || saved.Version != p.Version || saved.LastSpan != nil {
+	if err != nil || saved.Version != p.Version+1 || saved.LastSpan != nil {
 		t.Fatalf("PUT echo: %+v, %v", saved, err)
 	}
 	if p := f.progress(t); p.LastSpan != nil {
