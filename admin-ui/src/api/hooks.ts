@@ -13,6 +13,12 @@ import {
 import { refKey, refOf } from '@/lib/book-route';
 import { isBookLibrary } from '@/lib/library-kind';
 import { scanActive } from '@/lib/library-scan';
+import {
+  firstPortrait,
+  indexPortraits,
+  portraitChoices,
+  portraitVersions,
+} from '@/lib/portrait-model';
 import { compact } from '@/lib/utils';
 import {
   api,
@@ -41,6 +47,7 @@ import type {
   MatchRunList,
   MetaMirrorStatus,
   PersonField,
+  PersonPortraits,
   SetupEnvelope,
   SetupPatch,
   ServerEventKind,
@@ -138,6 +145,11 @@ export const keys = {
   people: (field: PersonField, libraryId?: number) =>
     ['admin', 'books', 'people', field, libraryId ?? 0] as const,
   series: (libraryId?: number) => ['admin', 'books', 'series', libraryId ?? 0] as const,
+  /** GET /people/portraits (under `books`: an edit or a merge changes the names). */
+  personPortraits: ['admin', 'books', 'portraits'] as const,
+  /** A person's first loadable portrait from choice `from` on, at a size and their versions. */
+  portrait: (person: string, size: ThumbSize, versions: string, from: number) =>
+    ['portrait', person, size, versions, from] as const,
   /** Every book page of every library (a prefix). */
   allBookPages: ['admin', 'book'] as const,
   /** Every book page of one library (a prefix: a scan changes them). */
@@ -937,6 +949,39 @@ export function usePeople(
     queryFn: ({ client }) => libraryAggregate(client, libraryId, api.people(field, libraryId)),
     enabled,
     staleTime,
+  });
+}
+
+/**
+ * The community portraits of the people in the admin's books, indexed by name
+ * and role, while the server offers them (capability person_portraits); no
+ * request at all while it doesn't. Fresh for an hour, and revalidated (an ETag)
+ * after a book edit or merge.
+ */
+export function usePortraitIndex() {
+  const on = useServerInfo().data?.capabilities.person_portraits === true;
+  return useQuery({
+    queryKey: keys.personPortraits,
+    queryFn: async () => indexPortraits(await api.personPortraits()),
+    enabled: on,
+    staleTime: 60 * 60_000,
+  });
+}
+
+/**
+ * A person's portrait as a data: URL at `size`: the first of their styles
+ * (painted, engraved, flat) from choice `from` on that loads, or null when none
+ * does. Like covers, fresh for an hour and out of memory five minutes after
+ * the last one showing it unmounts; the browser's cache keeps the image itself.
+ */
+export function usePortrait(p: PersonPortraits, size: ThumbSize, from: number) {
+  return useQuery({
+    queryKey: keys.portrait(p.person_id, size, portraitVersions(p), from),
+    queryFn: () =>
+      firstPortrait(portraitChoices(p), from, (c) => api.portrait(p.person_id, c.style, size, c.v)),
+    staleTime: 60 * 60_000,
+    gcTime: 5 * 60_000,
+    retry: false,
   });
 }
 

@@ -70,6 +70,8 @@ import type {
   SessionPage,
   NarratorsResponse,
   PeopleResponse,
+  PersonPortraitsResponse,
+  PortraitStyle,
   MergedBook,
   MergeField,
   MergeUndone,
@@ -992,6 +994,19 @@ export const api = {
   /** Thumbnails of community cover images (match candidates' cover_url), as data: URLs or "", in order (at most COMMUNITY_COVERS_LIMIT). */
   communityCovers: (urls: string[], size: ThumbSize = 160) =>
     request<{ covers: string[] }>('POST', '/admin/meta/covers', { urls, size }),
+  /** The people in the admin's books with a community portrait (capability person_portraits). */
+  personPortraits: () => request<PersonPortraitsResponse>('GET', '/people/portraits'),
+  /**
+   * A person's portrait thumbnail (GET /meta/portrait) as a data: URL. It is
+   * fetched with the session header rather than set as an <img> URL: the token
+   * never rides in a URL, and the console's CSP takes images only from 'self'
+   * and data:. `v` is the style's content version, so a replaced portrait is a
+   * new URL and the browser's cache (the route's max-age) never serves an old one.
+   */
+  portrait: async (person: string, style: PortraitStyle, size: ThumbSize, v: string) => {
+    const q = new URLSearchParams({ person, style, size: String(size), v });
+    return dataURL(await send(`/meta/portrait?${q.toString()}`));
+  },
   /**
    * Fetches a community cover on the server and keeps it as the book's custom cover.
    * With coverVersion (the match proposal's cover_version), only while the book's
@@ -1104,6 +1119,18 @@ export function downloadLibraryExport(
 /** Downloads a backup (GET /admin/backups/{name}). Returns the file name. */
 export function downloadBackup(name: string): Promise<string> {
   return download(`/admin/backups/${encodeURIComponent(name)}`, name);
+}
+
+/** A response's body as a data: URL of its content type. */
+async function dataURL(res: Response): Promise<string> {
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  let bin = '';
+  // In chunks: a spread of the whole image could pass the engine's argument limit.
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  const type = res.headers.get('Content-Type') || 'image/jpeg';
+  return `data:${type};base64,${btoa(bin)}`;
 }
 
 /**
