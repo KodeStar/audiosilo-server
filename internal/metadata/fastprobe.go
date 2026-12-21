@@ -48,15 +48,17 @@ const (
 	ffNone ffRules = 0  // an ffprobe whose rules the probe doesn't know
 	ff7    ffRules = 71 // FFmpeg 7.1
 	ff8    ffRules = 81 // FFmpeg 8.1: MP3 gapless durations, empty UTF-16 ID3 strings
+	ff9    ffRules = 91 // FFmpeg 9.1: 8.1's rules
 )
 
 // knownRules are the releases the probe answers for, by the version ffprobe
 // names (its first line: "ffprobe version 8.1.3 Copyright ...").
-var knownRules = map[string]ffRules{"7.1": ff7, "8.1": ff8}
+var knownRules = map[string]ffRules{"7.1": ff7, "8.1": ff8, "9.1": ff9}
 
 // noFFprobeRules is the rules the probe answers by with no ffprobe configured
-// (SCAN-SPIKE decision 2, server#269): the Docker image's release, the newest
-// known. No ffprobe means no fallback: a file the probe is unsure of has no
+// (SCAN-SPIKE decision 2, server#269): the newest rules, those of the Docker
+// image's release (9.1 since Alpine 3.25, which reads every fixture as 8.1
+// does). No ffprobe means no fallback: a file the probe is unsure of has no
 // duration, as every file had before.
 const noFFprobeRules = ff8
 
