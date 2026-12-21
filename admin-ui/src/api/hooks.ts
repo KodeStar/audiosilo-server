@@ -971,14 +971,18 @@ export function usePortraitIndex() {
 /**
  * A person's portrait as a data: URL at `size`: the first of their styles
  * (painted, engraved, flat) from choice `from` on that loads, or null when none
- * does. Like covers, fresh for an hour and out of memory five minutes after
- * the last one showing it unmounts; the browser's cache keeps the image itself.
+ * does. Only while `enabled` (the circle is near the viewport). Like covers,
+ * fresh for an hour, given up when the last circle asking unmounts, and out of
+ * memory five minutes after; the browser's cache keeps the image itself.
  */
-export function usePortrait(p: PersonPortraits, size: ThumbSize, from: number) {
+export function usePortrait(p: PersonPortraits, size: ThumbSize, from: number, enabled: boolean) {
   return useQuery({
     queryKey: keys.portrait(p.person_id, size, portraitVersions(p), from),
-    queryFn: () =>
-      firstPortrait(portraitChoices(p), from, (c) => api.portrait(p.person_id, c.style, size, c.v)),
+    queryFn: ({ signal }) =>
+      firstPortrait(portraitChoices(p), from, (c) =>
+        api.portrait(p.person_id, c.style, size, c.v, signal),
+      ),
+    enabled,
     staleTime: 60 * 60_000,
     gcTime: 5 * 60_000,
     retry: false,

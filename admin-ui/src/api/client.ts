@@ -201,6 +201,7 @@ async function send(
     body?: unknown;
     raw?: Blob;
     explicitToken?: string;
+    signal?: AbortSignal;
   } = {},
 ): Promise<Response> {
   const headers: Record<string, string> = { 'X-AudioSilo-Client': CLIENT_IDENTITY };
@@ -212,6 +213,7 @@ async function send(
     method: init.method ?? 'GET',
     headers,
     body: init.raw ?? (init.body === undefined ? undefined : JSON.stringify(init.body)),
+    signal: init.signal,
   });
   if (res.ok) return res;
   const err = await apiError(res);
@@ -1003,9 +1005,15 @@ export const api = {
    * and data:. `v` is the style's content version, so a replaced portrait is a
    * new URL and the browser's cache (the route's max-age) never serves an old one.
    */
-  portrait: async (person: string, style: PortraitStyle, size: ThumbSize, v: string) => {
+  portrait: async (
+    person: string,
+    style: PortraitStyle,
+    size: ThumbSize,
+    v: string,
+    signal?: AbortSignal,
+  ) => {
     const q = new URLSearchParams({ person, style, size: String(size), v });
-    return dataURL(await send(`/meta/portrait?${q.toString()}`));
+    return dataURL(await send(`/meta/portrait?${q.toString()}`, { signal }));
   },
   /**
    * Fetches a community cover on the server and keeps it as the book's custom cover.

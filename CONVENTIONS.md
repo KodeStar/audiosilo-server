@@ -1133,8 +1133,9 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   **Console**: Library > Authors and Narrators draw a person's portrait over their monogram or icon
   (`admin-ui` `PersonPortrait`, `lib/portrait-model.ts`): `/people/portraits` once while the capability is true
   (none while false), looked up by exact name and role, styles tried painted, engraved, flat (no setting), each
-  image fetched with the session header into a data: URL (the console puts no token in a URL and its CSP has no
-  `blob:`), the smallest size at least the circle times `devicePixelRatio`; a failed style moves to the next.
+  image fetched once its circle nears the viewport (`useInView`), with the session header, into a data: URL (the
+  console puts no token in a URL and its CSP has no `blob:`), the smallest size at least the circle times
+  `devicePixelRatio`, abandoned on unmount; a failed style moves to the next.
 - **Unknown ASIN report (LibraForge C3, `internal/coverage`, `catalog/coverage.go`, `meta/report.go`, `0068`)**:
   an opt-in daily job sends the metadata service the Audible ASINs of this server's books the community
   database doesn't know, so its lane can import them. **Setting** `metadata.report_unknown` (default false,
