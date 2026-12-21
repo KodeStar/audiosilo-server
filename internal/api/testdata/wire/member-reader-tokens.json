@@ -1,0 +1,13 @@
+{
+  "route": "GET /api/v1/me/household/members/{id}/reader-tokens (the owner's view of a kid's token KOReader has signed in with)",
+  "shape": {
+    "readers": [
+      {
+        "created_at": "string",
+        "id": "number",
+        "last_seen": "string",
+        "name": "string"
+      }
+    ]
+  }
+}

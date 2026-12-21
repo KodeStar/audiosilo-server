@@ -24,12 +24,14 @@ import (
 	"github.com/kodestar/audiosilo-server/internal/coverage"
 	"github.com/kodestar/audiosilo-server/internal/covercolors"
 	"github.com/kodestar/audiosilo-server/internal/importer"
+	"github.com/kodestar/audiosilo-server/internal/kosync"
 	"github.com/kodestar/audiosilo-server/internal/library"
 	"github.com/kodestar/audiosilo-server/internal/matchrun"
 	"github.com/kodestar/audiosilo-server/internal/media"
 	"github.com/kodestar/audiosilo-server/internal/meta"
 	"github.com/kodestar/audiosilo-server/internal/metadata"
 	"github.com/kodestar/audiosilo-server/internal/metamirror"
+	"github.com/kodestar/audiosilo-server/internal/metapeople"
 	"github.com/kodestar/audiosilo-server/internal/modules"
 	"github.com/kodestar/audiosilo-server/internal/podcast"
 	"github.com/kodestar/audiosilo-server/internal/podcast/discovery"
@@ -91,9 +93,14 @@ type API struct {
 	// coverage is the daily report of unknown Audible ASINs (LibraForge C3),
 	// nil without a metadata service and on a demo server (StartCoverage).
 	coverage *coverage.Runner
+	// portraits is the person portraits job (internal/metapeople), nil without
+	// a metadata service (StartPersonPortraits).
+	portraits *metapeople.Runner
 	// coverColors reads books' cover colours in the background
 	// (StartCoverColors), so a book has one before anyone looks at its cover.
 	coverColors *covercolors.Runner
+	// kosync answers KOReader's pushes and pulls (handlers_kosync.go).
+	kosync *kosync.Service
 	// settingsMu serializes settings saves (read, change, write config.yaml, swap).
 	settingsMu sync.Mutex
 	log        *slog.Logger
@@ -138,6 +145,11 @@ type API struct {
 	// connects to public addresses only), a field so tests can serve covers from
 	// loopback. nil with meta; the handlers that use it check metadataOn first.
 	fetchCover func(ctx context.Context, url string, limit int64) ([]byte, error)
+	// fetchPortrait fetches a person's portrait image (meta.Service.FetchPortrait:
+	// meta.PortraitHost alone, public addresses only), a field so tests can serve
+	// portraits from loopback and count the fetches. nil with meta; GET
+	// /meta/portrait checks metadataOn first.
+	fetchPortrait func(ctx context.Context, url, style string, limit int64) ([]byte, error)
 
 	// timeoutDur bounds non-streaming requests (see the timeout middleware).
 	// Defaults to requestTimeout; a field so tests can shorten it.
@@ -264,7 +276,7 @@ type API struct {
 	// for it at once (sharedThumbnail; communityFlights with no failure
 	// memory: an unreadable cover is asked again at once). coverBatchWait is
 	// how long the console's batch waits for its covers (coverBatchTimeout; a
-	// field so tests can shorten it).
+	// field so tests can shorten it, or wait a loaded run's covers out).
 	libraryThumbs  communityFlights
 	coverBatchWait time.Duration
 	// coverWork counts the batch's thumbnails being made, which may outlive
@@ -395,6 +407,7 @@ func New(cfg *config.Config, authSvc *auth.Service, cat *catalog.Catalog, scanne
 	var matcher matchrun.Matcher
 	if metaSvc != nil {
 		a.fetchCover = metaSvc.FetchCover
+		a.fetchPortrait = metaSvc.FetchPortrait
 		matcher = metaSvc
 		// Its first pass waits for a mirror's local copy (server#282), so a
 		// start sends no lookups to the service while the copy loads.
@@ -421,6 +434,10 @@ func New(cfg *config.Config, authSvc *auth.Service, cat *catalog.Catalog, scanne
 		})
 		a.kickUpcoming = a.upcoming.Kick
 		cat.OnBookChange(a.upcoming.Kick)
+		// Person portraits: daily, and after book changes (a match applied: a
+		// work's people) at most hourly.
+		a.portraits = metapeople.New(cat, metaSvc, metapeople.Options{On: a.metadataOn, Loaded: a.mirrorLoaded, Log: log})
+		cat.OnBookChange(a.portraits.Kick)
 		// The unknown-ASIN report: opt-in, daily, never on a demo server (its
 		// books are the demo's, not anyone's library).
 		if !cfg.Demo.Enabled {
@@ -430,6 +447,11 @@ func New(cfg *config.Config, authSvc *auth.Service, cat *catalog.Catalog, scanne
 	// And a cover colour (a new book, a new cover).
 	a.coverColors = covercolors.New(cat, a.colorCover, log)
 	cat.OnBookChange(a.coverColors.Kick)
+	// KOReader sync: a book's ebook opened as the reader's route opens it, with
+	// the stream's wait (read at each open: tests shorten it).
+	a.kosync = kosync.New(kosync.Config{Catalog: cat, Open: func(ctx context.Context, lib catalog.Library, book *catalog.Book) (kosync.Positions, func(), error) {
+		return kosync.OpenEbook(a.streamWait)(ctx, lib, book)
+	}})
 	a.matchRuns = matchrun.New(cat, matcher, a.saveMatchCover, a.metadataOn, log)
 	a.autoMatch = automatch.New(cat, a.matchRuns, automatch.Options{
 		On: func() bool { return a.config().Metadata.AutoMatch }, Metadata: a.metadataOn,
@@ -629,6 +651,20 @@ func (a *API) StartUpcoming(ctx context.Context) {
 	}
 }
 
+// StartPersonPortraits starts the person portraits job (metapeople.Runner.Run)
+// for ctx's lifetime; nothing without metadata. The channel closes once the job
+// has ended, its last batch of reads written (flushLeft): the launcher waits for
+// it before closing the catalog, so that write never meets a closed database.
+func (a *API) StartPersonPortraits(ctx context.Context) <-chan struct{} {
+	done := make(chan struct{})
+	if a.portraits == nil {
+		close(done)
+		return done
+	}
+	go func() { defer close(done); a.portraits.Run(ctx) }()
+	return done
+}
+
 // StartAutoMatch runs automatic matches under the server lifetime. The launcher
 // joins the scheduler before closing the catalog.
 func (a *API) StartAutoMatch(ctx context.Context) <-chan struct{} {
@@ -750,6 +786,11 @@ func (a *API) Handler() http.Handler {
 	// A community cover the book's /meta envelope hands out, as a thumbnail from
 	// this server (the web player's CSP takes images only from it).
 	mux.Handle("GET /api/v1/libraries/{id}/meta/cover", a.requireMediaAuth(http.HandlerFunc(a.handleMetaCover)))
+	// Person portraits (capability person_portraits): the names in the caller's
+	// books that link to a community person with a portrait, and a portrait as a
+	// thumbnail from this server (?token= works: the player draws it as an image).
+	mux.Handle("GET /api/v1/people/portraits", a.requireAuth(compressJSON(a.handlePersonPortraits)))
+	mux.Handle("GET /api/v1/meta/portrait", a.requireMediaAuth(http.HandlerFunc(a.handleMetaPortrait)))
 	// The reader (Bridge Phase 3b, capability ebooks): a book's ebook, header auth
 	// only (requireAuth: never ?token=, no URL token), and the reader's place in it.
 	mux.Handle("GET /api/v1/libraries/{id}/ebook", a.requireAuth(http.HandlerFunc(a.handleEbook)))
@@ -807,6 +848,21 @@ func (a *API) Handler() http.Handler {
 	mux.Handle("DELETE /api/v1/libraries/{id}/rating", a.requireAuth(http.HandlerFunc(a.handleDeleteRating)))
 	mux.Handle("GET /api/v1/me/ratings", a.requireAuth(compressJSON(a.handleListRatings)))
 	mux.Handle("PATCH /api/v1/libraries/{id}/progress", a.requireAuth(http.HandlerFunc(a.handleEditMyProgress)))
+	// E-reader tokens (v2.8.0 B1, handlers_reader_tokens.go): a person's own,
+	// for KOReader sync; a session only (denyAPIKey), a kid's too.
+	mux.Handle("GET /api/v1/me/reader-tokens", a.requireAuth(http.HandlerFunc(a.handleListReaderTokens)))
+	mux.Handle("POST /api/v1/me/reader-tokens", a.requireAuth(http.HandlerFunc(a.handleCreateReaderToken)))
+	mux.Handle("DELETE /api/v1/me/reader-tokens/{id}", a.requireAuth(http.HandlerFunc(a.handleRevokeReaderToken)))
+	// KOReader sync (handlers_kosync.go), outside /api/v1 where KOReader's
+	// custom sync server points: an e-reader token only (requireReaderAuth), and
+	// an e-reader token nowhere else.
+	mux.Handle("GET "+kosyncPath+"/users/auth", a.requireReaderAuth(a.handleKosyncAuth))
+	mux.HandleFunc("POST "+kosyncPath+"/users/create", a.handleKosyncRegister)
+	mux.Handle("PUT "+kosyncPath+"/syncs/progress", a.requireReaderAuth(a.handleKosyncPush))
+	mux.Handle("GET "+kosyncPath+"/syncs/progress/{document}", a.requireReaderAuth(a.handleKosyncPull))
+	// The OPDS catalog (handlers_opds.go), outside /api/v1 where a reader
+	// app's catalog points: an e-reader token as HTTP Basic only.
+	a.mountOPDS(mux)
 	mux.Handle("GET /api/v1/me/devices", a.requireAuth(compressJSON(a.handleListMyDevices)))
 	mux.Handle("DELETE /api/v1/me/devices/{id}", a.requireAuth(http.HandlerFunc(a.handleRevokeMyDevice)))
 
@@ -842,6 +898,10 @@ func (a *API) Handler() http.Handler {
 	mux.Handle("POST /api/v1/me/household/members/{id}/pair", a.requireAuth(http.HandlerFunc(a.handleMemberPair)))
 	mux.Handle("GET /api/v1/me/household/members/{id}/devices", a.requireAuth(compressJSON(a.handleMemberDevices)))
 	mux.Handle("DELETE /api/v1/me/household/members/{id}/devices/{device_id}", a.requireAuth(http.HandlerFunc(a.handleRevokeMemberDevice)))
+	// B3 (server#702): the owner's view of a member's e-reader tokens (kosync);
+	// a credential read, so never compressed (as /me/reader-tokens).
+	mux.Handle("GET /api/v1/me/household/members/{id}/reader-tokens", a.requireAuth(http.HandlerFunc(a.handleMemberReaderTokens)))
+	mux.Handle("DELETE /api/v1/me/household/members/{id}/reader-tokens/{token_id}", a.requireAuth(http.HandlerFunc(a.handleRevokeMemberReaderToken)))
 
 	// Admin.
 	mux.Handle("GET /api/v1/admin/stats", a.requireAdmin(compressJSON(a.handleStats)))
@@ -1003,6 +1063,9 @@ func (a *API) Handler() http.Handler {
 	mux.Handle("GET "+bridgeClaimPath, a.requireBridge(a.handleBridgeClaim))
 	mux.Handle("PATCH /api/v1/bridge/jobs/{id}", a.requireBridge(a.handleBridgeUpdate))
 	mux.Handle("POST /api/v1/bridge/rescan", a.requireBridge(a.handleBridgeRescan))
+	// The books whose transcripts the Bridge holds (Phase 3d, the read-along
+	// estimate's hint; handlers_bridge_transcripts.go).
+	mux.Handle("PUT /api/v1/bridge/transcripts", a.requireBridge(a.handleBridgeTranscripts))
 	// Audible (Bridge Phase 4a, handlers_audible.go): the accounts the Bridge
 	// signed in to, their titles, who an account may be mapped to, a library's
 	// books for the matching and an ASIN backfill. Not behind the module's

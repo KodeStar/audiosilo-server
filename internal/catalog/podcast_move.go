@@ -339,14 +339,14 @@ func placeShowRows(ctx context.Context, tx *sql.Tx, lib int64, hold, to string) 
 // listed are episode file names to's feed.json lists (PodcastMove.Files).
 func moveShowState(ctx context.Context, tx *sql.Tx, lib int64, id, from, to string, listed []string) error {
 	for _, q := range []string{
-		`INSERT INTO podcast_feed_state(library_id,show_path,show_id,etag,last_modified,last_checked_at,last_success_at,last_status,error_code,error,secret_missing,failures,next_poll_at,feed_failures,feed_network_failures,failing_announced,failing_code)
-		 SELECT library_id,?3,show_id,etag,last_modified,last_checked_at,last_success_at,last_status,error_code,error,secret_missing,failures,next_poll_at,feed_failures,feed_network_failures,failing_announced,failing_code
+		`INSERT INTO podcast_feed_state(library_id,show_path,show_id,etag,last_modified,last_checked_at,last_success_at,last_status,error_code,error,secret_missing,failures,next_poll_at,feed_failures,feed_network_failures,failing_announced,failing_code,last_new_episodes)
+		 SELECT library_id,?3,show_id,etag,last_modified,last_checked_at,last_success_at,last_status,error_code,error,secret_missing,failures,next_poll_at,feed_failures,feed_network_failures,failing_announced,failing_code,last_new_episodes
 		   FROM podcast_feed_state WHERE library_id=?1 AND show_path=?2 AND show_id=?4
 		 ON CONFLICT(library_id,show_path,show_id) DO UPDATE SET etag=excluded.etag,last_modified=excluded.last_modified,
 		     last_checked_at=excluded.last_checked_at,last_success_at=excluded.last_success_at,last_status=excluded.last_status,
 		     error_code=excluded.error_code,error=excluded.error,secret_missing=excluded.secret_missing,failures=excluded.failures,
 		     next_poll_at=excluded.next_poll_at,feed_failures=excluded.feed_failures,feed_network_failures=excluded.feed_network_failures,
-		     failing_announced=excluded.failing_announced,failing_code=excluded.failing_code
+		     failing_announced=excluded.failing_announced,failing_code=excluded.failing_code,last_new_episodes=excluded.last_new_episodes
 		  WHERE COALESCE(excluded.last_checked_at,'')>COALESCE(podcast_feed_state.last_checked_at,'')`,
 		`DELETE FROM podcast_feed_state WHERE library_id=?1 AND show_path=?2 AND show_id=?4`,
 		`INSERT INTO podcast_policies(library_id,show_path,show_id,mode,keep,days,updated_at)

@@ -5,10 +5,13 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"image/jpeg"
 	"image/png"
+	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -344,4 +347,78 @@ func TestAdminCoversSlowCoverPending(t *testing.T) {
 		}
 		return true
 	})
+}
+
+// panicArt is art in a format whose decoder panics, panicHeaderArt in one that
+// panics on its header already.
+const (
+	panicArt       = "PANIC-ART"
+	panicHeaderArt = "PANIC-HEADER-ART"
+)
+
+func init() {
+	decode := func(io.Reader) (image.Image, error) { panic("decoder") }
+	image.RegisterFormat("panic-art", panicArt, decode,
+		func(io.Reader) (image.Config, error) { return image.Config{Width: 400, Height: 400}, nil })
+	image.RegisterFormat("panic-header-art", panicHeaderArt, decode, func(io.Reader) (image.Config, error) { panic("header") })
+}
+
+// A cover whose decoder panics is a cover that can't be decoded, in both of the
+// console's batches and the background colour pass: they decode on goroutines
+// net/http doesn't recover, where the panic would end the server.
+func TestCoverDecoderPanicIsNoArt(t *testing.T) {
+	t.Parallel()
+	e := newTestEnv(t)
+	tok, _, _ := adminAndMember(t, e)
+	libID, root := seedCovers(t, e)
+	if err := os.WriteFile(filepath.Join(root, "Sidecar", "cover.jpg"), []byte(panicArt), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got := postCovers(t, e, tok, coversBody(libID, 160, "Sidecar", "Custom"))
+	if got[0].Data != "" || got[0].Pending || got[1].Data == "" {
+		t.Fatalf("covers = %+v, want no art for the first and the second's thumbnail", got)
+	}
+
+	ctx := context.Background()
+	srcs, err := e.cat.CoverSources(ctx, libID, []string{"Sidecar"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lib := &catalog.Library{ID: libID, Root: root}
+	rec, err := e.api.colorCover(ctx, lib, catalog.CoverColorDue{Ref: catalog.Ref{LibraryID: libID, Path: "Sidecar"}, Source: srcs["Sidecar"]})
+	if err != nil || rec.Color.Bg != "" || rec.Path != "Sidecar" {
+		t.Fatalf("colour pass = %+v, %v; want the book recorded with no colour", rec, err)
+	}
+
+	m := newMetaCoverEnv(t, true)
+	mtok, _, _ := adminAndMember(t, m.testEnv)
+	m.api.fetchCover = func(ctx context.Context, url string, limit int64) ([]byte, error) {
+		if strings.HasSuffix(url, "/panic") {
+			return []byte(panicArt), nil
+		}
+		return loopbackFetch(ctx, url, limit)
+	}
+	resp, body := m.do(t, "POST", "/api/v1/admin/meta/covers", mtok,
+		`{"urls":["`+m.host+`/panic","`+m.host+`/small.jpg"],"size":160}`)
+	if resp.StatusCode != http.StatusOK || !strings.HasPrefix(body, `{"covers":["","data:image/jpeg;base64,`) {
+		t.Fatalf("community covers = %d %.80s, want \"\" then a thumbnail", resp.StatusCode, body)
+	}
+}
+
+// A community cover being kept whose header panics its decoder is refused as no
+// image, and the panic is logged with its stack: nothing else would tell of it.
+func TestKeepableCoverLogsAHeaderPanic(t *testing.T) {
+	t.Parallel()
+	var logs bytes.Buffer
+	a := &API{log: slog.New(slog.NewTextHandler(&logs, nil))}
+	if _, err := a.keepableCover(t.Context(), []byte(panicHeaderArt), "https://covers.example.org/a"); !errors.Is(err, catalog.ErrUnsupportedImage) {
+		t.Fatalf("keepableCover = %v, want ErrUnsupportedImage", err)
+	}
+	if out := logs.String(); !strings.Contains(out, "level=ERROR") || !strings.Contains(out, "panicked: header") || !strings.Contains(out, "stack=") {
+		t.Fatalf("logged %q, want the decoder's panic with its stack", out)
+	}
+	logs.Reset()
+	if _, err := a.keepableCover(t.Context(), []byte("<html>"), "https://covers.example.org/b"); !errors.Is(err, catalog.ErrUnsupportedImage) || logs.Len() != 0 {
+		t.Fatalf("keepableCover(a page) = %v, logged %q; want ErrUnsupportedImage and nothing at info", err, logs.String())
+	}
 }

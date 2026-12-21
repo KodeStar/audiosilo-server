@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { BookOpenText, CircleCheck, RotateCw, TriangleAlert, Unplug } from 'lucide-react';
-import { useServerInfo } from '@/api/hooks';
+import { useLibraries, useServerInfo } from '@/api/hooks';
 import type { AdminBookDetail } from '@/api/types';
 import { Button } from '@/components/ui/button';
 import { Card, CardHeader } from '@/components/ui/card';
@@ -12,6 +12,7 @@ import { useBookGenerateJob, useBridgeLink, useBridgeStatus } from '@/features/b
 import { formatPercent, formatRelative } from '@/lib/format';
 import { ReadalongDialog } from './readalong-dialog';
 import {
+  narrationReadalong,
   READALONG_BRIDGE_VERSION,
   readalongBridge,
   readalongCardShown,
@@ -32,14 +33,18 @@ import {
  * where the offer would be (the server refuses a read-along until it has
  * finished). With no Make to offer because of the Bridge (none, offline, or
  * too old), a line says so where it matters (a stale map, a failed job, an old
- * Bridge), linking Settings > Bridge. Renders nothing for a book with no ebook,
- * or when there is nothing to show (no map, no job, no Bridge note).
+ * Bridge), linking Settings > Bridge. Renders nothing for a book with no ebook
+ * (unless its read-along would be made from its narration, Bridge Phase 3d:
+ * the library's switch on and the Bridge able to), or when there is nothing to
+ * show (no map, no job, no Bridge note).
  */
 export function ReadalongCard({ detail }: { detail: AdminBookDetail }) {
   const { t, i18n } = useTranslation();
   const lang = i18n.resolvedLanguage ?? 'en';
   const b = detail.book;
   const server = useServerInfo().data;
+  const library = useLibraries().data?.find((l) => l.id === b.library_id);
+  const fromNarration = narrationReadalong(server, library, b);
   // With no Bridge online, whether one is paired (offline) or not (none).
   const status = useBridgeStatus(server?.capabilities.bridge === false && Boolean(b.ebook));
   const bridge = readalongBridge(server, status?.paired);
@@ -48,15 +53,15 @@ export function ReadalongCard({ detail }: { detail: AdminBookDetail }) {
   const { job, jobs } = useBookGenerateJob(
     b.library_id,
     b.path,
-    readalongJobsKnown(server, b),
+    readalongJobsKnown(server, b, fromNarration),
     KIND_READALONG,
   );
   const [open, setOpen] = useState(false);
-  const view = readalongView(b, job, jobs, bridge);
+  const view = readalongView(b, job, jobs, bridge, fromNarration);
   const uiUrl = useBridgeLink(job?.state === 'needs_attention');
   // The last job only when it says more than the map's line (S265-CARD).
   const showJob = readalongJobShown(view.map, job);
-  if (!open && !readalongCardShown(b, view, showJob ? job : undefined)) return null;
+  if (!open && !readalongCardShown(b, view, showJob ? job : undefined, fromNarration)) return null;
 
   return (
     <Card aria-labelledby="readalong-title">
@@ -89,7 +94,7 @@ export function ReadalongCard({ detail }: { detail: AdminBookDetail }) {
         ) : (
           <p className="flex items-start gap-2 text-[13.5px] text-muted-foreground">
             <BookOpenText className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-            {t('book.readalong.none')}
+            {t(b.ebook ? 'book.readalong.none' : 'book.readalong.noneNarration')}
           </p>
         )}
         {view.blocker ? (

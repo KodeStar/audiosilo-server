@@ -169,7 +169,7 @@ func TestTimeoutMiddlewareBoundsUploads(t *testing.T) {
 	}
 }
 
-// Only a book's own media, its ebook and a backup's download outlive the request timeout:
+// Only a book's own media, its ebook (the OPDS catalog's too) and a backup's download outlive the request timeout:
 // a community cover is a bounded thumbnail, and an admin route ending in /cover
 // or /stream is no media.
 func TestStreamingPaths(t *testing.T) {
@@ -185,6 +185,12 @@ func TestStreamingPaths(t *testing.T) {
 		"/api/v1/libraries/1/ebook":            true,
 		"/api/v1/libraries/1/reading-progress": false,
 		"/api/v1/admin/libraries/1/ebook":      false,
+		// The OPDS catalog's ebook and cover likewise, not its feeds.
+		"/opds/ebook":       true,
+		"/opds/cover":       true,
+		"/opds/all":         false,
+		"/opds":             false,
+		"/opds/ebook/extra": false,
 	} {
 		if got := isStreamingPath(p); got != want {
 			t.Errorf("isStreamingPath(%q) = %v, want %v", p, got, want)

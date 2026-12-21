@@ -1,0 +1,21 @@
+{
+  "route": "GET /api/v1/me/reader-tokens (one token KOReader has signed in with)",
+  "shape": {
+    "kosync_path": "string",
+    "opds_path": "string",
+    "readers": [
+      {
+        "created_at": "string",
+        "id": "number",
+        "last_seen": {
+          "$or": [
+            "null",
+            "string"
+          ]
+        },
+        "name": "string"
+      }
+    ],
+    "username": "string"
+  }
+}

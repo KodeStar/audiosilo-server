@@ -351,7 +351,7 @@ func (s *Scanner) Scan(ctx context.Context, lib catalog.Library) (_ *ScanResult,
 	if err != nil {
 		return res, err
 	}
-	ebooksOfWalk(lib, books, epubs)
+	ebooksOfWalk(ctx, lib, books, epubs, s.walkWidth(), s.probeTimeout)
 	res.Books = len(books)
 	rl.add("info", "discovered", func(e *catalog.RunEvent) { e.Count = len(books) })
 	s.log.Info("discovery complete; indexing", "library", lib.Name, "books", len(books))
@@ -971,6 +971,9 @@ func (s *Scanner) Scan(ctx context.Context, lib catalog.Library) (_ *ScanResult,
 	// they have now (a map new or read again, an ebook changed): only those, as
 	// hashing every ebook would read whole libraries over a network share.
 	s.hashReadalongEbooks(ctx, lib, "")
+	// Every ebook's KOReader document id (12 KiB read a file), for a book with
+	// none for the file it has now: after the upgrade, all of them.
+	s.hashKosyncEbooks(ctx, lib, "")
 	s.log.Info("library scanned", "library", lib.Name,
 		"added", res.Added, "updated", res.Updated, "moved", res.Moved, "removed", res.Removed,
 		"elapsed", time.Since(start))
@@ -1816,10 +1819,22 @@ func discoverAuto(ctx context.Context, lib catalog.Library, overrides map[string
 // or Unicode form of its "<stem>.epub" (all ebookCandidate looks at), found through a name index
 // made once per folder, so a folder of many books and their epubs isn't searched
 // once per book.
-func ebooksOfWalk(lib catalog.Library, books []*catalog.Book, epubs map[string][]fs.DirEntry) {
+//
+// Each book's looks (an entry's info, a link's way to its target) are one
+// metadata.Bounded call under ctx, width books at a time, given up on after
+// timeout: on a share that stopped answering the candidate is Unread (GaveUp at
+// the first entry), so what is stored for the book stays (checkEbook), as it is
+// for a book ctx ended before. The mount's cap bounds what a whole library there
+// waits.
+func ebooksOfWalk(ctx context.Context, lib catalog.Library, books []*catalog.Book, epubs map[string][]fs.DirEntry, width int, timeout time.Duration) {
 	if len(epubs) == 0 {
 		return
 	}
+	type look struct {
+		book   *catalog.Book
+		listed []fs.DirEntry
+	}
+	var looks []look
 	named := map[string]map[string][]fs.DirEntry{} // folder -> ebookNameKey -> entries
 	for _, b := range books {
 		dir := sidecarDir(b.RelPath, b.IsFolder)
@@ -1841,8 +1856,20 @@ func ebooksOfWalk(lib catalog.Library, books []*catalog.Book, epubs map[string][
 				continue
 			}
 		}
-		b.EbookFile = ebookCandidate(lib.Root, b.RelPath, b.IsFolder, listed)
+		b.EbookFile = catalog.EbookReading{Path: path.Join(dir, listed[0].Name()), Unread: true} // until looked at
+		looks = append(looks, look{b, listed})
 	}
+	pool.Each(ctx, min(width, len(looks)), looks, func() bool { return true }, func(l *look) {
+		// Copies: a call given up on may still run once the scan goes on.
+		relPath, folder, listed, at := l.book.RelPath, l.book.IsFolder, l.listed, l.book.EbookFile.Path
+		found, err := metadata.LookBounded(ctx, absOf(lib, at), timeout, func() (catalog.EbookReading, error) {
+			return ebookCandidate(lib.Root, relPath, folder, listed), nil
+		})
+		if err != nil {
+			found = catalog.EbookReading{Path: at, Unread: true, GaveUp: err}
+		}
+		l.book.EbookFile = found
+	})
 }
 
 // dropUnanswered drops from dirs (audioDirs') the folders a look was given up on
@@ -3415,6 +3442,9 @@ func (s *Scanner) indexBook(ctx context.Context, lib catalog.Library, book *cata
 			paths[book.RelPath] = lib.Root
 		}
 		s.flightMu.Unlock()
+		// Its ebook's KOReader id, when it has none for this file yet, so a
+		// device can sync the book before the next scan.
+		s.hashKosyncEbooks(ctx, lib, book.RelPath)
 	}
 	return err
 }

@@ -43,6 +43,11 @@ export interface ServerInfo {
      * absent before server#235): GET /auth/oidc/start runs a single sign-on.
      */
     oidc?: boolean;
+    /**
+     * Community people's portraits (GET /people/portraits, GET /meta/portrait):
+     * metadata lookup is on; absent before server#754.
+     */
+    person_portraits?: boolean;
   };
   /**
    * The online Bridge's version and features, only while capabilities.bridge
@@ -318,6 +323,11 @@ export interface Device {
   name: string;
   /** null until the token makes a request naming its app. */
   client: ClientInfo | null;
+  /**
+   * The gated content kinds the app last said it can show (X-AudioSilo-Accepts,
+   * auth.ContentKinds): `podcasts`, `narration-ebooks`; [] for none.
+   */
+  accepts: string[];
   created_at: string;
   last_seen: string | null;
   /** The newest request's address ("" before any). */
@@ -1200,6 +1210,12 @@ export interface AdminLibrary extends Library {
   metadata_source: MetadataSource;
   /** When the next scheduled scan is due (RFC 3339); absent without a schedule. */
   next_scan_at?: string;
+  /**
+   * The Bridge may make a read-along for a book with no ebook, from its
+   * narration (Bridge Phase 3d; books libraries only). Off stops new jobs only.
+   * Absent from an older server.
+   */
+  readalong_from_narration?: boolean;
 }
 
 /**
@@ -1218,6 +1234,8 @@ export interface LibraryRequest {
   scan_schedule?: string;
   ignore_patterns?: string[];
   metadata_source?: MetadataSource;
+  /** Books libraries only (400 invalid_library_kind for a podcasts library). */
+  readalong_from_narration?: boolean;
 }
 
 /** The `every:` intervals a library schedule may use (library.ParseSchedule). */
@@ -1631,11 +1649,15 @@ export interface UserDetail {
   identities?: OIDCIdentity[] | null;
   /** Whether the person has a calendar feed link, and since when (absent before server#285). */
   calendar_link?: { active: boolean; created_at?: string };
+  /** How many live e-reader tokens (KOReader sync) the person has (absent before v2.8.0). */
+  reader_tokens?: number;
 }
 
 /** POST /admin/users/{id}/end-keys (server#285): what it ended. */
 export interface EndedKeys {
   api_keys: number;
+  /** E-reader tokens ended (v2.8.0, KOReader sync). */
+  reader_tokens: number;
   calendar_link: boolean;
 }
 
@@ -1798,6 +1820,11 @@ export interface Readalong {
 export interface AdminBookEbook {
   path: string;
   size: number;
+  /**
+   * "transcript": the EPUB the Bridge made from the book's narration (Bridge
+   * Phase 3d); absent for a real ebook.
+   */
+  source?: 'transcript';
 }
 
 /** GET /admin/books (catalog.AdminPage). */
@@ -1907,6 +1934,26 @@ export interface PeopleResponse {
   people: PersonCount[];
   merge_suggestions: MergeSuggestion[];
   unknown: number;
+}
+
+/** A person portrait's style (model.Portrait*), in no particular order. */
+export type PortraitStyle = 'painted' | 'engraved' | 'flat';
+
+/**
+ * One entry of GET /people/portraits (handlers_portraits.go personPortraits):
+ * a name as the books spell it, in the credit it was matched in, with each
+ * style's content version (a style with none omitted).
+ */
+export interface PersonPortraits {
+  name: string;
+  role: PersonField;
+  person_id: string;
+  portraits: Partial<Record<PortraitStyle, string>>;
+}
+
+/** GET /people/portraits. */
+export interface PersonPortraitsResponse {
+  people: PersonPortraits[];
 }
 
 /** catalog.SeriesCount (GET /admin/series). */
@@ -2079,6 +2126,13 @@ export interface AdminBookDetail {
    */
   match_query: string;
   /**
+   * The number players read from the book's title ("..., Book 8") while its series number is
+   * empty and no admin cleared it; absent for none, and for a book that is a work of the
+   * community series by its work id or whole title (shown at that work's place, which clearing
+   * doesn't move). Saving a blank series_index clears it.
+   */
+  title_position?: number;
+  /**
    * The description the Bridge generated for the book (its .audiosilo/description.json):
    * absent when it has none. `generated_at` is when it was written, when known.
    */
@@ -2235,9 +2289,10 @@ export interface BookEditRequest {
    * admin's own edits stay). One book at a time: a bulk edit refuses it.
    * `asin`/`isbn` are the identifiers the match offered, ticked or not ("" for
    * none): recorded so a refresh never fills one back the admin unticked or
-   * reverted (server#330).
+   * reverted (server#330). `basis` is the match proposal's (BookMatchProposal.basis):
+   * the edit is written only while the book is still as the proposal saw it.
    */
-  match?: { work_id: string; recording_id?: string; asin?: string; isbn?: string };
+  match?: { work_id: string; recording_id?: string; asin?: string; isbn?: string; basis?: string };
 }
 
 /** catalog.Ref: a book by its identity. */
@@ -2641,6 +2696,19 @@ export interface BookMatchProposal extends SeriesPlan {
   match_alone: boolean;
   /** Accepting the recorded match without field edits would change its offered identifiers. */
   records_offered?: boolean;
+  /**
+   * The book as this proposal was planned against it (opaque). Accept sends it
+   * back as the edit's `match.basis`; a book changed since is refused, 409
+   * book_changed, nothing written (server#607).
+   */
+  basis?: string;
+  /**
+   * The book's cover version as this proposal saw it (opaque; a book with no
+   * cover has one too), outside the basis: the cover tick sends it back with the
+   * community cover, and a cover changed since is refused, 409 book_changed,
+   * nothing written (server#706).
+   */
+  cover_version?: string;
 }
 
 export interface MatchApplyRequest {
@@ -3307,6 +3375,11 @@ export interface BridgeEstimate {
   /** The nearest earlier books of the series without recaps, in reading order (at most 10). */
   earlier: EarlierBook[];
   /**
+   * A generate job ending done would queue a read-along from the narration
+   * (Bridge Phase 3d); absent from an older server.
+   */
+  readalong_follows?: boolean;
+  /**
    * An open sidecars.generate job for this book, else the open job of another kind
    * that refuses a new one now (a queued or working chapters.detect or
    * sidecars.contribute job, never a share held while the contributions module is
@@ -3320,9 +3393,10 @@ export interface BridgeEstimate {
  * (api.readalongEstimate, handlers_bridge_estimate.go): the most transcription
  * the job may take (less when the Bridge still has the book's transcript; never
  * an agent), whether the Bridge sent its figures and can write the library, the
- * book's ebook (null: the job is refused no_ebook), its read-along now, and the
- * open job a new one would be (its open readalong.align job) or would wait for
- * (an open sidecars.generate or chapters.detect job).
+ * book's ebook (null: the job is refused no_ebook unless from_narration), its
+ * read-along now, and the open job a new one would be (its open readalong.align
+ * job) or would wait for (an open sidecars.generate or chapters.detect job).
+ * Bridge Phase 3d adds from_narration and transcripts (absent from an older server).
  */
 export interface ReadalongEstimate {
   kind: string;
@@ -3332,6 +3406,23 @@ export interface ReadalongEstimate {
   ebook: AdminBookEbook | null;
   readalong: Readalong | null;
   open_job?: BridgeJob;
+  /**
+   * The job makes the read-along from the narration: the book has no real
+   * ebook, the library's switch is on and the Bridge can.
+   */
+  from_narration?: boolean;
+  /**
+   * Whether the Bridge still keeps the book's transcript (`until` RFC 3339 while
+   * held); null from a Bridge that makes no read-along from the narration, or
+   * when the server couldn't read the Bridge's report (not known).
+   */
+  transcripts?: ReadalongTranscripts | null;
+}
+
+/** The read-along estimate's transcripts: a hint, the job's own check decides. */
+export interface ReadalongTranscripts {
+  held: boolean;
+  until: string | null;
 }
 
 /**
@@ -3604,6 +3695,12 @@ export interface AudiblePlan {
   conflict: string;
   /** The account template the plan used ("" = the automatic placement). */
   template: string;
+  /**
+   * Library-relative series folders ("Author/Series") already holding its
+   * series under another author folder, which the Bridge didn't place it
+   * beside (bridge#67); at most 5, absent when none or from an older Bridge.
+   */
+  series_elsewhere?: string[];
 }
 
 /** catalog.AudibleContest: a contested title's book and the account's other titles on it. */

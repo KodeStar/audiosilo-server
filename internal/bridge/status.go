@@ -47,6 +47,10 @@ type Status struct {
 	Setup *Setup `json:"setup,omitempty"`
 	// InternetReachable is the Bridge's own outbound connectivity, when known.
 	InternetReachable *bool `json:"internet_reachable,omitempty"`
+	// ReadalongNarration: its readalong.align jobs can make a read-along from
+	// the narration of a book with no ebook (Phase 3d; sent only once this
+	// server's heartbeat reply accepts it, AcceptReadalongNarration).
+	ReadalongNarration bool `json:"readalong_narration,omitempty"`
 }
 
 // Estimates are the Bridge's costing figures, one block per job family. A key the
@@ -184,6 +188,11 @@ func (h *Heartbeat) Online(now time.Time) bool {
 // CanContribute). The contributions module needs it.
 const FeatureContribute = "contribute"
 
+// FeatureReadalongNarration is the feature of a Bridge that makes a read-along
+// from the narration of a book with no ebook (Status.ReadalongNarration, while
+// it runs readalong.align).
+const FeatureReadalongNarration = "readalong_narration"
+
 // InternetOffline reports a confirmed outage. An older Bridge or a Bridge
 // with no outbound work yet leaves connectivity unknown.
 func (st Status) InternetOffline() bool {
@@ -192,7 +201,8 @@ func (st Status) InternetOffline() bool {
 
 // Features are what the Bridge offers that the server knows: the job families
 // (the part of each known kind before its dot, "bridge.verify" is "bridge"),
-// plus FeatureContribute while CanContribute; sorted, once each, and never nil
+// plus FeatureContribute while CanContribute and FeatureReadalongNarration
+// while NarrationReadalong; sorted, once each, and never nil
 // (the wire's features is a list, empty for none). The bridge capability
 // carries them, and a module's RequiresBridge names one.
 func (st Status) Features() []string {
@@ -209,6 +219,9 @@ func (st Status) Features() []string {
 	if st.CanContribute() && !slices.Contains(out, FeatureContribute) {
 		out = append(out, FeatureContribute)
 	}
+	if st.NarrationReadalong() {
+		out = append(out, FeatureReadalongNarration)
+	}
 	slices.Sort(out)
 	return out
 }
@@ -223,6 +236,12 @@ func (st Status) CanContribute() bool {
 		return st.Setup.CanContribute
 	}
 	return st.Estimates != nil && st.Estimates.Sidecars != nil && st.Estimates.Sidecars.CanContribute
+}
+
+// NarrationReadalong reports whether the Bridge makes a read-along from the
+// narration of a book with no ebook: it said so and runs readalong.align.
+func (st Status) NarrationReadalong() bool {
+	return st.ReadalongNarration && st.Offers(KindReadalong)
 }
 
 // Offers reports whether the Bridge implements kind.

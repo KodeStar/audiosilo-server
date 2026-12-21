@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/url"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kodestar/audiosilo-server/internal/auth"
 	"github.com/kodestar/audiosilo-server/internal/catalog"
 	"github.com/kodestar/audiosilo-server/internal/metadata"
 	"github.com/kodestar/audiosilo-server/internal/testwait"
@@ -515,4 +517,57 @@ func TestRereadStillReadingIsAccepted(t *testing.T) {
 		_, err := e.cat.GetBookByPath(t.Context(), lib.ID, "Author/Slow")
 		return err == nil
 	})
+}
+
+// The estimate of a generate run on a share that stopped answering quotes the
+// ebook the index holds, in the request's own time (server#510): "none" for not
+// knowing would quote hours of transcription the Bridge won't make. Not
+// parallel: metadata.HoldOpensForTests swaps the mount lookup.
+func TestGenerateEstimateOnAHeldShareKeepsTheEbook(t *testing.T) {
+	b, root := newBridgeEnvCopy(t)
+	b.api.fileWait = 200 * time.Millisecond
+	ebook := mistbornBook + "/Book.epub"
+	writeMap(t, root, ebook, testEpub(t, false))
+	scanFixture(t, b.testEnv, b.lib)
+	b.beatNarration(t, true)
+	resolved, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, held := range []string{root, resolved} {
+		t.Cleanup(metadata.HoldOpensForTests(filepath.Join(held, filepath.FromSlash(mistbornBook))))
+	}
+	start := time.Now()
+	resp, est, body := b.estimate(t, b.adminTok, b.lib.ID, mistbornBook)
+	if resp.StatusCode != http.StatusOK || est.Source != "ebook" || est.Ebook != ebook {
+		t.Errorf("estimate = %d %s, want the stored ebook", resp.StatusCode, body)
+	}
+	if took := time.Since(start); took > 10*time.Second {
+		t.Errorf("the estimate took %v", took)
+	}
+}
+
+// A folder override on a share that stopped answering is 503
+// share_not_answering, nothing set (server#510). Not parallel:
+// metadata.HangMountForTests swaps the mount lookup.
+func TestFolderOverrideOnAHungShare(t *testing.T) {
+	e := newTestEnv(t)
+	ctx := context.Background()
+	root := t.TempDir()
+	lib, _ := e.cat.CreateLibrary(ctx, catalog.Library{Name: "Main", Root: root})
+	tok, _ := e.auth.IssueToken(ctx, e.adminID, auth.KindSession, "t", 0)
+	release := metadata.HangMountForTests(root)
+	t.Cleanup(release)
+	url := fmt.Sprintf("/api/v1/admin/libraries/%d/folder-override?path=Some/Folder", lib.ID)
+	if resp, body := e.do(t, "PUT", url, tok, `{"mode":"book"}`); resp.StatusCode != http.StatusServiceUnavailable ||
+		!strings.Contains(body, `"code":"share_not_answering"`) {
+		t.Errorf("hung: %d %s, want 503 share_not_answering", resp.StatusCode, body)
+	}
+	if ovr, _ := e.cat.FolderOverrides(ctx, lib.ID); len(ovr) != 0 {
+		t.Errorf("an override was set: %+v", ovr)
+	}
+	release()
+	if resp, body := e.do(t, "PUT", url, tok, `{"mode":"book"}`); resp.StatusCode != http.StatusOK {
+		t.Errorf("answering: %d %s, want 200", resp.StatusCode, body)
+	}
 }

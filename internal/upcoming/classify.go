@@ -3,16 +3,11 @@ package upcoming
 import (
 	"cmp"
 	"math"
-	"regexp"
 	"slices"
-	"strconv"
-	"strings"
 	"time"
-	"unicode"
 
 	"github.com/kodestar/audiosilo-server/internal/catalog"
 	"github.com/kodestar/audiosilo-server/internal/meta"
-	"github.com/kodestar/audiosilo-server/pkg/match"
 )
 
 // What a local series lacks, worked out from the community series it is (pure:
@@ -28,27 +23,38 @@ import (
 //
 // Holding follows meta.PlaceLocal: a book whose community work is known holds
 // that work's entry (a range: every entry inside it) and nothing else, whatever
-// its own number says; a book whose work isn't known holds the entry at its own
-// position (a range at that range, a single entry the range starts on), and so
-// does a book matched in the console to a work the series doesn't list (an
-// edition the community files apart): that volume is the admin's, never
-// missing nor a release to announce, while the match still decides which work
-// the book is. A matched work the series lists unnumbered is listed, so holds
-// no slot. A book with neither a known work, a console match nor a position (a
-// book added since the upgrade, before anything matched it) is the first
-// member its title names (titleMatch, server#665: an exact title before a
-// loose one), held as a known work is. A range
-// (a box set) is held too when every volume inside it is, one book each. Entries
-// are the console's railEntries: one per position, the first member there, and
-// a range entry ("1-3", an omnibus) only on a rail that numbers none of the
-// books inside it. Only whole-number positions (and such ranges) can be missing,
-// as the player's localGaps counts them: a novella at 2.5 is never a gap,
-// though it is a preorder or a release like any member.
+// its own number says; a book whose work isn't known holds the entry at its
+// position (its own, else its title's "Book <n>" unless an admin cleared its
+// number, meta.BookPosition; a range at that range, a single entry the range
+// starts on), and so does a book matched
+// in the console to a work the series doesn't list (an edition the community
+// files apart): that volume is the admin's, never missing nor a release to
+// announce, while the match still decides which work the book is. A matched
+// work the series lists unnumbered is listed, so holds no slot. A book with
+// neither a known work, a console match nor a position of its own (a book added
+// since the upgrade, before anything matched it) is the first member its title
+// names (titledWorks, server#665: an exact title before a loose one, and only
+// an exact one at another number than the title's own), held as a known work
+// is, and holds its title's position only when it names none. Of this fallback
+// PlaceLocal has only the exact title with a number in it, the series page all
+// of it. A range (a box set) is
+// held too when every volume inside it is, one book each. Entries are the
+// console's railEntries: one per position, the first member there, and a range
+// entry ("1-3", an omnibus) only on a rail that numbers none of the books
+// inside it. Only whole-number positions (and such ranges) can be missing, as
+// the player's localGaps counts them: a novella at 2.5 is never a gap, though
+// it is a preorder or a release like any member.
 
 // OwnedBook is one book of a local series: its community work ("" when not
 // known), whether that is its recorded console match's (Matched), its
-// position in the series (a range's end, 0 for none), and its title and the
-// local series' name as the book spells it (the title fallback, titleMatch).
+// own position in the series (a range's end, 0 for none), and its title and the
+// local series' name as the book spells it (the title fallback, titleMatch, and
+// the title's own number, place). Several is a book in more than one series,
+// Unnumbered one whose number an admin cleared: no number is read from its title.
+// Author is its author credit, for the series borrowed from other libraries
+// alone (heldElsewhere), and settled a book its own community series place, or
+// whose place among the borrowed ones is known or unclear, so none of those
+// places it by its position.
 type OwnedBook struct {
 	WorkID      string
 	Matched     bool
@@ -56,6 +62,17 @@ type OwnedBook struct {
 	PositionEnd float64
 	Title       string
 	Series      string
+	Several     bool
+	Unnumbered  bool
+	Author      string
+	settled     bool
+}
+
+// place is the span b holds by its number: its own position, else the one its
+// title states (meta.BookPosition); none when it has neither.
+func (b OwnedBook) place() (span, bool) {
+	n := meta.BookPosition(b.Position, b.Title, b.Series, b.Several, b.Unnumbered)
+	return span{n, max(n, b.PositionEnd)}, n > 0
 }
 
 // Series is one community series (its name, for the title fallback) with its
@@ -64,98 +81,10 @@ type Series struct {
 	ID      string
 	Name    string
 	Members []catalog.MetaSeriesMember
-}
-
-// bookNumber is a title's trailing "Book <n>" ("(Book 8)", ", Book #8.",
-// "Book 8"), "Book" a word of its own: "Notebook 2" carries none.
-var bookNumber = regexp.MustCompile(`(?i)(?:^|[^\p{L}\p{N}])book[^\p{L}\p{N}]*([0-9]+)[^\p{L}\p{N}]*$`)
-
-// seriesPrefixes is the title-key prefixes series named names give: each
-// name's key, and the same with a leading "the" (added when the name has none,
-// dropped when it has one), longest first so the longest prefix is cut.
-func seriesPrefixes(names ...string) []string {
-	var out []string
-	for _, n := range names {
-		k := match.SeriesKey(n)
-		if k == "" {
-			continue
-		}
-		out = append(out, k)
-		// "the" then any white space, as the player's /^\s*the\s+/iu.
-		if f := strings.Fields(n); len(f) > 1 && strings.EqualFold(f[0], "the") {
-			if rk := match.SeriesKey(strings.Join(f[1:], " ")); rk != "" {
-				out = append(out, rk)
-			}
-		} else {
-			out = append(out, "the"+k)
-		}
-	}
-	slices.SortStableFunc(out, func(a, b string) int { return cmp.Compare(len(b), len(a)) })
-	return out
-}
-
-// titleParts is a title as the title fallback reads it: its key
-// (match.SeriesKey: letters and digits, lower case), its trailing "Book <n>"'s
-// number (0 for none), and its rest: the key with a series prefix cut (the
-// longest that fits), then that "Book <n>" dropped, then a series name ending
-// what is left (seriesSuffix) dropped when something stays: "Hard Luck -
-// Diary of a Wimpy Kid, Book 8" leaves "hardluck". The prefix goes first, so
-// a series whose name ends in "Book" keeps its own word: "Jungle Book 2" in
-// "The Jungle Book" leaves "2", as "The Jungle Book 2" does.
-type titleParts struct {
-	key, rest string
-	book      int
-}
-
-func readTitle(title string, prefixes []string) titleParts {
-	t := titleParts{key: match.SeriesKey(title)}
-	t.rest = t.key
-	for _, p := range prefixes {
-		if rest, ok := strings.CutPrefix(t.rest, p); ok {
-			t.rest = rest
-			break
-		}
-	}
-	head := title // the title before its "Book <n>"
-	if m := bookNumber.FindStringSubmatchIndex(title); m != nil {
-		if n, err := strconv.Atoi(title[m[2]:m[3]]); err == nil && n > 0 {
-			t.book = n
-			t.rest = strings.TrimSuffix(t.rest, match.SeriesKey(title[m[0]:]))
-			head = title[:m[0]]
-		}
-	}
-	// Scanned only when some series name could still end the rest (the
-	// player's guard): the same answer as always scanning, without a key per
-	// word of every title titledWorks compares.
-	if slices.ContainsFunc(prefixes, func(p string) bool { return len(t.rest) > len(p) && strings.HasSuffix(t.rest, p) }) {
-		if s := seriesSuffix(head, prefixes); s != "" && len(t.rest) > len(s) {
-			t.rest = strings.TrimSuffix(t.rest, s)
-		}
-	}
-	return t
-}
-
-// seriesSuffix is the key of the longest series name (one of prefixes) that
-// ends head as whole words after at least one other word, "" for none: "Diary
-// of a Wimpy Kid" in "Hard Luck - Diary of a Wimpy Kid," or "The Meltdown:
-// Diary of a Wimpy Kid", whatever joins them (" - ", ": ", ", ", a space). A
-// name inside a word ("Wing" in "Redwing") or mid-title is never one. The
-// player's seriesTitleSuffix (series-model.ts) to the letter: a word starts at
-// a letter, mark or number (\p{L}, \p{M}, \p{N}) after any other rune, so a
-// decomposed accent ("Cafe\u0301wing") never breaks a word.
-func seriesSuffix(head string, prefixes []string) string {
-	seen, prev := false, false // a word seen before; the previous rune a word's
-	for i, r := range head {
-		word := unicode.IsLetter(r) || unicode.IsMark(r) || unicode.IsNumber(r)
-		if word && seen && !prev {
-			if k := match.SeriesKey(head[i:]); slices.Contains(prefixes, k) {
-				return k
-			}
-		}
-		seen = seen || word
-		prev = word
-	}
-	return ""
+	// unproven is a series borrowed from other libraries that nothing shows to
+	// number the books alike (sharedWith): a book holds its titled work on it,
+	// none by position.
+	unproven bool
 }
 
 // How a book's title names a series member (titleMatch).
@@ -165,32 +94,33 @@ const (
 	titleExact // the same key
 )
 
-// titleMatch is how a local book's title names a series member at position
-// pos: exact when their keys are equal; loose when their rests are equal and
-// not empty, and, when the book's title carries "Book <n>", the member sits at
-// position n (or has none) and its own title carries no other number. So
+// titleMatch is how a local book's title, read as b, names a series member at
+// position pos: exact when their keys are equal; loose when their rests are
+// equal and not empty (or the book's title is the series and its number alone,
+// and the member's the same number), and, when the book's title carries
+// "Book <n>", the member sits at position n (or has none) and its own title
+// carries no other number. So
 // "Diary of a Wimpy Kid: Hard Luck (Book 8)" and "Hard Luck - Diary of a Wimpy
 // Kid, Book 8" name "Hard Luck" at 8, while
 // "Azarinth Healer: A LitRPG Adventure (Book 5)" never names the member at 1
 // of that title. A bare number is never dropped, so "Primal Hunter 15" never
 // names "Primal Hunter 16". The player's series page applies the same rule
-// (audiosilo-frontend src/components/series/series-model.ts,
-// sameSeriesTitle).
-func titleMatch(book, member, pos string, prefixes []string) int {
-	b, m := readTitle(book, prefixes), readTitle(member, prefixes)
+// (audiosilo-frontend src/lib/series-title.ts, sameSeriesTitle).
+func titleMatch(b meta.SeriesTitle, member, pos string, prefixes []string) int {
+	m := meta.ReadSeriesTitle(member, prefixes)
 	switch {
-	case b.key == "" || m.key == "":
+	case b.Key == "" || m.Key == "":
 		return titleNone
-	case b.key == m.key:
+	case b.Key == m.Key:
 		return titleExact
-	case b.rest == "" || b.rest != m.rest:
+	case b.Rest != m.Rest, b.Rest == "" && (!b.Numbered || b.Book != m.Book):
 		return titleNone
-	case b.book == 0:
+	case b.Book == 0:
 		return titleLoose
-	case m.book != 0 && m.book != b.book:
+	case m.Book != 0 && m.Book != b.Book:
 		return titleNone
 	}
-	if sp, ok := parseSpan(pos); ok && (!samePos(sp.start, sp.end) || !samePos(sp.start, float64(b.book))) {
+	if sp, ok := parseSpan(pos); ok && !sp.at(float64(b.Book)) {
 		return titleNone
 	}
 	return titleLoose
@@ -207,6 +137,9 @@ func atOrBefore(a, b float64) bool { return a < b || samePos(a, b) }
 
 // holds reports whether a book placed at p holds entry e.
 func (p span) holds(e span) bool { return atOrBefore(p.start, e.start) && atOrBefore(e.end, p.end) }
+
+// at reports whether s is the single position n.
+func (s span) at(n float64) bool { return samePos(s.start, n) && samePos(s.end, n) }
 
 // whole reports whether s may be a gap: a whole-number position, or a range
 // starting on one.
@@ -258,48 +191,112 @@ func entries(members []catalog.MetaSeriesMember) []entry {
 // order they are tried: a work two of them list is the first's) and the books
 // it holds, as of now with a recent-release window of window days. Each work is
 // one item at most; the items come in series order.
-func Classify(series []Series, owned []OwnedBook, now time.Time, window int) []catalog.UpcomingItem {
+//
+// held is, per owned book (owned's order), the works it holds by its title or
+// its position on these series, beyond its own WorkID (which its work key
+// already names): its titled work, and every listed work whose span the book's
+// place holds. A copy in one library so holds a work another library's series
+// lacks (catalog.UpcomingOwnedWorks, server#678). A range held only by several
+// books together is no one book's, a book placed by its position alone holds
+// nothing on a series that numbers the books otherwise (numberedAlike), and no
+// book holds a work the items list.
+func Classify(series []Series, owned []OwnedBook, now time.Time, window int) (items []catalog.UpcomingItem, held [][]string) {
 	ownedWorks := map[string]bool{}
 	for _, b := range owned {
 		if b.WorkID != "" {
 			ownedWorks[b.WorkID] = true
 		}
 	}
+	// A titled work is owned as a known one is (titledWorks).
 	titled := titledWorks(series, owned)
+	held = make([][]string, len(owned))
+	for i, w := range titled {
+		if w != "" {
+			ownedWorks[w] = true
+			held[i] = []string{w}
+		}
+	}
 	seen := map[string]bool{}
-	var out []catalog.UpcomingItem
 	for _, s := range series {
-		for _, it := range classifyOne(s, owned, ownedWorks, titled, now, window) {
+		its, bookHeld := classifyOne(s, owned, ownedWorks, titled, now, window)
+		for _, it := range its {
 			if !seen[it.WorkID] {
 				seen[it.WorkID] = true
-				out = append(out, it)
+				items = append(items, it)
+			}
+		}
+		for i, works := range bookHeld {
+			for _, w := range works {
+				if !slices.Contains(held[i], w) {
+					held[i] = append(held[i], w)
+				}
 			}
 		}
 	}
-	return out
+	// A work the items list (a work two series list is the first's) is one the
+	// series lacks, so no book holds it: the place of a later series that holds
+	// it never hides it from the list.
+	for i := range held {
+		held[i] = slices.DeleteFunc(held[i], func(w string) bool { return seen[w] })
+	}
+	return items, held
 }
 
-// titledWorks is the works the title fallback gives the books with no known
-// work, no match and no position: each book's one work, the first member its
-// title names exactly (titleMatch) in the first series naming one, else the
-// first it names loosely, so a book is one work in every series (as a work
-// two series list is the first's), never a different member in each, and a
-// series that lists that work holds it too.
-func titledWorks(series []Series, owned []OwnedBook) map[string]bool {
-	out := map[string]bool{}
-	for _, b := range owned {
+// titledWorks is the work the title fallback gives each book with no known
+// work, no match and no position of its own ("" for the others and for one its
+// title names nothing in), in owned's order: the first member its title names
+// exactly (titleMatch) in the first series naming one, else the first it
+// names loosely, so a book is one work in every series (as a work two series
+// list is the first's), never a different member in each, and a series that
+// lists that work holds it too. A title that states a position (place) and is a
+// member's whole title, number included, is that member wherever it sits, its
+// number a sub-series'; of several works of that title it is the one at the
+// position, else none (meta.WholeTitleWork, over every series). Any other title
+// stating one names only members there, or, when no series has one there,
+// unnumbered ones: the number places the book as an index does, and a name at
+// the same place only says which work it is. Nor does the title of a book whose
+// number an admin cleared (Unnumbered) name a volume by the series and a number
+// alone; by a name of its own, or a member's whole title, it still does.
+func titledWorks(series []Series, owned []OwnedBook) []string {
+	out := make([]string, len(owned))
+	var titles meta.TitledWorks // every member, read only when a title states a position
+	for i, b := range owned {
 		if b.WorkID != "" || b.Matched || b.Position > 0 || b.Title == "" {
 			continue
 		}
+		at, stated := b.place()
+		if stated {
+			if titles == nil {
+				titles = meta.TitledWorks{}
+				for _, s := range series {
+					for _, m := range s.Members {
+						titles.Add(m.WorkID, m.Title, m.Position)
+					}
+				}
+			}
+			if whole := titles.Of(b.Title); len(whole) > 0 {
+				out[i] = meta.WholeTitleWork(whole, at.start)
+				continue
+			}
+		}
+		there := func(m catalog.MetaSeriesMember) bool {
+			sp, ok := parseSpan(m.Position)
+			return ok && sp.at(at.start)
+		}
+		taken := stated && slices.ContainsFunc(series, func(s Series) bool { return slices.ContainsFunc(s.Members, there) })
 		work := "" // the exact member's, else the first loose one's
 	book:
 		for _, s := range series {
-			prefixes := seriesPrefixes(s.Name, b.Series)
+			prefixes := meta.SeriesPrefixes(s.Name, b.Series)
+			title := meta.ReadSeriesTitle(b.Title, prefixes)
+			title.Numbered = title.Numbered && !b.Unnumbered
 			for _, m := range s.Members {
-				if m.WorkID == "" {
+				_, numbered := parseSpan(m.Position)
+				switch {
+				case m.WorkID == "", taken && !there(m), stated && !taken && numbered:
 					continue
 				}
-				switch titleMatch(b.Title, m.Title, m.Position, prefixes) {
+				switch titleMatch(title, m.Title, m.Position, prefixes) {
 				case titleExact:
 					work = m.WorkID
 					break book
@@ -310,53 +307,140 @@ func titledWorks(series []Series, owned []OwnedBook) map[string]bool {
 				}
 			}
 		}
-		if work != "" {
-			out[work] = true
+		out[i] = work
+	}
+	return out
+}
+
+// placed is a span an owned book holds on a series, with the book (an index
+// into the owned books) and whether its position put it there (not a work).
+type placed struct {
+	span
+	book       int
+	byPosition bool
+}
+
+// workSpans is each work's span on a series of members (its first numbered one).
+func workSpans(members []catalog.MetaSeriesMember) map[string]span {
+	out := map[string]span{}
+	for _, m := range members {
+		if _, ok := out[m.WorkID]; ok {
+			continue
+		}
+		if sp, ok := parseSpan(m.Position); ok {
+			out[m.WorkID] = sp
 		}
 	}
 	return out
 }
 
-func classifyOne(s Series, owned []OwnedBook, ownedWorks, titled map[string]bool, now time.Time, window int) []catalog.UpcomingItem {
+// numberedAlike reports whether a series whose works sit at workSpan numbers
+// the owned books as their local series does: no book of a known work it
+// numbers is filed at another position, and, when it numbers any such book,
+// one of them is at the same position and no title's number differs (a book
+// with neither number says nothing of how the series counts). One that numbers
+// them otherwise (a second community series of the local series' name counting
+// from another start: Dune is 1 in Herbert's six, 7 in one of the whole
+// universe), or that nothing shows to number them alike, is not where a book's
+// position places it, so a book placed there by its position alone holds
+// nothing of it in Classify's held, which other series and libraries then read
+// (its items keep the position rule). A series numbering none of the known
+// books has nothing to compare, and is taken as numbering them alike.
+func numberedAlike(workSpan map[string]span, owned []OwnedBook) bool {
+	return numbering(workSpan, owned).alike()
+}
+
+// evidence is what books show of how a series numbers them: whether it numbers
+// one of a known work at all, whether one such book is at the same position
+// (its own, else its title's: place), and whether one is filed at another. A
+// title's number that differs is no such filing: it only withdraws the proof,
+// so no book is placed by position there, while a title still names its work
+// (sharedWith drops a series another library's books are filed otherwise on,
+// its titled holds with it).
+type evidence struct{ numbers, agrees, otherwise bool }
+
+// alike is numberedAlike's rule.
+func (e evidence) alike() bool { return !e.otherwise && (!e.numbers || e.agrees) }
+
+// or is what e and f, two libraries' books, show together.
+func (e evidence) or(f evidence) evidence {
+	return evidence{e.numbers || f.numbers, e.agrees || f.agrees, e.otherwise || f.otherwise}
+}
+
+// numbering is the evidence of the owned books on a series whose works sit at
+// workSpan.
+func numbering(workSpan map[string]span, owned []OwnedBook) evidence {
+	var e evidence
+	doubted := false
+	for _, b := range owned {
+		sp, ok := workSpan[b.WorkID]
+		if !ok || b.WorkID == "" {
+			continue
+		}
+		e.numbers = true
+		at, ok := b.place()
+		switch {
+		case !ok:
+		case samePos(sp.start, at.start):
+			e.agrees = true
+		case b.Position > 0:
+			e.otherwise = true
+		default:
+			doubted = true
+		}
+	}
+	e.agrees = e.agrees && !doubted
+	return e
+}
+
+// classifyOne is Classify on one series: its items, and per owned book the
+// listed works other than its own that its place holds there (Classify's held).
+func classifyOne(s Series, owned []OwnedBook, ownedWorks map[string]bool, titled []string, now time.Time, window int) ([]catalog.UpcomingItem, [][]string) {
 	members := s.Members
 	slots := entries(members)
-	// Each work's span on this series (its first numbered one).
-	workSpan := map[string]span{}
+	workSpan := workSpans(members)
 	listed := map[string]bool{} // every work the series names, numbered or not
 	for _, m := range members {
 		listed[m.WorkID] = true
-		if _, ok := workSpan[m.WorkID]; ok {
+	}
+	// Where the owned books sit: each at its work, known or else the one its
+	// title names (titledWorks), or at its position.
+	var places []placed
+	for i, b := range owned {
+		work := cmp.Or(b.WorkID, titled[i])
+		sp, numbered := workSpan[work]
+		switch {
+		case work != "" && numbered:
+			places = append(places, placed{sp, i, false})
+		case !b.settled && (work == "" || (b.Matched && !listed[work])):
+			if at, ok := b.place(); ok {
+				places = append(places, placed{at, i, true})
+			}
+		}
+	}
+	// What each book's place holds beyond its own work.
+	alike := !s.unproven && numberedAlike(workSpan, owned)
+	bookHeld := make([][]string, len(owned))
+	for _, m := range members {
+		sp, ok := workSpan[m.WorkID]
+		if !ok || m.WorkID == "" {
 			continue
 		}
-		if sp, ok := parseSpan(m.Position); ok {
-			workSpan[m.WorkID] = sp
+		for _, p := range places {
+			if p.byPosition && !alike {
+				continue
+			}
+			if p.holds(sp) && m.WorkID != owned[p.book].WorkID && !slices.Contains(bookHeld[p.book], m.WorkID) {
+				bookHeld[p.book] = append(bookHeld[p.book], m.WorkID)
+			}
 		}
 	}
-	// Where the owned books sit.
-	var held []span
-	for _, b := range owned {
-		sp, numbered := workSpan[b.WorkID]
-		switch {
-		case b.WorkID != "" && numbered:
-			held = append(held, sp)
-		case b.Position > 0 && (b.WorkID == "" || (b.Matched && !listed[b.WorkID])):
-			held = append(held, span{b.Position, max(b.Position, b.PositionEnd)})
-		}
-	}
-	// An unnumbered book with no known work and no match is the work its title
-	// names (titledWorks), held here as a known work is.
-	for w := range titled {
-		if sp, ok := workSpan[w]; ok {
-			held = append(held, sp)
-		}
-	}
-	owns := func(work string) bool { return ownedWorks[work] || titled[work] }
 	top := 0.0
-	for _, h := range held {
-		top = max(top, h.end)
+	for _, p := range places {
+		top = max(top, p.end)
 	}
 	holdsSpan := func(sp span) bool {
-		return slices.ContainsFunc(held, func(h span) bool { return h.holds(sp) })
+		return slices.ContainsFunc(places, func(p placed) bool { return p.holds(sp) })
 	}
 	isHeld := func(sp span) bool {
 		if holdsSpan(sp) {
@@ -390,7 +474,7 @@ func classifyOne(s Series, owned []OwnedBook, ownedWorks, titled map[string]bool
 			continue
 		}
 		done[m.WorkID] = true
-		if owns(m.WorkID) {
+		if ownedWorks[m.WorkID] {
 			continue
 		}
 		if sp, ok := workSpan[m.WorkID]; ok && isHeld(sp) {
@@ -414,7 +498,7 @@ func classifyOne(s Series, owned []OwnedBook, ownedWorks, titled map[string]bool
 				continue
 			}
 			m := members[e.member]
-			if owns(m.WorkID) || isHeld(e.span) || releaseIsFuture(m.ReleaseDate, now) {
+			if ownedWorks[m.WorkID] || isHeld(e.span) || releaseIsFuture(m.ReleaseDate, now) {
 				continue
 			}
 			if _, set := kinds[e.member]; !set {
@@ -441,7 +525,7 @@ func classifyOne(s Series, owned []OwnedBook, ownedWorks, titled map[string]bool
 			CoverURL:    m.CoverURL,
 		})
 	}
-	return out
+	return out, bookHeld
 }
 
 // The release-date rules are metaserve's watch feed's (audiosilo-meta

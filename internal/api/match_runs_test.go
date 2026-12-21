@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -500,22 +501,18 @@ func TestClearCommunityMatchesNoService(t *testing.T) {
 	}
 }
 
-// A run the community service asked to wait (a 429's Retry-After) says until
-// when, on the run and in the list, so the console can tell held progress from a
-// stuck run (server#307); a run that isn't waiting carries no such field.
-func TestMatchRunSaysItIsWaiting(t *testing.T) {
-	t.Parallel()
+// oneBookMatchEnv is a server whose community service answers works/match with
+// worksMatch, an admin's token, and one library holding one book, "A/Book".
+func oneBookMatchEnv(t *testing.T, worksMatch http.HandlerFunc) (*testEnv, string, int64) {
+	t.Helper()
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/v1/works/match", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Retry-After", "30")
-		w.WriteHeader(http.StatusTooManyRequests)
-	})
+	mux.HandleFunc("GET /api/v1/works/match", worksMatch)
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	e := newTestEnvWith(t, func(c *config.Config) {
 		c.Metadata.Enabled, c.Metadata.BaseURL = true, srv.URL
 	})
-	adminTok, _, _ := adminAndMember(t, e)
+	admin, _, _ := adminAndMember(t, e)
 	ctx := context.Background()
 	lib, err := e.cat.CreateLibrary(ctx, catalog.Library{Name: "Main", Root: t.TempDir()})
 	if err != nil {
@@ -525,6 +522,18 @@ func TestMatchRunSaysItIsWaiting(t *testing.T) {
 	if _, err := e.cat.UpsertBook(ctx, &b); err != nil {
 		t.Fatal(err)
 	}
+	return e, admin, lib.ID
+}
+
+// A run the community service asked to wait (a 429's Retry-After) says until
+// when, on the run and in the list, so the console can tell held progress from a
+// stuck run (server#307); a run that isn't waiting carries no such field.
+func TestMatchRunSaysItIsWaiting(t *testing.T) {
+	t.Parallel()
+	e, adminTok, _ := oneBookMatchEnv(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Retry-After", "30")
+		w.WriteHeader(http.StatusTooManyRequests)
+	})
 	resp, body := e.do(t, "POST", "/api/v1/admin/match-runs", adminTok, "")
 	if resp.StatusCode != http.StatusAccepted {
 		t.Fatalf("start = %d %s", resp.StatusCode, body)
@@ -605,6 +614,118 @@ func TestMatchProposalAPI(t *testing.T) {
 				t.Fatalf("unexpected proposal: %s", body)
 			}
 		}
+	}
+}
+
+// TestMatchAcceptRefusedWhenTheBookChanged: the proposal carries the book's
+// basis, and an Accept sending it back is refused (409 book_changed, nothing
+// written) once the book was edited since, as another tab would; one sending
+// the current basis, or none (a console open across an upgrade), is applied
+// (server#607).
+func TestMatchAcceptRefusedWhenTheBookChanged(t *testing.T) {
+	t.Parallel()
+	e, admin, _, lib := newMatchRunEnv(t, "uk")
+	ctx := context.Background()
+	const path = "Andy Weir/The Martian"
+	bookURL := "/api/v1/admin/libraries/" + strconv.FormatInt(lib, 10) + "/book?path=" + url.QueryEscape(path)
+	proposal := func() string {
+		t.Helper()
+		resp, body := e.do(t, "GET", "/api/v1/admin/books/match-proposal?library_id="+strconv.FormatInt(lib, 10)+
+			"&work_id=the-martian&path="+url.QueryEscape(path), admin, "")
+		var p matchrun.BookProposal
+		if err := json.Unmarshal([]byte(body), &p); err != nil || resp.StatusCode != http.StatusOK || p.Basis == "" {
+			t.Fatalf("proposal = %d %s, want one with a basis", resp.StatusCode, body)
+		}
+		return p.Basis
+	}
+	accept := func(basis string) (*http.Response, string) {
+		t.Helper()
+		return e.do(t, "PATCH", bookURL, admin, fmt.Sprintf(
+			`{"set":{"description":"Stranded."},"source":"community","match":{"work_id":"the-martian","basis":%q}}`, basis))
+	}
+	state := func() *catalog.MatchState {
+		t.Helper()
+		st, err := e.cat.BookMatchState(ctx, lib, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+
+	stale := proposal()
+	if resp, body := e.do(t, "PATCH", bookURL, admin, `{"set":{"narrator":"Other Tab"}}`); resp.StatusCode != http.StatusOK {
+		t.Fatalf("other tab's edit = %d %s", resp.StatusCode, body)
+	}
+	resp, body := accept(stale)
+	if resp.StatusCode != http.StatusConflict || !strings.Contains(body, `"code":"book_changed"`) {
+		t.Fatalf("accept with a stale basis = %d %s, want 409 book_changed", resp.StatusCode, body)
+	}
+	if st := state(); st.Fields[catalog.FieldNarrator].Value != "Other Tab" ||
+		st.Fields[catalog.FieldDescription].Value == "Stranded." || st.Anchor.WorkID != "" {
+		t.Fatalf("a refused accept changed the book: %+v", st)
+	}
+
+	if resp, body := accept(proposal()); resp.StatusCode != http.StatusOK {
+		t.Fatalf("accept with the current basis = %d %s", resp.StatusCode, body)
+	}
+	if st := state(); st.Fields[catalog.FieldDescription].Value != "Stranded." || st.Anchor.WorkID != "the-martian" ||
+		st.Fields[catalog.FieldNarrator].Value != "Other Tab" {
+		t.Fatalf("after the accept: %+v", st)
+	}
+
+	// No basis: written as before, whatever changed since.
+	if resp, body := e.do(t, "PATCH", bookURL, admin, `{"set":{"narrator":"Since"}}`); resp.StatusCode != http.StatusOK {
+		t.Fatalf("edit = %d %s", resp.StatusCode, body)
+	}
+	if resp, body := e.do(t, "PATCH", bookURL, admin,
+		`{"set":{"publisher":"Old Console"},"source":"community","match":{"work_id":"the-martian"}}`); resp.StatusCode != http.StatusOK {
+		t.Fatalf("accept with no basis = %d %s", resp.StatusCode, body)
+	}
+	if st := state(); st.Fields[catalog.FieldPublisher].Value != "Old Console" {
+		t.Fatalf("accept with no basis: %+v", st)
+	}
+}
+
+// TestMatchRunPreviewRefusedWhileARunWorks: a review's count refuses, as its
+// apply does, while another run is working (409 match_run_busy), and counts once
+// that run is done (server#607).
+func TestMatchRunPreviewRefusedWhileARunWorks(t *testing.T) {
+	t.Parallel()
+	entered, release := make(chan struct{}, 1), make(chan struct{})
+	e, admin, lib := oneBookMatchEnv(t, func(w http.ResponseWriter, _ *http.Request) {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		<-release
+		_, _ = w.Write([]byte(`{"results":[]}`))
+	})
+	ctx := context.Background()
+	ready, err := e.cat.StartMatchRun(ctx, catalog.MatchRun{Mode: catalog.MatchModeMatch, LibraryID: &lib, Total: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.cat.RecordMatchItem(ctx, ready, &catalog.MatchRunItem{LibraryID: lib, Path: "A/Book", Outcome: catalog.OutcomeAuto}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.cat.FinishMatching(ctx, ready, catalog.MatchReady, ""); err != nil {
+		t.Fatal(err)
+	}
+	preview := "/api/v1/admin/match-runs/" + strconv.FormatInt(ready, 10) + "/preview"
+
+	if resp, body := e.do(t, "POST", "/api/v1/admin/match-runs", admin, ""); resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("start = %d %s", resp.StatusCode, body)
+	}
+	<-entered
+	resp, body := e.do(t, "POST", preview, admin, `{"scope":"fill"}`)
+	close(release)
+	if resp.StatusCode != http.StatusConflict || !strings.Contains(body, `"code":"match_run_busy"`) {
+		t.Fatalf("preview while a run works = %d %s, want 409 match_run_busy", resp.StatusCode, body)
+	}
+	e.api.matchRuns.Wait()
+	if resp, body := e.do(t, "POST", preview, admin, `{"scope":"fill"}`); resp.StatusCode != http.StatusOK ||
+		!strings.Contains(body, `"apply_count":1`) {
+		t.Fatalf("preview after the run = %d %s, want 200 counting the item", resp.StatusCode, body)
 	}
 }
 
@@ -873,5 +994,79 @@ func TestMatchRunsListShowsAutoBackoff(t *testing.T) {
 	}
 	if st := read(); st.RetryAt == nil || !st.RetryAt.Equal(at) || st.RetryReason != "metadata_unavailable" {
 		t.Fatalf("hold: %+v", st)
+	}
+}
+
+// TestMatchCoverRefusedWhenTheCoverChanged: the proposal carries the book's
+// cover version, and the dialog's community cover sending it back is refused
+// (409 book_changed, nothing fetched or written) once another tab uploaded a
+// cover since; one sending the current version is kept over that cover, and
+// one sending none (a console open across an upgrade) is kept as before
+// (server#706).
+func TestMatchCoverRefusedWhenTheCoverChanged(t *testing.T) {
+	t.Parallel()
+	e, admin, _, lib := newMatchRunEnv(t, "uk")
+	host, community := coverHost(t)
+	e.api.fetchCover = loopbackFetch
+	ctx := context.Background()
+	const path = "Andy Weir/The Martian"
+	coverURL := "/api/v1/admin/libraries/" + strconv.FormatInt(lib, 10) + "/cover/community?path=" + url.QueryEscape(path)
+	proposal := func() string {
+		t.Helper()
+		resp, body := e.do(t, "GET", "/api/v1/admin/books/match-proposal?library_id="+strconv.FormatInt(lib, 10)+
+			"&work_id=the-martian&path="+url.QueryEscape(path), admin, "")
+		var p matchrun.BookProposal
+		if err := json.Unmarshal([]byte(body), &p); err != nil || resp.StatusCode != http.StatusOK || !strings.Contains(body, `"cover_version":`) {
+			t.Fatalf("proposal = %d %s, want one with a cover_version", resp.StatusCode, body)
+		}
+		return p.CoverVersion
+	}
+	take := func(version *string) (*http.Response, string) {
+		t.Helper()
+		req := map[string]any{"url": host.URL + "/small.jpg"}
+		if version != nil {
+			req["cover_version"] = *version
+		}
+		return e.do(t, "PUT", coverURL, admin, mustJSON(t, req))
+	}
+	stored := func() []byte {
+		t.Helper()
+		cv, err := e.cat.Cover(ctx, lib, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cv.Data
+	}
+
+	stale := proposal()
+	uploaded := testImage(t, 64, 64, false)
+	if err := e.cat.SetCover(ctx, lib, path, uploaded, e.adminID, catalog.SourceEdited); err != nil {
+		t.Fatal(err)
+	}
+	resp, body := take(&stale)
+	if resp.StatusCode != http.StatusConflict || !strings.Contains(body, `"code":"book_changed"`) {
+		t.Fatalf("cover with a stale version = %d %s, want 409 book_changed", resp.StatusCode, body)
+	}
+	if !bytes.Equal(stored(), uploaded) {
+		t.Fatal("a refused community cover replaced the upload")
+	}
+
+	current := proposal()
+	if current == stale {
+		t.Fatalf("the upload left the proposal's cover_version at %q", stale)
+	}
+	if resp, body := take(&current); resp.StatusCode != http.StatusOK {
+		t.Fatalf("cover with the current version = %d %s", resp.StatusCode, body)
+	}
+	if !bytes.Equal(stored(), community) {
+		t.Fatal("the community cover was not kept over the upload")
+	}
+
+	// No version: kept as before, whatever changed since.
+	if err := e.cat.SetCover(ctx, lib, path, uploaded, e.adminID, catalog.SourceEdited); err != nil {
+		t.Fatal(err)
+	}
+	if resp, body := take(nil); resp.StatusCode != http.StatusOK || !bytes.Equal(stored(), community) {
+		t.Fatalf("cover with no version = %d %s, want it kept", resp.StatusCode, body)
 	}
 }

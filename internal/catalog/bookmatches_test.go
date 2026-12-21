@@ -428,6 +428,47 @@ func TestSetCoverIf(t *testing.T) {
 	}
 }
 
+// SetCoverIfVersion writes only while the book's cover version is still the
+// one given, checked in the write's transaction: a cover set
+// since supersedes it, nothing written; the current version is written over
+// whatever cover the book has.
+func TestSetCoverIfVersion(t *testing.T) {
+	t.Parallel()
+	c, ctx := newTestCatalog(t)
+	lib, _ := c.CreateLibrary(ctx, Library{Name: "L", Root: t.TempDir()})
+	const p = "A/Book"
+	if _, err := c.UpsertBook(ctx, scannedBook(lib.ID, p)); err != nil {
+		t.Fatal(err)
+	}
+	version := func() string {
+		t.Helper()
+		st, err := c.BookMatchState(ctx, lib.ID, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st.CoverVersion
+	}
+	seen := version()
+	if err := c.SetCover(ctx, lib.ID, p, pngBytes, 0, SourceEdited); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SetCoverIfVersion(ctx, lib.ID, p, jpegBytes, 0, SourceCommunity, seen); !errors.Is(err, ErrCoverSuperseded) {
+		t.Fatalf("over a cover set since = %v, want superseded", err)
+	}
+	if cv, err := c.Cover(ctx, lib.ID, p); err != nil || cv.MIME != "image/png" {
+		t.Fatalf("a superseded write changed the cover: %v", err)
+	}
+	if err := c.SetCoverIfVersion(ctx, lib.ID, "A/None", jpegBytes, 0, SourceCommunity, ""); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("no book = %v, want ErrNotFound", err)
+	}
+	if err := c.SetCoverIfVersion(ctx, lib.ID, p, jpegBytes, 0, SourceCommunity, version()); err != nil {
+		t.Fatalf("at the current version = %v", err)
+	}
+	if cv, err := c.Cover(ctx, lib.ID, p); err != nil || cv.MIME != "image/jpeg" {
+		t.Fatalf("after the write: %v", err)
+	}
+}
+
 // TestAnchorSurvivesRescanRebuildMoveAndJoin: the recorded match is path-keyed
 // state: a rescan and a rebuild keep it, a move carries it (replacing a stale one
 // at the destination), and a join copies the first part's onto the joined book.
@@ -553,7 +594,7 @@ func TestAnchorIsMatched(t *testing.T) {
 	if err != nil || act.Coverage.Identified != 1 {
 		t.Errorf("coverage = %+v %v", act.Coverage, err)
 	}
-	series, err := c.Series(ctx, lib.ID, nil, false)
+	series, err := c.Series(ctx, lib.ID, nil, false, nil)
 	if err != nil || len(series) != 1 || series[0].Name != "Mars" {
 		t.Errorf("series = %+v %v, want named by the matched book's spelling", series, err)
 	}
@@ -1544,5 +1585,98 @@ func TestRevertCommunityTitleLocksTheFiles(t *testing.T) {
 	}
 	if n != 0 {
 		t.Errorf("a revert onto an over-long title left %d overrides, want a plain revert", n)
+	}
+}
+
+// TestEditWrittenOnlyIfBasisHolds: an edit carrying the basis a match proposal
+// was planned against (the dialog's Accept, server#607) is written while the
+// book is still as it was then, and refused, writing nothing, once another edit,
+// a match or a revert changed it. A cover set in between is no change (the
+// dialog takes its cover before a match accepted alone), and an edit with no
+// basis is written as before.
+func TestEditWrittenOnlyIfBasisHolds(t *testing.T) {
+	t.Parallel()
+	c, ctx := newTestCatalog(t)
+	lib, _ := c.CreateLibrary(ctx, Library{Name: "L", Root: t.TempDir()})
+	const p = "A/Book"
+	if _, err := c.UpsertBook(ctx, scannedBook(lib.ID, p)); err != nil {
+		t.Fatal(err)
+	}
+	state := func() *MatchState {
+		t.Helper()
+		st, err := c.BookMatchState(ctx, lib.ID, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+	basis := func() string { t.Helper(); return state().Basis() }
+	accept := func(title, basis string) error {
+		return c.EditBook(ctx, lib.ID, p, BookEdit{
+			Set: map[string]string{FieldTitle: title}, Match: &MatchAnchor{WorkID: "w"},
+			Source: SourceCommunity, IfBasis: basis,
+		})
+	}
+	edited := func(set map[string]string, revert ...string) {
+		t.Helper()
+		if err := c.EditBook(ctx, lib.ID, p, BookEdit{Set: set, Revert: revert}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := basis()
+	if again := basis(); again != read || read == "" {
+		t.Fatalf("basis = %q then %q, want the same, non-empty", read, again)
+	}
+	if err := c.SetCover(ctx, lib.ID, p, pngBytes, 0, SourceEdited); err != nil {
+		t.Fatal(err)
+	}
+	if got := basis(); got != read {
+		t.Fatalf("a cover changed the basis: %q -> %q", read, got)
+	}
+
+	// In order: the match leaves a community title, which the last case types
+	// in again by hand (the same text, now the admin's own).
+	for _, tc := range []struct {
+		name   string
+		change func()
+	}{
+		{"an edit", func() { edited(map[string]string{FieldNarrator: "Other Tab"}) }},
+		{"a revert", func() { edited(nil, FieldNarrator) }},
+		{"a match", func() { anchorBook(t, c, ctx, lib.ID, p, "hand-work") }},
+		{"the same text typed in", func() { edited(map[string]string{FieldTitle: "Community Title"}) }},
+		// Retagged under the title's edit: the value shown is the same, but a
+		// revert the proposal planned would go back to another title.
+		{"a rescan the edit hides", func() {
+			b := scannedBook(lib.ID, p)
+			b.Title = "Retagged Name"
+			if _, err := c.UpsertBook(ctx, b); err != nil {
+				t.Fatal(err)
+			}
+			if fv := state().Fields[FieldTitle]; fv.Value != "Community Title" || fv.Scanned != "Retagged Name" {
+				t.Fatalf("after the rescan the title is %+v, want the edit over the new tag", fv)
+			}
+		}},
+	} {
+		read = basis()
+		tc.change()
+		if err := accept("Stale", read); !errors.Is(err, ErrBookChanged) {
+			t.Fatalf("after %s: err = %v, want ErrBookChanged", tc.name, err)
+		}
+		if st := state(); st.Fields[FieldTitle].Value == "Stale" || st.Anchor.WorkID == "w" {
+			t.Fatalf("after %s: the refused edit wrote %+v", tc.name, st)
+		}
+	}
+	if err := accept("Current", basis()); err != nil {
+		t.Fatalf("accept with the current basis = %v", err)
+	}
+	if st := state(); st.Fields[FieldTitle].Value != "Current" || st.Anchor.WorkID != "w" {
+		t.Fatalf("accept with the current basis wrote %+v", st)
+	}
+	edited(map[string]string{FieldNarrator: "Since"})
+	if err := accept("No basis", ""); err != nil {
+		t.Fatalf("accept with no basis = %v", err)
+	}
+	if st := state(); st.Fields[FieldTitle].Value != "No basis" {
+		t.Fatalf("accept with no basis wrote %+v", st)
 	}
 }

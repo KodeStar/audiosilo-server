@@ -34,6 +34,16 @@ type BookProposal struct {
 	RecordsOffered bool `json:"records_offered,omitempty"`
 	// Position and other series if the admin changes the main series checkbox.
 	AlternateSeries *ProposalFields `json:"alternate_series,omitempty"`
+	// Basis is the book as this proposal was planned against it
+	// (catalog.MatchState.Basis): Accept sends it back as the edit's match.basis,
+	// and a book changed since is refused (409 book_changed).
+	Basis string `json:"basis"`
+	// CoverVersion is the book's cover version as this proposal saw it
+	// (catalog.MatchState.CoverVersion, opaque: a book with no cover has one
+	// too), outside the basis: the dialog's cover tick sends it back with the
+	// community cover, and a cover changed since is refused (409 book_changed,
+	// server#706).
+	CoverVersion string `json:"cover_version"`
 }
 
 func (p *ProposalFields) offer(field, value string) {
@@ -49,7 +59,8 @@ func Preview(st *catalog.MatchState, c *meta.MatchCandidate, rec *meta.MatchReco
 	p := Propose(c, rec)
 	w, series := planBook(ScopeOverwrite, st, p)
 	result := BookProposal{ProposalFields: ProposalFields{Values: p.Values, Set: w.Set, Revert: w.Revert},
-		WorkID: p.WorkID, RecordingID: p.RecordingID, CoverURL: p.CoverURL, Cover: w.Cover, Match: w.Anchor != nil}
+		WorkID: p.WorkID, RecordingID: p.RecordingID, CoverURL: p.CoverURL, Cover: w.Cover, Match: w.Anchor != nil,
+		Basis: st.Basis(), CoverVersion: st.CoverVersion}
 	result.MatchAlone = result.Match && st.Fields[catalog.FieldASIN].Value == "" && st.Fields[catalog.FieldISBN].Value == ""
 	if !result.Match && st.Anchor.WorkID != "" {
 		asin := st.Fields[catalog.FieldASIN].OfferedIdentifier(catalog.FieldASIN, p.Values[catalog.FieldASIN])

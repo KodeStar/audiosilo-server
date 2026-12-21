@@ -295,7 +295,7 @@ func TestRenditionRefusals(t *testing.T) {
 		{"no book", "GET", r.renditionsURL("Nobody/Nothing", "&kind=watch"), "", 404, ""},
 		{"bad body", "POST", r.renditionsURL(rendPartsBook, ""), `{"kind":`, 400, ""},
 	} {
-		// A player that sees podcast libraries (auth.SeesPodcasts; a watch never does).
+		// A player that sees podcast libraries (auth.Credential.Sees; a watch never does).
 		resp, body := r.doHeaders(t, d.method, d.url, r.token, d.body, map[string]string{"X-AudioSilo-Client": "AudioSilo/dev (ios)"})
 		if resp.StatusCode != d.status || (d.code != "" && codeOf(body) != d.code) {
 			t.Errorf("%s = %d %s, want %d %s", d.name, resp.StatusCode, body, d.status, d.code)

@@ -17,7 +17,6 @@ func TestInviteReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 	pair := pairThrough(t, s, ctx, code)
-	otherPair := pairThrough(t, s, ctx, code)
 	first, err := s.ConsumePairing(ctx, pair, "phone", testInviteDevice)
 	if err != nil || first.Replayed || first.CodeKind != CodeInvite {
 		t.Fatalf("first exchange: replayed %t, kind %q, %v", first.Replayed, first.CodeKind, err)
@@ -28,7 +27,6 @@ func TestInviteReplay(t *testing.T) {
 	}{
 		{pair, "other-device-123456", ErrCodeExhausted},
 		{pair, "", ErrCodeExhausted},
-		{otherPair, testInviteDevice, ErrCodeExhausted},
 		{"unknown", testInviteDevice, ErrInvalidToken},
 	} {
 		if got, err := s.ConsumePairing(ctx, tc.token, "phone", tc.device); !errors.Is(err, tc.want) || got.Token != "" {
@@ -101,12 +99,11 @@ func TestInviteReplayRefused(t *testing.T) {
 	for _, tc := range []struct {
 		name               string
 		elapsed, inviteTTL time.Duration
-		revoke, used       bool
+		used               bool
 	}{
 		{name: "after the minute", elapsed: 61 * time.Second},
 		{name: "clock moved before the first exchange", elapsed: -time.Second},
 		{name: "invite expired", elapsed: 30 * time.Second, inviteTTL: 30 * time.Second},
-		{name: "original session signed out", revoke: true},
 		// The answer was not lost: its bearer authenticated a request, so a
 		// replay (another holder of the token and device key) takes nothing.
 		{name: "original bearer already used", used: true},
@@ -122,11 +119,6 @@ func TestInviteReplayRefused(t *testing.T) {
 			first, err := s.ConsumePairing(ctx, pair, "phone", testInviteDevice)
 			if err != nil {
 				t.Fatal(err)
-			}
-			if tc.revoke {
-				if err := s.RevokeToken(ctx, first.Token); err != nil {
-					t.Fatal(err)
-				}
 			}
 			if tc.used {
 				if _, err := s.ResolveToken(ctx, first.Token, KindSession); err != nil {
@@ -200,7 +192,8 @@ func TestInviteReplayRacingFirstExchange(t *testing.T) {
 }
 
 // The daily retention keeps a spent invite's pairing token through its open
-// retry and deletes it, with its exchange record, once the minute is over.
+// retry and deletes it once the minute is over. The exchange record stays (the
+// device's one session from the invite): it goes with the code or the session.
 func TestPruneAfterInviteReplayWindow(t *testing.T) {
 	t.Parallel()
 	s, ctx, now := newTestServiceWithClock(t)
@@ -216,12 +209,16 @@ func TestPruneAfterInviteReplayWindow(t *testing.T) {
 	if n, err := s.PruneSingleUseTokens(ctx); err != nil || n != 0 {
 		t.Fatalf("prune inside the minute: %d, %v", n, err)
 	}
+	// The record names its pairing token for a rolled-back server (0100).
+	var rows int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM invite_exchanges WHERE pairing_id IS NOT NULL`).Scan(&rows); err != nil || rows != 1 {
+		t.Fatalf("exchange records naming their pairing token: %d, %v", rows, err)
+	}
 	*now = now.Add(61 * time.Second)
 	if n, err := s.PruneSingleUseTokens(ctx); err != nil || n != 1 {
 		t.Fatalf("prune after the minute: %d, %v", n, err)
 	}
-	var rows int
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM invite_exchanges`).Scan(&rows); err != nil || rows != 0 {
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM invite_exchanges WHERE pairing_id IS NULL`).Scan(&rows); err != nil || rows != 1 {
 		t.Fatalf("exchange records after prune: %d, %v", rows, err)
 	}
 	if _, err := s.ConsumePairing(ctx, pair, "phone", testInviteDevice); !errors.Is(err, ErrInvalidToken) {
@@ -265,8 +262,8 @@ func TestMultiUseInviteReplayRollback(t *testing.T) {
 	if got, err := s.ConsumePairing(ctx, pair, "tablet", "another-random-device"); err != nil || got.Replayed {
 		t.Fatalf("tablet's own use: %v", err)
 	}
-	if _, err := s.ResolveAuthCode(ctx, code); !errors.Is(err, ErrCodeExhausted) {
-		t.Fatalf("invite after two devices: %v", err)
+	if got, err := s.ConsumePairing(ctx, pair, "laptop", "third-device-key-0123"); !errors.Is(err, ErrCodeExhausted) || got.Token != "" {
+		t.Fatalf("a third device after two: %v", err)
 	}
 }
 
@@ -399,5 +396,245 @@ func TestFirstTouchFailureFailsRequest(t *testing.T) {
 	}
 	if got, err := s.ConsumePairing(ctx, pair, "phone", testInviteDevice); err != nil || !got.Replayed {
 		t.Fatalf("replay of the never-authorized bearer: %v", err)
+	}
+}
+
+// usesOf is invite code's use count, owned by user id.
+func usesOf(t *testing.T, s *Service, userID int64) int {
+	t.Helper()
+	codes, err := s.ListAuthCodes(t.Context(), userID)
+	if err != nil || len(codes) != 1 {
+		t.Fatalf("codes: %+v, %v", codes, err)
+	}
+	return codes[0].Uses
+}
+
+// A device that lost its exchange's answer and then redeems the code again (a
+// reload: a new pairing token) gets its own session back, never another use
+// (server#621). On a single-use invite the spent code still redeems while that
+// replay is open, but only the device's own replay comes of it.
+func TestInviteReplayAfterANewRedeem(t *testing.T) {
+	t.Parallel()
+	for _, maxUses := range []int{1, 3} {
+		s, ctx := newTestService(t)
+		u := mustUser(t, s, ctx, "listener", "", RoleUser)
+		code, err := s.CreateAuthCode(ctx, u.ID, "invite", maxUses, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lost, err := s.ConsumePairing(ctx, pairThrough(t, s, ctx, code), "phone", testInviteDevice)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reload := pairThrough(t, s, ctx, code) // pairThrough fails the test on a refused redeem
+		if maxUses == 1 {
+			// Another device's claim through the new token is refused as used up.
+			for _, other := range []string{"another-device-key-0123", ""} {
+				if got, err := s.ConsumePairing(ctx, reload, "laptop", other); !errors.Is(err, ErrCodeExhausted) || got.Token != "" {
+					t.Fatalf("%d uses, other device %q: %v, want used up and no session", maxUses, other, err)
+				}
+			}
+		}
+		again, err := s.ConsumePairing(ctx, reload, "phone", testInviteDevice)
+		if err != nil || !again.Replayed || again.Token == lost.Token {
+			t.Fatalf("%d uses: replay through a new redeem: replayed %t, %v", maxUses, again.Replayed, err)
+		}
+		if _, err := s.ResolveToken(ctx, lost.Token, KindSession); !errors.Is(err, ErrInvalidToken) {
+			t.Fatalf("%d uses: the lost answer's bearer still works: %v", maxUses, err)
+		}
+		if got := usesOf(t, s, u.ID); got != 1 {
+			t.Fatalf("%d uses: uses after the replay = %d, want 1", maxUses, got)
+		}
+		var sessions int
+		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM tokens WHERE user_id = ? AND kind = 'session'`, u.ID).Scan(&sessions); err != nil || sessions != 1 {
+			t.Fatalf("%d uses: sessions %d, %v", maxUses, sessions, err)
+		}
+		// The replay is spent: the single-use code no longer redeems.
+		if maxUses == 1 {
+			if _, err := s.ResolveAuthCode(ctx, code); !errors.Is(err, ErrCodeExhausted) {
+				t.Fatalf("redeem after the replay: %v, want used up", err)
+			}
+		}
+	}
+}
+
+// A spent invite redeems only while one of its exchanges can be replayed: not
+// after the minute, nor once that session was used or signed out, nor for an
+// exchange without a device key.
+func TestSpentInviteRedeemNeedsAnOpenReplay(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name          string
+		device        string
+		elapsed       time.Duration
+		used, signOut bool
+	}{
+		{name: "after the minute", device: testInviteDevice, elapsed: 61 * time.Second},
+		{name: "session used", device: testInviteDevice, used: true},
+		{name: "session signed out", device: testInviteDevice, signOut: true},
+		{name: "no device key"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s, ctx, now := newTestServiceWithClock(t)
+			u := mustUser(t, s, ctx, "listener", "", RoleUser)
+			code, err := s.CreateAuthCode(ctx, u.ID, "invite", 1, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			first, err := s.ConsumePairing(ctx, pairThrough(t, s, ctx, code), "phone", tc.device)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.used {
+				if _, _, err := s.ResolveRequest(ctx, first.Token, Presence{}, KindSession); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.signOut {
+				if err := s.RevokeToken(ctx, first.Token); err != nil {
+					t.Fatal(err)
+				}
+			}
+			*now = now.Add(tc.elapsed)
+			if _, err := s.ResolveAuthCode(ctx, code); !errors.Is(err, ErrCodeExhausted) || !errors.Is(err, ErrInvalidCode) {
+				t.Fatalf("redeem: %v, want used up", err)
+			}
+		})
+	}
+}
+
+// A member switched to kid inside a spent invite's replay minute: the switch
+// revoked the invite's pairing token, and the spent invite no longer redeems
+// into the kid's account for a new one, though its exchange's replay is open.
+func TestSpentInviteOfAKidNeverRedeems(t *testing.T) {
+	t.Parallel()
+	s, ctx := newTestService(t)
+	adam := mustUser(t, s, ctx, "adam", "adam-password", RoleUser)
+	gwen := mustMember(t, s, ctx, adam.ID, NewMember{Name: "Gwen", Kind: MemberGrownup, Access: MemberAll})
+	code, err := s.CreateAuthCode(ctx, gwen.ID, "invite", 1, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pair := pairThrough(t, s, ctx, code)
+	if _, err := s.ConsumePairing(ctx, pair, "phone", testInviteDevice); err != nil {
+		t.Fatal(err)
+	}
+	kid := MemberKid
+	if _, _, err := s.UpdateMember(ctx, adam.ID, gwen.ID, MemberUpdate{Kind: &kid}); err != nil {
+		t.Fatal(err)
+	}
+	if rc, err := s.ResolveAuthCode(ctx, code); !errors.Is(err, ErrCodeExhausted) || !errors.Is(err, ErrInvalidCode) || rc != nil {
+		t.Fatalf("redeem after the switch to kid: %v, want used up", err)
+	}
+	if _, err := s.ConsumePairing(ctx, pair, "phone", testInviteDevice); !errors.Is(err, ErrInvalidToken) {
+		t.Fatalf("replay through the revoked token: %v, want refused", err)
+	}
+}
+
+// Outside a replay, a device's live session from an invite is its one session
+// from it, whichever pairing token it comes back through; once that session has
+// ended (signed out), the device may claim a use again like any other.
+func TestInviteAgainFromTheSameDevice(t *testing.T) {
+	t.Parallel()
+	s, ctx, now := newTestServiceWithClock(t)
+	u := mustUser(t, s, ctx, "listener", "", RoleUser)
+	code, err := s.CreateAuthCode(ctx, u.ID, "family", 3, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := s.ConsumePairing(ctx, pairThrough(t, s, ctx, code), "phone", testInviteDevice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	*now = now.Add(61 * time.Second)
+	if got, err := s.ConsumePairing(ctx, pairThrough(t, s, ctx, code), "phone", testInviteDevice); !errors.Is(err, ErrInviteUsedByDevice) || got.Token != "" {
+		t.Fatalf("a new redeem while the session lives: %v, want used by this device and no session", err)
+	}
+	if got := usesOf(t, s, u.ID); got != 1 {
+		t.Fatalf("uses after the refusal = %d, want 1", got)
+	}
+	if err := s.RevokeToken(ctx, first.Token); err != nil {
+		t.Fatal(err)
+	}
+	second, err := s.ConsumePairing(ctx, pairThrough(t, s, ctx, code), "phone", testInviteDevice)
+	if err != nil || second.Replayed || second.CodeKind != CodeInvite {
+		t.Fatalf("after signing out: replayed %t, kind %q, %v; want a fresh use", second.Replayed, second.CodeKind, err)
+	}
+	if got := usesOf(t, s, u.ID); got != 2 {
+		t.Fatalf("uses after the fresh claim = %d, want 2", got)
+	}
+	// The record follows the new session, so its lost answer can be replayed.
+	again, err := s.ConsumePairing(ctx, pairThrough(t, s, ctx, code), "phone", testInviteDevice)
+	if err != nil || !again.Replayed {
+		t.Fatalf("replay of the new session: replayed %t, %v", again.Replayed, err)
+	}
+	var rows int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM invite_exchanges`).Scan(&rows); err != nil || rows != 1 {
+		t.Fatalf("exchange records: %d, %v", rows, err)
+	}
+}
+
+// The daily retention keeps every pairing token of a spent invite while one of
+// its exchanges can be replayed, the reload's new token included.
+func TestPruneKeepsTheInvitesTokensThroughTheReplay(t *testing.T) {
+	t.Parallel()
+	s, ctx, now := newTestServiceWithClock(t)
+	u := mustUser(t, s, ctx, "listener", "", RoleUser)
+	code, err := s.CreateAuthCode(ctx, u.ID, "invite", 1, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ConsumePairing(ctx, pairThrough(t, s, ctx, code), "phone", testInviteDevice); err != nil {
+		t.Fatal(err)
+	}
+	reload := pairThrough(t, s, ctx, code)
+	if n, err := s.PruneSingleUseTokens(ctx); err != nil || n != 0 {
+		t.Fatalf("prune inside the minute: %d, %v", n, err)
+	}
+	if got, err := s.ConsumePairing(ctx, reload, "phone", testInviteDevice); err != nil || !got.Replayed {
+		t.Fatalf("replay after the prune: %v", err)
+	}
+	*now = now.Add(61 * time.Second)
+	if n, err := s.PruneSingleUseTokens(ctx); err != nil || n != 2 {
+		t.Fatalf("prune after the minute: %d, %v; want both tokens", n, err)
+	}
+}
+
+// A renewed invite (RotateAuthCode: the same code row, its uses reset) starts
+// afresh for the devices that used its old secret: one whose session from it
+// still lives claims a use of the new secret, neither replaying the old
+// secret's exchange nor refused as this device's.
+func TestRotatedInviteForgetsItsExchanges(t *testing.T) {
+	t.Parallel()
+	s, ctx := newTestService(t)
+	u := mustUser(t, s, ctx, "listener", "", RoleUser)
+	code, err := s.CreateAuthCode(ctx, u.ID, "invite", 1, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := s.ConsumePairing(ctx, pairThrough(t, s, ctx, code), "phone", testInviteDevice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	codes, err := s.ListAuthCodes(ctx, u.ID)
+	if err != nil || len(codes) != 1 {
+		t.Fatalf("codes: %+v, %v", codes, err)
+	}
+	minted, err := s.RotateAuthCode(ctx, codes[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Inside the old exchange's minute: a record carried over would replay it.
+	again, err := s.ConsumePairing(ctx, pairThrough(t, s, ctx, minted.Code), "phone", testInviteDevice)
+	if err != nil || again.Replayed || again.CodeKind != CodeInvite {
+		t.Fatalf("the renewed invite on the same device: replayed %t, kind %q, %v; want a fresh use", again.Replayed, again.CodeKind, err)
+	}
+	if got := usesOf(t, s, u.ID); got != 1 {
+		t.Fatalf("uses after the renewed invite's claim = %d, want 1", got)
+	}
+	// The rotation ends no session: the old secret's still works.
+	if _, err := s.ResolveToken(ctx, first.Token, KindSession); err != nil {
+		t.Fatalf("the old secret's session: %v", err)
 	}
 }

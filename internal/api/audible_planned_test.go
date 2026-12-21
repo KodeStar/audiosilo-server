@@ -21,10 +21,10 @@ func withExtra(titleJSON, extra string) string {
 	return strings.TrimSuffix(titleJSON, "}") + "," + extra + "}"
 }
 
-// The titles PUT takes each unmatched title's planned destination and
-// contested book; the console's list shows `planned` and `contested` (with
-// the account's other titles on that book), null when there is none, and never
-// the input's contested_path.
+// The titles PUT takes each unmatched title's planned destination (its
+// series_elsewhere folders too) and contested book; the console's list shows
+// `planned` and `contested` (with the account's other titles on that book),
+// null when there is none, and never the input's contested_path.
 func TestAudiblePlannedOnTheWire(t *testing.T) {
 	t.Parallel()
 	b := newBridgeEnv(t)
@@ -33,7 +33,8 @@ func TestAudiblePlannedOnTheWire(t *testing.T) {
 		t.Fatalf("put account: %d %s", code, out)
 	}
 	plan := fmt.Sprintf(`"planned":{"library_id":%d,"path":"Brandon Sanderson/Mistborn/2 - The Well of Ascension/The Well of Ascension.m4b",
-		"file":"The Well of Ascension.m4b","kind":"series_existing","siblings":1,"state":"joins","conflict":"","template":""}`, b.lib.ID)
+		"file":"The Well of Ascension.m4b","kind":"series_existing","siblings":1,"state":"joins","conflict":"","template":"",
+		"series_elsewhere":["Brandon Sanderson/Mistborn Saga","Pen Name/Mistborn"]}`, b.lib.ID)
 	contested := withExtra(title("B000000003", "The Final Empire (Dramatised)", "available", 0, ""),
 		fmt.Sprintf(`"contested_path":%q`, mistbornBook))
 	contested = strings.Replace(contested, `"reason":""`, `"reason":"contested"`, 1)
@@ -99,6 +100,9 @@ func TestAudiblePlannedRefused(t *testing.T) {
 	}{
 		{"sound", plan("A/B/B.m4b", "standalone", ""), true},
 		{"sound contest", `"contested_path":"A/B"`, true},
+		{"series elsewhere", plan("A/B/B.m4b", "series_new", `,"series_elsewhere":["P/B","Q/B"]`), true},
+		{"series elsewhere out of the library", plan("A/B/B.m4b", "series_new", `,"series_elsewhere":["../B"]`), false},
+		{"series elsewhere that isn't a list", plan("A/B/B.m4b", "series_new", `,"series_elsewhere":"P/B"`), false},
 		{"an unknown field", plan("A/B/B.m4b", "standalone", `,"owner":"x"`), false},
 		{"an unknown kind", plan("A/B/B.m4b", "elsewhere", ""), false},
 		{"a path out of the library", plan("../B/B.m4b", "standalone", ""), false},

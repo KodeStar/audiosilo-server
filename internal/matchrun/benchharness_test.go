@@ -206,6 +206,7 @@ func (c *capture) Candidates(ctx context.Context, q meta.MatchQuery) ([]meta.Mat
 //
 //	LF_DATA=<data.json> LF_ARTIFACT=<meta.sqlite> [LF_REGION=us] \
 //	  [LF_OUT=<results.json>] [LF_DIAG=1] [LF_WORKERS=8] [LF_LIMIT=n] [LF_BASE_URL=<metaserve>] \
+//	  [LF_LANGUAGE=<code, or empty for none>] \
 //	  go test -tags benchharness -run TestLibraForge -timeout 0 -v ./internal/matchrun
 //
 // With LF_BASE_URL the books are matched through HTTP against that metaserve, as a
@@ -282,6 +283,9 @@ func TestLibraForge(t *testing.T) {
 		counts[i] = catalog.LanguageCount{Language: scanned[i].Language, TagLanguage: scanned[i].TagLanguage, Books: 1}
 	}
 	language := LibraryLanguage(counts)
+	if l, ok := os.LookupEnv("LF_LANGUAGE"); ok {
+		language = l // the library's language overridden, "" for none (a library saying none)
+	}
 	fmt.Printf("library language: %q\n", language)
 
 	// The run, on its own clock.

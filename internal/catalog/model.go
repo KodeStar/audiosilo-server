@@ -41,6 +41,10 @@ type Library struct {
 	// MetadataSource is where its books' title, author, series and position come
 	// from first (MetadataFromTags or MetadataFromPath); an admin setting too.
 	MetadataSource string `json:"-"`
+	// ReadalongFromNarration lets the Bridge make a read-along for a book with
+	// no ebook of its own, from its narration (Bridge Phase 3d; a books library
+	// only, off by default); an admin setting, off the player wire too.
+	ReadalongFromNarration bool `json:"-"`
 }
 
 // A library's MetadataSource: the files' tags first (the default), or the folder
@@ -84,6 +88,10 @@ type Book struct {
 	// omnibus of books 1-3: SeriesIndex 1, SeriesIndexEnd 3); 0, and omitted,
 	// when it isn't one, so a client that knows only SeriesIndex reads the start.
 	SeriesIndexEnd float64 `json:"series_index_end,omitempty"`
+	// SeriesUnnumbered: an admin cleared the book's number in Series
+	// (unnumberedExpr), so nothing reads one from its title either
+	// (meta.BookPosition); omitted otherwise, for a number never set too.
+	SeriesUnnumbered bool `json:"series_unnumbered,omitempty"`
 	// SeriesList is every series the book is in, its main one (Series) first,
 	// with its position in each - present only for a book in more than one (see
 	// FieldMoreSeries); a client otherwise reads Series/SeriesIndex.

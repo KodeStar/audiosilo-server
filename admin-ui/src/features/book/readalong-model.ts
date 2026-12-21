@@ -1,8 +1,16 @@
-import type { AdminBook, BridgeJob, ReadalongEstimate, ServerInfo } from '@/api/types';
+import type {
+  AdminBook,
+  AdminBookEbook,
+  AdminLibrary,
+  BridgeJob,
+  ReadalongEstimate,
+  ServerInfo,
+} from '@/api/types';
 import { isOpen } from '@/features/bridge/bridge-model';
 import {
   coverageDown,
   FEATURE_READALONG,
+  FEATURE_READALONG_NARRATION,
   generateResult,
   isServerCancelled,
   KIND_DETECT,
@@ -46,15 +54,43 @@ export function readalongBridge(
   return paired ? 'offline' : 'none';
 }
 
+/** Whether ebook is the EPUB the Bridge made from the book's narration (catalog.Ebook.Narration). */
+export function isNarrationEbook(
+  ebook: Pick<AdminBookEbook, 'source'> | null | undefined,
+): boolean {
+  return ebook?.source === 'transcript';
+}
+
+/**
+ * Whether a read-along for this book would be made from its narration, as the
+ * server decides it (api.narrationReadalong): no real ebook (none, or the one
+ * a read-along made from the narration), the library's switch on, and the
+ * online Bridge able to. False while any of them isn't known.
+ */
+export function narrationReadalong(
+  server: ServerInfo | undefined,
+  library: Pick<AdminLibrary, 'kind' | 'readalong_from_narration'> | undefined,
+  book: Pick<AdminBook, 'ebook'>,
+): boolean {
+  return (
+    (!book.ebook || isNarrationEbook(book.ebook)) &&
+    library?.kind === 'books' &&
+    library.readalong_from_narration === true &&
+    server?.bridge?.features.includes(FEATURE_READALONG_NARRATION) === true
+  );
+}
+
 /**
  * Whether the page should follow the book's read-along jobs: a server that
- * knows the Bridge (on or off), for a book with an ebook (the job needs one).
+ * knows the Bridge (on or off), for a book with an ebook (the job needs one)
+ * or one whose read-along would be made from its narration.
  */
 export function readalongJobsKnown(
   server: ServerInfo | undefined,
   book: Pick<AdminBook, 'ebook'>,
+  fromNarration = false,
 ): boolean {
-  return server?.capabilities.bridge !== undefined && Boolean(book.ebook);
+  return server?.capabilities.bridge !== undefined && (Boolean(book.ebook) || fromNarration);
 }
 
 /** The kinds whose open job refuses a new read-along job (the server's generate_open, detect_open). */
@@ -108,14 +144,17 @@ const STALE_REASONS = ['ebook_changed', 'audio_changed'];
 /**
  * The Read-along card for a book: its map (Book.readalong), and the offer,
  * only while a Bridge that makes read-alongs is online (`available`), the book
- * has an ebook, its read-along job isn't open (its status shows; a parked one
- * waits for someone on the Bridge), and no generate or detect job holds it.
+ * has an ebook or its read-along would be made from its narration
+ * (`fromNarration`, narrationReadalong), its read-along job isn't open (its
+ * status shows; a parked one waits for someone on the Bridge), and no generate
+ * or detect job holds it.
  */
 export function readalongView(
   book: Pick<AdminBook, 'ebook' | 'readalong'>,
   job: Pick<BridgeJob, 'state'> | undefined,
   jobs: readonly BridgeJob[] | undefined,
   bridge: ReadalongBridge,
+  fromNarration = false,
 ): ReadalongView {
   const r = book.readalong;
   const view: ReadalongView = { map: r?.state ?? 'none' };
@@ -127,7 +166,10 @@ export function readalongView(
   }
   const blocker = readalongBlocker(jobs);
   if (blocker) view.blocker = blocker;
-  if (!book.ebook || blocker || (job && isOpen(job.state))) return view;
+  // A narration EPUB alone isn't an ebook to line up: only made again from
+  // the narration (the server refuses it otherwise, 409 no_ebook).
+  const ownEbook = !!book.ebook && !isNarrationEbook(book.ebook);
+  if ((!ownEbook && !fromNarration) || blocker || (job && isOpen(job.state))) return view;
   if (bridge === 'ready') {
     view.action = r ? 'remake' : 'make';
   } else if (
@@ -157,13 +199,17 @@ export function readalongJobShown(
   return map !== 'ready' || generateResult(job.result)?.transcribed === false;
 }
 
-/** Whether the card shows at all: the book has an ebook, and a map, an offer or a job to show. */
+/**
+ * Whether the card shows at all: the book has an ebook (or its read-along
+ * would be made from its narration), and a map, an offer or a job to show.
+ */
 export function readalongCardShown(
   book: Pick<AdminBook, 'ebook' | 'readalong'>,
   view: ReadalongView,
   job: Pick<BridgeJob, 'state'> | undefined,
+  fromNarration = false,
 ): boolean {
-  if (!book.ebook) return false;
+  if (!book.ebook && !fromNarration) return false;
   return (
     view.map !== 'none' ||
     view.action !== undefined ||
@@ -178,19 +224,42 @@ export interface ReadalongDialogView {
   /** The Bridge can't write to the book's library: the server refuses the job. */
   notWritable: boolean;
   /**
-   * The job can be queued: the library is writable, the book has an ebook, and
-   * the Bridge isn't one too old to make it (the server would refuse the kind).
+   * The job can be queued: the library is writable, the book has an ebook of
+   * its own or the read-along is made from its narration (`from_narration`), and the
+   * Bridge isn't one too old to make it (the server would refuse the kind).
    * An offline Bridge doesn't stop it: the job waits for it.
    */
   canConfirm: boolean;
+  /**
+   * The transcription line: `kept` (the Bridge still keeps the transcript,
+   * until `keptUntil`), `transcribes` (it doesn't: up to the whole audio),
+   * `again` (nor, for a book that has a read-along or an ebook written from its
+   * narration, so it was transcribed before), or `unknown` (a Bridge that
+   * doesn't report: up to it, less if it kept one).
+   */
+  transcript: 'kept' | 'transcribes' | 'again' | 'unknown';
+  keptUntil?: string;
 }
 
 export function readalongDialogView(
-  e: Pick<ReadalongEstimate, 'writable' | 'ebook'>,
+  e: Pick<ReadalongEstimate, 'writable' | 'ebook' | 'from_narration' | 'transcripts' | 'readalong'>,
   bridge: ReadalongBridge,
 ): ReadalongDialogView {
-  return {
+  const narrated = isNarrationEbook(e.ebook);
+  const view: ReadalongDialogView = {
     notWritable: !e.writable,
-    canConfirm: e.writable && e.ebook !== null && bridge !== 'too_old',
+    canConfirm:
+      e.writable &&
+      ((e.ebook !== null && !narrated) || e.from_narration === true) &&
+      bridge !== 'too_old',
+    transcript: !e.transcripts
+      ? 'unknown'
+      : e.transcripts.held
+        ? 'kept'
+        : e.readalong || narrated
+          ? 'again'
+          : 'transcribes',
   };
+  if (e.transcripts?.held && e.transcripts.until) view.keptUntil = e.transcripts.until;
+  return view;
 }

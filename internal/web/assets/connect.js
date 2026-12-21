@@ -53,9 +53,10 @@ async function redeem(code, fromLink) {
     // exchanges the pairing token. A token redeemed from an invite honors the
     // invite's uses/expiry, so each device being set up can scan the same QR;
     // uses_remaining reports that budget (absent = unlimited or not
-    // invite-derived).
+    // invite-derived; 0 = used up, the QR only there for the device whose
+    // answer was lost to get its session back, so no note).
     document.getElementById("qr").src = data.qr_png_data_uri;
-    if (data.uses_remaining != null) {
+    if (data.uses_remaining != null && data.uses_remaining > 0) {
       const note = document.getElementById("uses-note");
       note.textContent = asI18n.t("connect.usesRemaining", { count: data.uses_remaining });
       note.classList.remove("hidden");

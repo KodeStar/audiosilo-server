@@ -95,6 +95,11 @@ func TestUncheckedTokenIsNot401(t *testing.T) {
 			t.Errorf("%s: %s = %q on a token that was not checked", c.name, headerUnauthorized, got)
 		}
 	}
+	// The OPDS catalog's Basic credential likewise (requireOPDSAuth).
+	if resp, body := opdsDo(t, e, "GET", "/opds", "reader", "0123456789abcdefghjk", nil); resp.StatusCode != http.StatusServiceUnavailable ||
+		resp.Header.Get(headerUnauthorized) != "" || resp.Header.Get("WWW-Authenticate") != "" {
+		t.Errorf("requireOPDSAuth: %d %s, want an unmarked 503", resp.StatusCode, body)
+	}
 	// No token at all needs no check: still the server's own 401.
 	resp, _ := e.do(t, "GET", "/api/v1/me", "", "")
 	if resp.StatusCode != http.StatusUnauthorized || resp.Header.Get(headerUnauthorized) != unauthorizedPlain {
@@ -124,11 +129,13 @@ func TestUnauthorizedMarkWriters(t *testing.T) {
 		}, unauthorizedPlain},
 		{"writeJSON", func(w http.ResponseWriter) { writeJSON(w, http.StatusUnauthorized, nil) }, unauthorizedPlain},
 		{"writeSessionEnded", func(w http.ResponseWriter) { writeSessionEnded(w, auth.ErrInvalidToken) }, unauthorizedPlain},
+		{"writePlain", func(w http.ResponseWriter) { writePlain(w, http.StatusUnauthorized, "no") }, unauthorizedPlain},
 		// Denied: other statuses carry no mark, a code or not.
 		{"403 with a code", func(w http.ResponseWriter) {
 			writeErrorCode(w, http.StatusForbidden, codeNoAccess, "no")
 		}, ""},
 		{"429", func(w http.ResponseWriter) { writeError(w, http.StatusTooManyRequests, "slow") }, ""},
+		{"writePlain 404", func(w http.ResponseWriter) { writePlain(w, http.StatusNotFound, "no") }, ""},
 	}
 	for _, c := range cases {
 		rec := httptest.NewRecorder()

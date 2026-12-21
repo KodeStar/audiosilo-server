@@ -89,6 +89,7 @@ func (c *memo[V]) get(credit string) V {
 var (
 	sortKeys    = &memo[string]{f: names.SortKey}
 	creditSplit = &memo[[]string]{f: splitOnce}
+	matchKeys   = &memo[string]{f: names.MatchKey}
 )
 
 // splitOnce is names.Split with each name once: a credit naming someone twice
@@ -111,6 +112,10 @@ func nameSortKey(credit string) string { return sortKeys.get(credit) }
 // not modify the slice).
 func creditNames(credit string) []string { return creditSplit.get(credit) }
 
+// nameMatchKey is names.MatchKey, memoized (GET /people/portraits keys every
+// name in the caller's credits on each cache miss).
+func nameMatchKey(name string) string { return matchKeys.get(name) }
+
 // sqlBool is a SQL function's boolean answer, as SQLite has none: 1 or 0.
 func sqlBool(b bool) int64 {
 	if b {
@@ -132,13 +137,17 @@ func sqlText(v driver.Value) string {
 
 // ftsPhrase quotes value as one FTS5 phrase (a MATCH argument), in the index's
 // form (ftsText: 夏目漱石 is the phrase of its four characters); ok is false
-// when it has no letter or digit, so no phrase to match.
+// when it has no letter or digit, so no phrase to match. A NUL, which ends an
+// FTS5 string early (an "unterminated string" error), is a space.
 func ftsPhrase(value string) (phrase string, ok bool) {
 	if !strings.ContainsFunc(value, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }) {
 		return "", false
 	}
-	return `"` + strings.ReplaceAll(ftsText(value), `"`, `""`) + `"`, true
+	return `"` + ftsQuoter.Replace(ftsText(value)) + `"`, true
 }
+
+// ftsQuoter escapes a phrase's quotes and blanks its NULs (ftsPhrase).
+var ftsQuoter = strings.NewReplacer(`"`, `""`, "\x00", " ")
 
 // hasFTSPhrase reports whether a filter on value is looked up in the full-text
 // index (ftsPhrase finds a phrase in it).

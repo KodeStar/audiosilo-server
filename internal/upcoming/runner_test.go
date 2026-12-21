@@ -226,9 +226,15 @@ func (f *fixture) announcedIDs() []string {
 // work.
 func (f *fixture) book(t *testing.T, lib *catalog.Library, series string, pos float64, asin, work string) {
 	t.Helper()
+	f.bookBy(t, lib, series, pos, asin, work, "A")
+}
+
+// bookBy is book with the book's author credit.
+func (f *fixture) bookBy(t *testing.T, lib *catalog.Library, series string, pos float64, asin, work, author string) {
+	t.Helper()
 	path := fmt.Sprintf("%s/%v", series, pos)
 	if _, err := f.cat.UpsertBook(context.Background(), &catalog.Book{LibraryID: lib.ID, RelPath: path, Title: path,
-		Author: "A", Series: series, SeriesIndex: pos, ASIN: asin, AddedAt: "2020-01-01"}); err != nil {
+		Author: author, Series: series, SeriesIndex: pos, ASIN: asin, AddedAt: "2020-01-01"}); err != nil {
 		t.Fatal(err)
 	}
 	f.md.works[asin] = work
@@ -667,6 +673,23 @@ func TestRunnerSeriesNamedLooselyLocally(t *testing.T) {
 		if got := f.items(t); !slices.Equal(got, []string{"e2=missing"}) {
 			t.Fatalf("%s: items = %v", local, got)
 		}
+	}
+}
+
+// The looser name keeps every script's letters: a local series never finds one
+// that shares only its Latin letters and digits.
+func TestRunnerSeriesNamedLooselyOtherScript(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.expanse("2011", "2012")
+	f.md.series["expanse"].Name = "Метро 2033"
+	f.md.workRefs["e1"] = []meta.SeriesRef{{ID: "expanse", Name: "Метро 2033"}}
+	f.book(t, f.lib, "Сталкер 2033", 1, "A1", "e1")
+	if err := f.run(t); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.items(t); len(got) != 0 {
+		t.Fatalf("items = %v, want none", got)
 	}
 }
 
@@ -1494,6 +1517,81 @@ func TestRunnerPendingDropsGoneBooks(t *testing.T) {
 	}
 }
 
+// server#522: a run whose read of the stored pending books fails leaves the
+// pending books for a later run (only its own changes handled), so their
+// series are looked at once, by the run whose read works, and that run's
+// cleared list is stored.
+func TestRunnerPendingReadFailureKeepsPending(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	var resolve atomic.Bool
+	resolve.Store(true)
+	f.r.opt.Resolve = resolve.Load
+	f.expanse("2011", "2012")
+	f.book(t, f.lib, "The Expanse", 1, "A1", "e1")
+	if err := f.run(t); err != nil {
+		t.Fatal(err)
+	}
+	// Stored from before a restart: the book, about to be retagged.
+	ref := catalog.Ref{LibraryID: f.lib.ID, Path: "The Expanse/1"}
+	if err := f.cat.SaveUpcomingPending(ctx, []catalog.Ref{ref}); err != nil {
+		t.Fatal(err)
+	}
+	opt := f.r.opt
+	f.r = New(f.cat, f.md, opt)
+	var failRead atomic.Bool
+	failRead.Store(true)
+	f.r.readPending = func(ctx context.Context) ([]catalog.Ref, error) {
+		if failRead.Load() {
+			return nil, errors.New("disk I/O error")
+		}
+		return f.cat.UpcomingPending(ctx)
+	}
+	f.md.workRefs["x1"] = []meta.SeriesRef{{ID: "expanse-v2", Name: "The Expanse"}}
+	f.md.series["expanse-v2"] = &meta.SeriesRecord{ID: "expanse-v2", Name: "The Expanse",
+		Members: []meta.SeriesMember{{WorkID: "x1", Position: "1", Title: "X1"}}}
+	f.book(t, f.lib, "The Expanse", 1, "A9", "x1")
+	// Off: a step-1-alone run finds the new work, pending in memory only.
+	f.off.Store(true)
+	if err := f.r.RunOnce(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	f.off.Store(false)
+	// The full run's read fails again: the pending book waits.
+	f.clock = f.clock.Add(time.Hour)
+	if err := f.run(t); err != nil {
+		t.Fatal(err)
+	}
+	f.r.mu.Lock()
+	kept := f.r.pending[ref]
+	f.r.mu.Unlock()
+	if !kept {
+		t.Fatal("a run that couldn't read the stored pending books took the ones in memory")
+	}
+	if rows, err := f.cat.UpcomingSeriesAll(ctx); err != nil || len(rows) != 1 || rows[0].SeriesID != "expanse" {
+		t.Fatalf("series while pending waits = %+v, %v, want expanse", rows, err)
+	}
+	// The read works: the series is looked at, once, and the list is cleared.
+	failRead.Store(false)
+	f.clock = f.clock.Add(time.Hour)
+	if err := f.run(t); err != nil {
+		t.Fatal(err)
+	}
+	if rows, err := f.cat.UpcomingSeriesAll(ctx); err != nil || len(rows) != 1 || rows[0].SeriesID != "expanse-v2" {
+		t.Fatalf("series after = %+v, %v, want expanse-v2", rows, err)
+	}
+	f.md.mu.Lock()
+	reads := f.md.workReads["x1"]
+	f.md.mu.Unlock()
+	if reads != 1 {
+		t.Fatalf("x1's series read %d times, want once", reads)
+	}
+	if refs, err := f.cat.UpcomingPending(ctx); err != nil || len(refs) != 0 {
+		t.Fatalf("stored pending after = %+v, %v; want none", refs, err)
+	}
+}
+
 // A run asks for a work's series once, however many local series hold the
 // work (a copy in each library: server#279).
 func TestRunnerWorkSeriesReadOncePerRun(t *testing.T) {
@@ -1519,19 +1617,26 @@ func TestRunnerUnchangedRunWritesNoItems(t *testing.T) {
 	f := newFixture(t)
 	f.expanse("2011", "2012", "2026-12-01")
 	f.book(t, f.lib, "The Expanse", 1, "A1", "e1")
+	// A book held by position: its hold is stored once, then not again.
+	f.plain(t, f.lib, "The Expanse/two", "two", "The Expanse", 2)
 	if err := f.run(t); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := f.items(t), []string{"e2=missing", "e3=preorder"}; !slices.Equal(got, want) {
+	if got, want := f.items(t), []string{"e3=preorder"}; !slices.Equal(got, want) {
 		t.Fatalf("items = %v, want %v", got, want)
 	}
-	// Any write to the items or to the series' classified mark now fails the
-	// run.
+	if held, err := f.cat.UpcomingHeldAll(context.Background()); err != nil || len(held) != 1 || held[0].WorkID != "e2" {
+		t.Fatalf("held = %+v, %v; want e2", held, err)
+	}
+	// Any write to the items, the holds or the series' classified mark now
+	// fails the run.
 	ctx := context.Background()
 	refuse := map[string]string{
 		"items_in":  `AFTER INSERT ON upcoming_items`,
 		"items_up":  `AFTER UPDATE ON upcoming_items`,
 		"items_del": `AFTER DELETE ON upcoming_items`,
+		"held_in":   `AFTER INSERT ON upcoming_held`,
+		"held_del":  `AFTER DELETE ON upcoming_held`,
 		"series_up": `AFTER UPDATE OF classified_at ON upcoming_series`,
 	}
 	for name, on := range refuse {

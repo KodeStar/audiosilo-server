@@ -168,7 +168,7 @@ func TestCheckLibraryRoot(t *testing.T) {
 		{root: filepath.Join(base, "books", "more")},
 		{root: filepath.Join(base, "other")},
 	} {
-		same, err := c.CheckLibraryRoot(ctx, tc.root)
+		same, err := c.CheckLibraryRoot(ctx, Library{Root: tc.root, Kind: KindBooks})
 		if !errors.Is(err, tc.err) || same != tc.same {
 			t.Errorf("CheckLibraryRoot(%q) = %q, %v; want %q, %v", tc.root, same, err, tc.same, tc.err)
 		}

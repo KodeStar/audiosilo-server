@@ -17,11 +17,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kodestar/audiosilo-meta/pkg/model"
+
 	"github.com/kodestar/audiosilo-server/internal/auth"
 	"github.com/kodestar/audiosilo-server/internal/catalog"
 	"github.com/kodestar/audiosilo-server/internal/library"
 	"github.com/kodestar/audiosilo-server/internal/meta"
 	"github.com/kodestar/audiosilo-server/internal/metadata"
+	"github.com/kodestar/audiosilo-server/internal/names"
 	"github.com/kodestar/audiosilo-server/internal/upcoming"
 )
 
@@ -534,12 +537,27 @@ func wireCases(t *testing.T) []wireCase {
 			body:  get(bookURL(m.metaLib, "meta", metaBook), m.adminTok),
 			types: wireAt[meta.Enrichment]("$"),
 		},
+		{name: "people-portraits", route: "GET /api/v1/people/portraits (a person with a portrait in every style)",
+			body: func(t *testing.T) string {
+				seedWirePortraits(t, m.testEnv)
+				return wireOK(t, m.testEnv, "GET", "/api/v1/people/portraits", m.adminTok, "")
+			},
+			keys:  []string{"handlePersonPortraits"},
+			types: wireAt[personPortraits]("$.people[]"),
+		},
 		{name: "upcoming", route: "GET /api/v1/me/upcoming", body: wireCall(u.testEnv, "GET", upcomingPath, adminSession(t, u.testEnv), ""),
 			types: wireAt[upcoming.Answer]("$"),
 		},
 		{name: "household-listening", route: "GET /api/v1/household/listening (sharing, two other people listening, one to a book no longer indexed)",
 			body:  wireCall(h.testEnv, "GET", "/api/v1/household/listening", h.patTok, ""),
 			types: wireAt[houseListening]("$"),
+		},
+		// A console route the player reads too: its Add shows page tells an admin why
+		// shows can't be added (audiosilo-frontend#608).
+		{name: "admin-modules", route: "GET /api/v1/admin/modules (an admin)",
+			body:  get("/api/v1/admin/modules", m.adminTok),
+			keys:  []string{"handleAdminModules"},
+			types: wireAt[adminModule]("$.modules[]"),
 		},
 		// Last, and on an account of its own: the change signs that account's
 		// other device out, which no case before it may see.
@@ -566,6 +584,24 @@ func wireCases(t *testing.T) []wireCase {
 	// The variants (wire_variants_test.go) go before auth-password, which stays last.
 	last := len(cases) - 1
 	return slices.Concat(cases[:last], wireVariantCases(t, m), cases[last:])
+}
+
+// seedWirePortraits links metaBook's author to a person with a portrait in every
+// style, as the person portraits job would.
+func seedWirePortraits(t *testing.T, e *testEnv) {
+	t.Helper()
+	ctx := context.Background()
+	p := model.PersonPortraits{}
+	for _, style := range model.PortraitStyles() {
+		p.Set(style, "https://assets.fanart.tv/people/"+style+"/andy-weir.webp?v=0123abcd")
+	}
+	if err := e.cat.PutPersonPortraits(ctx, map[string]model.PersonPortraits{"andy-weir": p}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	key := catalog.LinkKey{Name: names.MatchKey("Andy Weir"), Role: catalog.RoleAuthor}
+	if _, err := e.cat.SetPersonLinks(ctx, map[catalog.LinkKey]catalog.PersonLink{key: {PersonID: "andy-weir", Books: 1}}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // The types and keys several cases share.
@@ -609,6 +645,7 @@ type wireMainEnv struct {
 	lib       *catalog.Library
 	metaLib   int64
 	adminTok  string
+	samID     int64
 	samTok    string
 	member    int64
 	memberTok string
@@ -648,6 +685,11 @@ func newWireMainEnv(t *testing.T) *wireMainEnv {
 	writeMap(t, root, cradleBook+"/.audiosilo/characters.json",
 		[]byte(`{"characters":[{"id":"lindon","name":"Lindon","reveal":{"chapter":1}}]}`))
 	scanFixture(t, e, lib)
+	// Mistborn's number cleared by an admin: Book.series_unnumbered (server#733).
+	if err := e.cat.EditBook(ctx, lib.ID, mistbornBook, catalog.BookEdit{Set: map[string]string{
+		catalog.FieldSeries: "Mistborn", catalog.FieldSeriesIndex: ""}}); err != nil {
+		t.Fatal(err)
+	}
 
 	sam, samTok := newUserWithSession(t, e, "sam", false)
 	if err := e.cat.GrantWholeLibrary(ctx, sam, lib.ID); err != nil {
@@ -673,7 +715,7 @@ func newWireMainEnv(t *testing.T) *wireMainEnv {
 		Title: "The Martian", Author: "Andy Weir", ASIN: "B00B5HZGUG", AddedAt: "2020-01-01"}); err != nil {
 		t.Fatal(err)
 	}
-	return &wireMainEnv{testEnv: e, lib: lib, metaLib: metaLib.ID, adminTok: adminSession(t, e), samTok: samTok,
+	return &wireMainEnv{testEnv: e, lib: lib, metaLib: metaLib.ID, adminTok: adminSession(t, e), samID: sam, samTok: samTok,
 		member: member.ID, memberTok: e.session(t, member.ID)}
 }
 

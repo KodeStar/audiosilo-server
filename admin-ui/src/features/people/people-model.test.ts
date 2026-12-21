@@ -197,41 +197,63 @@ describe('progress dates', () => {
 
 describe('end API keys (server#285)', () => {
   it('names what there is to end', () => {
-    expect(endKeysWhat(2, false)).toBe('keys');
-    expect(endKeysWhat(0, true)).toBe('link');
-    expect(endKeysWhat(1, true)).toBe('both');
+    expect(endKeysWhat(2, 0, false)).toBe('keys');
+    expect(endKeysWhat(0, 0, true)).toBe('link');
+    expect(endKeysWhat(1, 0, true)).toBe('both');
+    expect(endKeysWhat(0, 2, false)).toBe('readers');
+    expect(endKeysWhat(1, 1, false)).toBe('several');
+    expect(endKeysWhat(0, 1, true)).toBe('several');
   });
 
   it('says what the server ended, not what the page thought there was', () => {
     const t = i18n.t;
-    expect(endedKeysToast(t, { api_keys: 2, calendar_link: true }, 'sam')).toBe(
+    expect(endedKeysToast(t, { api_keys: 2, reader_tokens: 0, calendar_link: true }, 'sam')).toBe(
       "Ended sam's 2 API keys and calendar link",
     );
-    expect(endedKeysToast(t, { api_keys: 1, calendar_link: false }, 'sam')).toBe(
+    expect(endedKeysToast(t, { api_keys: 1, reader_tokens: 0, calendar_link: false }, 'sam')).toBe(
       "Ended sam's API key",
     );
-    expect(endedKeysToast(t, { api_keys: 0, calendar_link: true }, 'sam')).toBe(
+    expect(endedKeysToast(t, { api_keys: 0, reader_tokens: 0, calendar_link: true }, 'sam')).toBe(
       "Ended sam's calendar link",
     );
-    expect(endedKeysToast(t, { api_keys: 0, calendar_link: false }, 'sam')).toBe(
-      'sam had no API keys or calendar link left to end',
+    expect(endedKeysToast(t, { api_keys: 0, reader_tokens: 0, calendar_link: false }, 'sam')).toBe(
+      'sam had no API keys, e-reader tokens or calendar link left to end',
     );
+  });
+
+  it('names e-reader tokens alone, or keys, tokens and links with the rest', () => {
+    const t = i18n.t;
+    expect(endedKeysToast(t, { api_keys: 0, reader_tokens: 2, calendar_link: false }, 'sam')).toBe(
+      "Ended sam's 2 e-reader tokens",
+    );
+    expect(endedKeysToast(t, { api_keys: 0, reader_tokens: 1, calendar_link: false }, 'sam')).toBe(
+      "Ended sam's e-reader token",
+    );
+    expect(endedKeysToast(t, { api_keys: 1, reader_tokens: 1, calendar_link: false }, 'sam')).toBe(
+      "Ended sam's keys, tokens and links",
+    );
+    expect(
+      endedKeysToast(t, { api_keys: 0, reader_tokens: 1, calendar_link: true }, 'admin', true),
+    ).toBe('Ended your keys, tokens and links');
+    expect(
+      endedKeysToast(t, { api_keys: 0, reader_tokens: 3, calendar_link: false }, 'admin', true),
+    ).toBe('Ended your 3 e-reader tokens');
   });
 
   it('says your keys when the admin ended their own', () => {
     const t = i18n.t;
-    expect(endedKeysToast(t, { api_keys: 2, calendar_link: true }, 'admin', true)).toBe(
-      'Ended your 2 API keys and calendar link',
-    );
-    expect(endedKeysToast(t, { api_keys: 1, calendar_link: false }, 'admin', true)).toBe(
-      'Ended your API key',
-    );
-    expect(endedKeysToast(t, { api_keys: 0, calendar_link: true }, 'admin', true)).toBe(
-      'Ended your calendar link',
-    );
-    expect(endedKeysToast(t, { api_keys: 0, calendar_link: false }, 'admin', true)).toBe(
-      'You had no API keys or calendar link left to end',
-    );
+    expect(
+      endedKeysToast(t, { api_keys: 2, reader_tokens: 0, calendar_link: true }, 'admin', true),
+    ).toBe('Ended your 2 API keys and calendar link');
+    expect(
+      endedKeysToast(t, { api_keys: 1, reader_tokens: 0, calendar_link: false }, 'admin', true),
+    ).toBe('Ended your API key');
+    expect(
+      endedKeysToast(t, { api_keys: 0, reader_tokens: 0, calendar_link: true }, 'admin', true),
+    ).toBe('Ended your calendar link');
+    expect(
+      endedKeysToast(t, { api_keys: 0, reader_tokens: 0, calendar_link: false }, 'admin', true),
+    ).toBe('You had no API keys, e-reader tokens or calendar link left to end');
   });
 });
 

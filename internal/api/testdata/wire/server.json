@@ -1,6 +1,9 @@
 {
   "route": "GET /api/v1/server (signed in)",
   "shape": {
+    "accepts": [
+      "string"
+    ],
     "api": "string",
     "auth": {
       "methods": [
@@ -24,6 +27,7 @@
       "export": "boolean",
       "household": "boolean",
       "household_members": "boolean",
+      "kosync": "boolean",
       "listening_stay": "boolean",
       "listening_sync": "boolean",
       "meta_bundle": "boolean",
@@ -32,7 +36,9 @@
       "my_devices": "boolean",
       "next_book": "boolean",
       "oidc": "boolean",
+      "opds": "boolean",
       "other_recordings": "boolean",
+      "person_portraits": "boolean",
       "podcast_discovery": "boolean",
       "podcast_fetch": "boolean",
       "podcast_opml": "boolean",

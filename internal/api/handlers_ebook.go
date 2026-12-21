@@ -3,7 +3,10 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io/fs"
 	"net/http"
+	"os"
 	"path"
 
 	"github.com/kodestar/audiosilo-server/internal/catalog"
@@ -25,27 +28,41 @@ const ebookCSP = "sandbox; default-src 'none'"
 // session or an API key, never ?token=, and there is no URL token for it): the
 // web player fetches it with its bearer header and hands the bytes to the
 // reader. Only the file the scan recorded for the book is served, opened fresh
-// by library.OpenEbook (a regular file inside the library, the very one its path
-// leads to; a folder book's never a link): a book with none, a path that names
+// by library.OpenBookEbook (a regular file inside the library, the very one its
+// path leads to; a folder book's never a link; one made from the narration in
+// the book's real .audiosilo folder, never a link, and only for a player that
+// sees one, catalog.NarrationEbooksVisible): a book with none, a path that names
 // anything but a book (a track, the epub itself, a folder above), a podcast, or
 // a file gone or changed into anything else since the scan is 404; a book
 // outside the caller's scope is 403. The open is a metadata.Bounded call
 // (streamWait, as the stream's looks): on a share that stopped answering, or
 // one failing as a share does that a retry may get past (EIO, ESTALE), it is a
-// 503 share_not_answering with Retry-After; one refused for good
+// 503 share_not_answering with Retry-After, as is a file still being copied over
+// the ebook (openEbookNow); one refused for good
 // (metadata.LastingFault: a permission, the device gone) is the 404 a file
 // gone is, as the stream answers it; any other (a limit of the server's own,
 // too many open files) is 500, logged.
 func (a *API) handleEbook(w http.ResponseWriter, r *http.Request) {
-	// The bytes outlive the request timeout (isLibraryMedia), but the lookup
-	// before them is bounded like any request: a book indexed on demand waits for
-	// the one writer, which a stalled write could hold indefinitely.
-	lookup, cancel := context.WithTimeout(r.Context(), a.timeoutDur)
+	a.serveEbook(w, r, func(w http.ResponseWriter, lr *http.Request) (*catalog.Library, string, catalog.Scope, bool) {
+		lib, rel, scope, status, msg := a.authorizedScope(lr)
+		if status != 0 {
+			writeError(w, status, msg)
+			return nil, "", scope, false
+		}
+		return lib, rel, scope, true
+	}, nil)
+}
+
+// serveEbook is handleEbook's answer once resolve has found the library, the
+// book's path and the caller's scope from the request it is given (writing the
+// refusal to w itself when it returns false): the OPDS acquisition
+// (handleOPDSEbook) shares it, with attach naming the download (nil for none).
+func (a *API) serveEbook(w http.ResponseWriter, r *http.Request,
+	resolve func(http.ResponseWriter, *http.Request) (*catalog.Library, string, catalog.Scope, bool), attach func(http.Header, *catalog.Book)) {
+	lr, cancel := a.boundLookup(r)
 	defer cancel()
-	lr := r.WithContext(lookup)
-	lib, rel, scope, status, msg := a.authorizedScope(lr)
-	if status != 0 {
-		writeError(w, status, msg)
+	lib, rel, scope, ok := resolve(w, lr)
+	if !ok {
 		return
 	}
 	book, ok := a.ebookBook(w, lr, lib, scope, rel, "could not load the ebook")
@@ -58,7 +75,7 @@ func (a *API) handleEbook(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, msgNoEbook)
 		return
 	}
-	f, info, err := library.OpenEbookBounded(r.Context(), lib.Root, book.Ebook.Path, book.IsFolder, a.streamWait)
+	f, info, err := a.openEbookNow(r.Context(), lib, book)
 	switch {
 	case metadata.GaveUp(err) || metadata.TransientFault(err):
 		if r.Context().Err() == nil {
@@ -81,7 +98,29 @@ func (a *API) handleEbook(w http.ResponseWriter, r *http.Request) {
 	h.Set("Content-Security-Policy", ebookCSP)
 	h.Set("Cache-Control", "private, no-cache")
 	h.Set("ETag", fileETag(info))
+	if attach != nil {
+		attach(h, book)
+	}
 	http.ServeContent(w, r, path.Base(book.Ebook.Path), info.ModTime(), f)
+}
+
+// openEbookNow opens the ebook /item answers for book now: its own (a file of
+// the size the index holds, so nothing more is looked at), else, with another
+// file at that path (library.Scanner.RefreshEbook), the new one, or while that is
+// no readable epub yet (a copy still being written over it) the EPUB made from
+// the narration. With neither it is metadata.ErrNotAnswered, a 503 to ask again:
+// a player keeps what it is sent (its download, its cache by the size /item
+// gave), so a file cut short would stay broken there.
+func (a *API) openEbookNow(ctx context.Context, lib *catalog.Library, book *catalog.Book) (*os.File, fs.FileInfo, error) {
+	f, info, err := library.OpenBookEbookBounded(ctx, *lib, book, a.streamWait)
+	if err != nil || book.Ebook.Narration() || info.Size() == book.Ebook.Size {
+		return f, info, err
+	}
+	_ = f.Close()
+	if a.scanner.RefreshEbook(ctx, *lib, book, a.fileWait) {
+		return nil, nil, fmt.Errorf("%s: no readable epub yet: %w", book.Ebook.Path, metadata.ErrNotAnswered)
+	}
+	return library.OpenBookEbookBounded(ctx, *lib, book, a.streamWait)
 }
 
 // msgNoEbook is the 404 for a book with no ebook, or one gone since the scan.

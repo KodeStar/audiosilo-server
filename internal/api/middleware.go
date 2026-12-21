@@ -36,12 +36,23 @@ const flightWaitMargin = 5 * time.Second
 
 // isStreamingPath reports whether a request path serves a long-lived or large
 // body that must NOT be bounded by requestTimeout: a book's media (cover/stream,
-// incl. transcoding) or ebook, a backup's download and the web player's static
-// asset mount.
+// incl. transcoding) or ebook, the OPDS catalog's (handlers_opds.go), a
+// backup's download and the web player's static asset mount.
 func isStreamingPath(p string) bool {
 	return isLibraryMedia(p) ||
+		p == opdsPath+"/ebook" || p == opdsPath+"/cover" ||
 		isBackupDownload(p) ||
 		p == "/web" || strings.HasPrefix(p, "/web/")
+}
+
+// boundLookup is r with the request timeout on its context, for the lookup a
+// streaming route makes before its bytes (isStreamingPath): the bytes outlive
+// the timeout, the lookup is bounded like any request, so a book indexed on
+// demand waiting on a stalled writer, or a read the database holds up, ends.
+// The caller cancels once the lookup is done and serves the bytes on r.
+func (a *API) boundLookup(r *http.Request) (*http.Request, context.CancelFunc) {
+	ctx, cancel := context.WithTimeout(r.Context(), a.timeoutDur)
+	return r.WithContext(ctx), cancel
 }
 
 // isLibraryMedia reports whether p is GET /libraries/{id}/cover, /stream or
@@ -157,10 +168,11 @@ func (a *API) secureHeaders(next http.Handler) http.Handler {
 }
 
 // corsAllowHeaders are the request headers a cross-origin client may send:
-// the bearer token, a JSON or OPML body, the client id (auth.ClientHeader) and
-// Range, for a script's fetch of a stream with the Authorization header (the
-// player's episode probe; an <audio> element's seeks are no-cors and need none).
-const corsAllowHeaders = "Authorization, Content-Type, " + auth.ClientHeader + ", Range"
+// the bearer token, a JSON or OPML body, the client id (auth.ClientHeader), the
+// content kinds it can show (auth.AcceptsHeader) and Range, for a script's fetch
+// of a stream with the Authorization header (the player's episode probe; an
+// <audio> element's seeks are no-cors and need none).
+const corsAllowHeaders = "Authorization, Content-Type, " + auth.ClientHeader + ", " + auth.AcceptsHeader + ", Range"
 
 // corsExposeHeaders are the response headers a cross-origin script may read:
 // Retry-After, which every 429 sends (the rate limits, the sign-in lockouts,
@@ -264,8 +276,10 @@ func clientIP(r *http.Request) string {
 // are served from memory or, for a player in web_dir, through spa.Files'
 // per-version cache, and one cold console page is forty-odd chunk requests.
 // Nor is /healthz (healthPatterns), whose probe a flood shares (healthReuse).
-// Media routes limit themselves (requireMediaAuth), and so do the authenticated
-// API routes outside /api/v1/auth/ (requireAuth, tokenKeyed), but an address
+// Media routes limit themselves (requireMediaAuth, and the OPDS covers), and so
+// do the authenticated API routes outside /api/v1/auth/ (requireAuth,
+// tokenKeyed), KOReader's (requireReaderAuth) and the OPDS catalog's
+// (requireOPDSAuth), but an address
 // whose general bucket is empty is refused here already, as they would refuse it,
 // before the timeout layer's goroutine and buffer. Everything else spends from
 // the general bucket, keyed by address because it runs before authentication: it
@@ -312,8 +326,9 @@ func addressCharged(r *http.Request) bool {
 // credential never moves them out of their address's budget.
 const authRoutes = "/api/v1/auth/"
 
-// authHandler marks a route wrapped in requireAuth (and so requireAdmin), so
-// rateLimit can leave an authenticated route's limit to it (tokenKeyed).
+// authHandler marks a route that limits itself per credential, wrapped in
+// requireAuth (and so requireAdmin), requireReaderAuth or requireOPDSAuth, so rateLimit can
+// leave an authenticated route's limit to it (tokenKeyed).
 type authHandler struct{ http.Handler }
 
 // tokenKeyed reports whether the route the mux picked (h, its pattern) is limited
@@ -396,17 +411,30 @@ func (a *API) requireAuth(next http.Handler) http.Handler {
 // sets is on a 429 too. ok false means the answer (401 or 429, or 503 for a
 // token it could not check: refuseToken) is written.
 func (a *API) authLimited(w http.ResponseWriter, r *http.Request, l *quota.Limiter, queryToken bool, kinds []string, authed func(context.Context)) (ctx context.Context, ok bool) {
+	return a.limitedBy(w, r, l, func() (context.Context, string, error) { return a.authenticate(r, queryToken, kinds) },
+		a.refuseToken, authed)
+}
+
+// limitedBy is authLimited's sequence with the authentication (authn: the
+// request's context, or the failure and its error, as authenticate answers)
+// and the refusal (refuse: refuseToken's 401 or 503) given, for a route whose
+// credential rides elsewhere than the bearer (requireReaderAuth: KOReader's
+// x-auth-key; requireOPDSAuth: HTTP Basic) and whose refusal its client reads
+// in its own shape.
+func (a *API) limitedBy(w http.ResponseWriter, r *http.Request, l *quota.Limiter,
+	authn func() (context.Context, string, error), refuse func(http.ResponseWriter, *http.Request, string, error),
+	authed func(context.Context)) (ctx context.Context, ok bool) {
 	ip := clientIP(r)
 	if l != nil && !a.ipLimiter.Ready(ip) {
 		rateLimited(w, a.ipLimiter.Wait(ip))
 		return nil, false
 	}
-	ctx, failure, err := a.authenticate(r, queryToken, kinds)
+	ctx, failure, err := authn()
 	if failure != "" {
 		if l != nil {
 			a.ipLimiter.Charge(ip)
 		}
-		a.refuseToken(w, r, failure, err)
+		refuse(w, r, failure, err)
 		return nil, false
 	}
 	if authed != nil {
@@ -613,7 +641,8 @@ func (a *API) mediaCrossOrigin(ctx context.Context, w http.ResponseWriter) {
 }
 
 // mediaHandler marks a route wrapped in mediaAuth (requireMediaAuth,
-// requireBookMediaAuth or requireFeedAuth), so rateLimit can tell media from the
+// requireBookMediaAuth or requireFeedAuth) or the OPDS covers'
+// requireOPDSAuth, so rateLimit can tell media from the
 // general API by the handler the mux picks for a request.
 type mediaHandler struct{ http.Handler }
 
@@ -687,12 +716,17 @@ func (a *API) refuseToken(w http.ResponseWriter, r *http.Request, failure string
 	writeError(w, http.StatusServiceUnavailable, "could not check the token, try again")
 }
 
-// requestPresence is what a request says about its device: its address and app
-// (X-AudioSilo-Client), recorded on the token for the admin console's devices and
-// sessions.
+// requestPresence is what a request says about its device: its address, its app
+// (X-AudioSilo-Client) and the gated content kinds it can show
+// (X-AudioSilo-Accepts, nil when it didn't say), recorded on the token for the
+// admin console's devices and sessions, and for the requests that can't send a
+// header (a stream's ?token=).
 func requestPresence(r *http.Request) auth.Presence {
 	p := auth.Presence{IP: clientIP(r)}
 	p.Client, _ = auth.ParseClient(r.Header.Get(auth.ClientHeader))
+	if accepts, ok := auth.ParseAccepts(r.Header.Values(auth.AcceptsHeader)); ok {
+		p.Accepts = &accepts
+	}
 	return p
 }
 

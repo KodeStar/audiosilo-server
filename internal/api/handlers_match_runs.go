@@ -235,12 +235,6 @@ func (a *API) handleApplyMatchRun(w http.ResponseWriter, r *http.Request) {
 	}
 	started, err := a.matchRuns.Apply(r.Context(), a.baseCtx, run.ID, opts)
 	switch {
-	case errors.Is(err, matchrun.ErrBusy):
-		writeErrorCode(w, http.StatusConflict, codeMatchRunBusy, "a match run is already working")
-		return
-	case errors.Is(err, catalog.ErrNotFound): // cleared since matchRunFor loaded it
-		writeError(w, http.StatusNotFound, "no such match run")
-		return
 	case writeApplyRefusal(w, run, err):
 		return
 	case err != nil:
@@ -259,20 +253,17 @@ func (a *API) handleApplyMatchRun(w http.ResponseWriter, r *http.Request) {
 // body: the run with apply_count, the items that apply would take
 // (matchrun.Runner.PreviewApply: a run stuck marked working settled first, as
 // an apply settles it, then the selection Apply reads), changing nothing else.
-// It refuses what an apply refuses (matchrun.CheckApply: 409
-// match_run_not_ready, 400 for a scope the run's mode doesn't take); 404 for a
-// run that isn't there.
+// It refuses what an apply refuses (409 match_run_busy while a run is working;
+// matchrun.CheckApply: 409 match_run_not_ready, 400 for a scope the run's mode
+// doesn't take); 404 for a run that isn't there.
 func (a *API) handlePreviewMatchRun(w http.ResponseWriter, r *http.Request) {
 	run, opts := a.readApplyRequest(w, r)
 	if run == nil {
 		return
 	}
-	run, count, err := a.matchRuns.PreviewApply(r.Context(), run.ID, opts)
+	now, count, err := a.matchRuns.PreviewApply(r.Context(), run.ID, opts)
 	switch {
-	case errors.Is(err, catalog.ErrNotFound): // cleared since matchRunFor loaded it
-		writeError(w, http.StatusNotFound, "no such match run")
-		return
-	case run != nil && writeApplyRefusal(w, run, err):
+	case writeApplyRefusal(w, run, err):
 		return
 	case err != nil:
 		a.writeCatalogError(w, err, "count match apply failed", "could not count selected books")
@@ -281,14 +272,20 @@ func (a *API) handlePreviewMatchRun(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, struct {
 		*catalog.MatchRun
 		ApplyCount int `json:"apply_count"`
-	}{run, count})
+	}{now, count})
 }
 
-// writeApplyRefusal answers matchrun.CheckApply's refusals (409
-// match_run_not_ready, 400 for a scope run's mode doesn't take), reporting
-// whether err was one.
+// writeApplyRefusal answers what an apply and its preview refuse (409
+// match_run_busy while a run is working; 404 for a run cleared since
+// matchRunFor loaded it; matchrun.CheckApply's 409 match_run_not_ready, 400 for
+// a scope run's mode doesn't take), reporting whether err was one. run is the
+// run as the request read it.
 func writeApplyRefusal(w http.ResponseWriter, run *catalog.MatchRun, err error) bool {
 	switch {
+	case errors.Is(err, matchrun.ErrBusy):
+		writeErrorCode(w, http.StatusConflict, codeMatchRunBusy, "a match run is already working")
+	case errors.Is(err, catalog.ErrNotFound):
+		writeError(w, http.StatusNotFound, "no such match run")
 	case errors.Is(err, matchrun.ErrScope):
 		writeError(w, http.StatusBadRequest, "scope must be one of "+strings.Join(matchrun.ScopesFor(run.Mode), ", "))
 	case errors.Is(err, catalog.ErrRunNotReady):

@@ -16,7 +16,6 @@ import (
 	"github.com/kodestar/audiosilo-server/internal/media"
 	"github.com/kodestar/audiosilo-server/internal/metadata"
 	"github.com/kodestar/audiosilo-server/internal/names"
-	"github.com/kodestar/audiosilo-server/pkg/match"
 )
 
 // The admin catalog: the queries behind the console's Library screens. Admin-only
@@ -118,8 +117,9 @@ type AdminBook struct {
 	// community; omitted when automatic), so a list can say why a book's
 	// chapters can't be detected: a found list stands in only with no choice.
 	ChapterChoice string `json:"chapter_choice,omitempty"`
-	// Ebook is the book's ebook (Book.Ebook: books.ebook_path and ebook_size),
-	// for the book page's Files; omitted when it has none.
+	// Ebook is the book's ebook (Book.Ebook: its real ebook, else the EPUB made
+	// from its narration, source "transcript"), for the book page's Files and
+	// the hero's label; omitted when it has none.
 	Ebook *Ebook `json:"ebook,omitempty"`
 	// Readalong is Book.readalong, set by the api on the book page's detail
 	// only (never a list row); omitted with no ebook or no valid map.
@@ -255,7 +255,7 @@ var adminBookCols = `b.id, b.library_id, l.name, b.rel_path, b.is_folder, b.titl
 	b.asin, b.isbn, ` + matchedExpr + `, ` + editedExpr + `, ` + editedFieldsExpr + `, ` + hasCoverExpr + `, ` + directPlayableExpr + `,
 	b.scan_error, b.scan_error_file, b.scan_error_detail, COALESCE(b.suspect_parts, 0), ` +
 	chaptersSourceExpr + `, ` + chaptersCheckExpr + `, ` + chapterChoiceExpr + `, b.cover_art, b.cover_color,
-	b.publisher, b.language, b.abridged, b.genres, b.tags, b.ebook_path, b.ebook_size`
+	b.publisher, b.language, b.abridged, b.genres, b.tags, b.ebook_path, b.ebook_size, b.narration_ebook_path, b.narration_ebook_size`
 
 // scanAdminBook reads one row of adminBookCols into b.
 func scanAdminBook(rows *sql.Rows, b *AdminBook) error {
@@ -292,16 +292,18 @@ func creditFilter(prefix, field, value string) (string, []any) {
 // columns: Authors and Narrators from Author and Narrator, SeriesList from the
 // series columns and Genres and Tags from theirs (never nil, so the wire carries
 // [] for none), CoverColor, when the stored colour is for the current art,
-// CoverVersion from the art, and Ebook from the stored ebook columns.
+// CoverVersion from the art, and Ebook from the stored ebook columns (an admin
+// sees a narration EPUB whatever its client: effectiveEbook).
 func adminBookDest(b *AdminBook) (dest []any, finish func()) {
-	var art, color, genres, tags, ebookPath string
-	var ebookSize int64
+	var art, color, genres, tags, ebookPath, narrationPath string
+	var ebookSize, narrationSize int64
 	return []any{&b.id, &b.LibraryID, &b.LibraryName, &b.Path, &b.IsFolder, &b.Title, &b.Subtitle, &b.Author,
 			&b.Narrator, &b.Series, &b.SeriesIndex, &b.SeriesIndexEnd, &b.moreSeries, &b.Published, &b.Released, &b.Duration, &b.Format, &b.Codec,
 			&b.Size, &b.AddedAt, &b.CustomCover, &b.ChapterCount, &b.FileCount,
 			&b.ASIN, &b.ISBN, &b.Matched, &b.Edited, &b.EditedFields, &b.HasCover, &b.DirectPlayable,
 			&b.ScanError, &b.ScanErrorFile, &b.ScanErrorDetail, &b.SuspectParts, &b.ChaptersSource, &b.ChaptersCheck,
-			&b.ChapterChoice, &art, &color, &b.Publisher, &b.Language, &b.Abridged, &genres, &tags, &ebookPath, &ebookSize},
+			&b.ChapterChoice, &art, &color, &b.Publisher, &b.Language, &b.Abridged, &genres, &tags, &ebookPath, &ebookSize,
+			&narrationPath, &narrationSize},
 		func() {
 			if IsProbeTimeout(b.ScanError, b.ScanErrorDetail) {
 				b.ScanErrorCode = ProblemProbeTimeout
@@ -313,7 +315,7 @@ func adminBookDest(b *AdminBook) (dest []any, finish func()) {
 			b.SeriesList = SeriesList(SeriesRef{Name: b.Series, Position: b.SeriesIndex, PositionEnd: b.SeriesIndexEnd}, b.moreSeries)
 			b.CoverColor, _ = storedCoverColor(art, color)
 			b.CoverVersion = CoverVersion(art)
-			b.Ebook = ebookOf(ebookPath, ebookSize)
+			b.Ebook = effectiveEbook(ebookPath, ebookSize, narrationPath, narrationSize, true)
 		}
 }
 
@@ -510,6 +512,16 @@ func directed(keys []sortKey, desc bool) []sortKey {
 		out[i] = k
 	}
 	return out
+}
+
+// orderSQL is keys as an ascending ORDER BY list (a read that orders as an
+// admin list does, with no cursor).
+func orderSQL(keys []sortKey) string {
+	exprs := make([]string, len(keys))
+	for i, k := range keys {
+		exprs[i] = k.expr
+	}
+	return strings.Join(exprs, ", ")
 }
 
 var (
@@ -925,14 +937,28 @@ func aggregateScope(libraryID int64, scope *Scope) (string, []any) {
 // either. The merge suggestions stay over whole credits, since a merge rewrites
 // the whole field of every book carrying a spelling.
 func (c *Catalog) People(ctx context.Context, field string, libraryID int64, scope *Scope) (*PeopleAggregate, error) {
-	q, ok := peopleQueries[field]
-	if !ok {
-		return nil, fmt.Errorf("unknown people field %q", field)
-	}
 	frag, fargs := aggregateScope(libraryID, scope)
-	rows, err := c.db.QueryContext(ctx, fmt.Sprintf(q, frag), fargs...)
+	out, credits, err := c.people(ctx, field, frag, fargs)
 	if err != nil {
 		return nil, err
+	}
+	slices.SortFunc(credits, byNameFold)
+	out.Suggestions = mergeSuggestions(credits)
+	return out, nil
+}
+
+// people is People over the books frag (a WHERE fragment over the bare books
+// table, with its fargs) selects: aggregateScope's, or the OPDS feeds'
+// ebookScope. It returns the whole credits naming someone too, for People's
+// merge suggestions, and leaves out.Suggestions empty.
+func (c *Catalog) people(ctx context.Context, field, frag string, fargs []any) (*PeopleAggregate, []PersonCount, error) {
+	q, ok := peopleQueries[field]
+	if !ok {
+		return nil, nil, fmt.Errorf("unknown people field %q", field)
+	}
+	rows, err := c.db.QueryContext(ctx, fmt.Sprintf(q, frag), fargs...)
+	if err != nil {
+		return nil, nil, err
 	}
 	defer rows.Close()
 	out := &PeopleAggregate{People: []PersonCount{}, Suggestions: []MergeSuggestion{}}
@@ -940,7 +966,7 @@ func (c *Catalog) People(ctx context.Context, field string, libraryID int64, sco
 	for rows.Next() {
 		var p PersonCount
 		if err := rows.Scan(&p.Name, &p.Books, &p.Duration); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		out.Books += p.Books
 		// A credit naming nobody (blank, or only joiners such as ",") is unknown,
@@ -952,7 +978,7 @@ func (c *Catalog) People(ctx context.Context, field string, libraryID int64, sco
 		credits = append(credits, p)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	people := map[string]int{} // name -> index in out.People
 	for _, cr := range credits {
@@ -967,12 +993,12 @@ func (c *Catalog) People(ctx context.Context, field string, libraryID int64, sco
 			out.People[i].Duration += cr.Duration
 		}
 	}
-	byName := func(a, b PersonCount) int { return compareFold(a.Name, b.Name) }
-	slices.SortFunc(out.People, byName)
-	slices.SortFunc(credits, byName)
-	out.Suggestions = mergeSuggestions(credits)
-	return out, nil
+	slices.SortFunc(out.People, byNameFold)
+	return out, credits, nil
 }
+
+// byNameFold orders people by name, as compareFold.
+func byNameFold(a, b PersonCount) int { return compareFold(a.Name, b.Name) }
 
 // compareFold orders names case-insensitively, then exactly (so only equal
 // names compare equal).
@@ -982,26 +1008,14 @@ func compareFold(a, b string) int {
 
 func lessFold(a, b string) bool { return compareFold(a, b) < 0 }
 
-// personKey reduces a name to a comparison key: "Surname, Given" is turned round
-// (only when the part before the comma is one word, so "Alexandre Dumas, pere"
-// stays whole), then case, spacing and punctuation are dropped (match.Fold, which
-// keeps the letters of every script), which also equates "J.R.R." with "J. R. R.".
-// "" when no letter or digit is left.
-func personKey(name string) string {
-	if given, surname, ok := names.Reversed(name); ok {
-		name = given + " " + surname
-	}
-	return match.Fold(name)
-}
-
-// mergeSuggestions groups people whose names share a personKey. The suggested
+// mergeSuggestions groups people whose names share a names.PersonKey. The suggested
 // spelling is the one with the most books; on a tie the natural "Given Surname"
 // form beats "Surname, Given", then alphabetical.
 func mergeSuggestions(people []PersonCount) []MergeSuggestion {
 	groups := map[string][]PersonCount{}
 	var order []string
 	for _, p := range people {
-		k := personKey(p.Name)
+		k := names.PersonKey(p.Name)
 		if k == "" {
 			continue
 		}
@@ -1064,21 +1078,34 @@ type SeriesCount struct {
 // author. With memberships a book
 // counts in every series it is in (its more_series too), at its position there;
 // without, only in its main series (what a client that places books by
-// series_index can show).
+// series_index can show). With memberships a book that has no number of its own
+// holds the position its title states (place; nil for none), as the player's
+// series page places it.
 //
 // A series is every spelling with one seriesKey, its counts merged and named by
 // seriesName; a series= filter on that name finds all its books (seriesFilter).
-func (c *Catalog) Series(ctx context.Context, libraryID int64, scope *Scope, memberships bool) ([]SeriesCount, error) {
+func (c *Catalog) Series(ctx context.Context, libraryID int64, scope *Scope, memberships bool, place TitlePlace) ([]SeriesCount, error) {
 	frag, fargs := aggregateScope(libraryID, scope)
+	return c.series(ctx, frag, fargs, memberships, place)
+}
+
+// series is Series over the books frag (a WHERE fragment over the bare books
+// table, with its fargs) selects: aggregateScope's, or the OPDS feeds'
+// ebookScope.
+func (c *Catalog) series(ctx context.Context, frag string, fargs []any, memberships bool, place TitlePlace) ([]SeriesCount, error) {
 	// Without memberships, only main series: the narrower query of the books
 	// that have one, with no list to read.
-	q := `SELECT series, author, series_index, series_index_end, '[]', duration, ` + matchedExpr + ` FROM books b
-		  WHERE series <> '' AND %s`
+	q := `SELECT series, author, series_index, series_index_end, '[]', duration, ` + matchedExpr + `, '' FROM books b
+		  WHERE series <> '' AND ` + frag
 	if memberships {
-		q = `SELECT series, author, series_index, series_index_end, more_series, duration, ` + matchedExpr + ` FROM books b
-		  WHERE (series <> '' OR more_series <> '[]') AND %s`
+		titleCol := `''` // the title place reads: never of a book whose number an admin cleared
+		if place != nil {
+			titleCol = `CASE WHEN series_index <= 0 AND ` + titleSaysBook("b") + ` AND NOT (` + unnumberedExpr("b") + `) THEN title ELSE '' END`
+		}
+		q = `SELECT series, author, series_index, series_index_end, more_series, duration, ` + matchedExpr + `, ` + titleCol + ` FROM books b
+		  WHERE (series <> '' OR more_series <> '[]') AND ` + frag
 	}
-	rows, err := c.db.QueryContext(ctx, fmt.Sprintf(q, frag), fargs...)
+	rows, err := c.db.QueryContext(ctx, q, fargs...)
 	if err != nil {
 		return nil, err
 	}
@@ -1090,14 +1117,20 @@ func (c *Catalog) Series(ctx context.Context, libraryID int64, scope *Scope, mem
 		spellings map[string]spelling
 	}
 	bySeries := map[string]*acc{}
+	var titled Book // what place reads of a row, one for them all
 	for rows.Next() {
-		var series, author, more string
+		var series, author, more, title string
 		var idx, idxEnd, dur float64
 		var matched bool
-		if err := rows.Scan(&series, &author, &idx, &idxEnd, &more, &dur, &matched); err != nil {
+		if err := rows.Scan(&series, &author, &idx, &idxEnd, &more, &dur, &matched, &title); err != nil {
 			return nil, err
 		}
-		for i, s := range SeriesList(SeriesRef{Name: series, Position: idx, PositionEnd: idxEnd}, more) { // each series once
+		list := SeriesList(SeriesRef{Name: series, Position: idx, PositionEnd: idxEnd}, more) // each series once
+		if title != "" && len(list) == 1 && list[0].Position <= 0 {
+			titled.Title, titled.SeriesList = title, list
+			list[0].Position, list[0].PositionEnd = place(&titled)
+		}
+		for i, s := range list {
 			k := seriesKey(s.Name)
 			a := bySeries[k]
 			if a == nil {

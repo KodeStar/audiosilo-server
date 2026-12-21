@@ -26,7 +26,8 @@ var (
 // ErrCoverSuperseded marks a conditional cover write (SetCoverIf) whose book is no
 // longer the one the cover was planned for: it has a cover now (an upload, or art
 // a scan found), or another community match, ASIN or ISBN (a match accepted by
-// hand, an Unlink made while the cover was fetched). Nothing is written.
+// hand, an Unlink made while the cover was fetched); for SetCoverIfVersion, a
+// cover other than the one the caller saw. Nothing is written.
 var ErrCoverSuperseded = errors.New("the book changed since its cover was planned")
 
 // CoverExpect is the book a match run planned a community cover for: its
@@ -63,6 +64,44 @@ func (c *Catalog) SetCover(ctx context.Context, libraryID int64, path string, da
 // a while, and must never put a community cover over an admin's upload or art
 // found meanwhile, or onto a book matched again or unlinked meanwhile.
 func (c *Catalog) SetCoverIf(ctx context.Context, libraryID int64, path string, data []byte, userID int64, source string, expect *CoverExpect) error {
+	return c.setCover(ctx, libraryID, path, data, userID, source, func(tx *sql.Tx, path string) error {
+		if expect != nil {
+			return coverExpected(ctx, tx, libraryID, path, *expect)
+		}
+		_, err := bookIDByPath(ctx, tx, libraryID, path)
+		return err
+	})
+}
+
+// SetCoverIfVersion is SetCover, written only while the book's cover is still
+// the one at version (its Book.CoverVersion, which a book with no cover has
+// too): checked in the write's own transaction, ErrCoverSuperseded, writing
+// nothing, when it isn't.
+// The match dialog's cover tick writes this way with the version its proposal
+// saw (MatchState.CoverVersion), so an admin taking a community cover over
+// whatever the book has never replaces one uploaded, or found by a scan, since.
+func (c *Catalog) SetCoverIfVersion(ctx context.Context, libraryID int64, path string, data []byte, userID int64, source, version string) error {
+	return c.setCover(ctx, libraryID, path, data, userID, source, func(tx *sql.Tx, path string) error {
+		var art string
+		err := tx.QueryRowContext(ctx, `SELECT cover_art FROM books WHERE library_id = ? AND rel_path = ?`,
+			libraryID, path).Scan(&art)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			return ErrNotFound
+		case err != nil:
+			return err
+		case CoverVersion(art) != version:
+			return ErrCoverSuperseded
+		}
+		return nil
+	})
+}
+
+// setCover is SetCover's write once check (given the write's transaction and
+// the clean path) has passed: ErrNotFound for no book indexed at the path is
+// check's to return.
+func (c *Catalog) setCover(ctx context.Context, libraryID int64, path string, data []byte, userID int64, source string,
+	check func(tx *sql.Tx, path string) error) error {
 	source, err := normalizeSource(source)
 	if err != nil {
 		return err
@@ -76,11 +115,7 @@ func (c *Catalog) SetCoverIf(ctx context.Context, libraryID int64, path string, 
 	}
 	path = CleanRelPath(path)
 	if err := c.db.WithTx(ctx, "SetCover", func(tx *sql.Tx) error {
-		if expect != nil {
-			if err := coverExpected(ctx, tx, libraryID, path, *expect); err != nil {
-				return err
-			}
-		} else if _, err := bookIDByPath(ctx, tx, libraryID, path); err != nil {
+		if err := check(tx, path); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx,

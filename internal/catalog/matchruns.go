@@ -2,9 +2,13 @@ package catalog
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"maps"
 	"slices"
 	"strings"
 )
@@ -723,15 +727,42 @@ type MatchState struct {
 	ASINUnknown bool
 }
 
+// Basis is the book as a match proposal is planned against it, in a short
+// opaque string: every field's effective value and where it came from (an
+// admin's edit is planned around, a community value over), whether an override
+// holds it, and what the scan says under it (a revert goes back to that, and the
+// series position's revert is planned by it), and its recorded community match.
+// The match dialog sends its proposal's back with Accept (BookEdit.IfBasis), so a
+// book edited since (another tab, another admin, a run's apply, a rescan) is
+// refused rather than written over (server#607). The cover is left out: the
+// dialog's cover goes in before a match accepted alone, and the match's own edit
+// must not read that as a change.
+func (st *MatchState) Basis() string {
+	h := sha256.New()
+	for _, f := range slices.Sorted(maps.Keys(st.Fields)) {
+		fv := st.Fields[f]
+		fmt.Fprintf(h, "%q %q %q %t %q\n", f, fv.Value, fv.Source, fv.Locked, fv.Scanned)
+	}
+	a := st.Anchor
+	fmt.Fprintf(h, "match %q %q %q %q\n", a.WorkID, a.RecordingID, a.OfferedASIN, a.OfferedISBN)
+	return hex.EncodeToString(h.Sum(nil)[:12])
+}
+
 // BookMatchState loads a book's MatchState (ErrNotFound when none is indexed at
 // the path).
 func (c *Catalog) BookMatchState(ctx context.Context, libraryID int64, relPath string) (*MatchState, error) {
+	return bookMatchState(ctx, c.db, libraryID, relPath)
+}
+
+// bookMatchState is BookMatchState through q (an edit's transaction, for its
+// IfBasis check).
+func bookMatchState(ctx context.Context, q querier, libraryID int64, relPath string) (*MatchState, error) {
 	var (
 		id       int64
 		st       MatchState
 		coverArt string
 	)
-	err := c.db.QueryRowContext(ctx,
+	err := q.QueryRowContext(ctx,
 		`SELECT b.id, b.title, b.author, b.duration, b.asin, b.isbn, `+issuePredicates[IssueNoCover]+`, b.cover_art,
 		        COALESCE(bm.work_id, ''), COALESCE(bm.recording_id, ''), COALESCE(bm.how, ''),
 		        COALESCE(bm.offered_asin, ''), COALESCE(bm.offered_isbn, ''), `+asinHeldUnknownExpr+`
@@ -747,7 +778,7 @@ func (c *Catalog) BookMatchState(ctx context.Context, libraryID int64, relPath s
 		return nil, err
 	}
 	st.CoverVersion = CoverVersion(coverArt)
-	l, err := loadLayers(ctx, c.db, id)
+	l, err := loadLayers(ctx, q, id)
 	if err != nil {
 		return nil, err
 	}

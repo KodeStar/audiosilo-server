@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -183,12 +184,14 @@ func TestListWorkIDCacheMiss(t *testing.T) {
 	}
 }
 
-// railEntry is one /meta rail entry's books: its local path ("" = not owned)
-// and its local_others paths.
+// railEntry is one /meta rail entry's books: its local path ("" = not owned;
+// inLibrary's for one outside e.lib) and its local_others paths.
 type railEntry struct {
 	local  string
 	others []string
 }
+
+func inLibrary(lib int64, path string) string { return strconv.FormatInt(lib, 10) + ":" + path }
 
 // railEntries is the main rail's entries off /meta, by work id.
 func railEntries(t *testing.T, e *sagaEnv, path, token string) (entries map[string]railEntry, raw string) {
@@ -213,10 +216,10 @@ func railEntries(t *testing.T, e *sagaEnv, path, token string) (entries map[stri
 	for _, w := range env.Series[0].Works {
 		var en railEntry
 		if w.Local != nil {
-			if w.Local.LibraryID != e.lib.ID {
-				t.Fatalf("local library = %d", w.Local.LibraryID)
-			}
 			en.local = w.Local.Path
+			if w.Local.LibraryID != e.lib.ID {
+				en.local = inLibrary(w.Local.LibraryID, w.Local.Path)
+			}
 		}
 		for _, o := range w.LocalOthers {
 			en.others = append(en.others, o.Path)

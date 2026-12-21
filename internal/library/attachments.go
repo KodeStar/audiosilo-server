@@ -102,9 +102,11 @@ func listAttachments(ctx context.Context, absDir string, timeout time.Duration) 
 }
 
 // absentOK is nil for an error that means the file isn't there (or can't be:
-// a parent that isn't a folder, a name too long for the disk), else err.
+// a parent that isn't a folder, a name too long for the disk), else err: a
+// share that dropped (Windows' ERROR_BAD_NETPATH, which Go also reads as
+// fs.ErrNotExist: metadata.NotExist) says nothing of the file.
 func absentOK(err error) error {
-	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ENAMETOOLONG) {
+	if metadata.NotExist(err) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ENAMETOOLONG) {
 		return nil
 	}
 	return err
@@ -180,6 +182,9 @@ func (s *Scanner) readAttachments(ctx context.Context, lib catalog.Library, b *c
 	}
 	dir, prefix := attachmentsPlace(b)
 	for _, name := range metadata.AttachmentSigNames(sig) {
+		if name == metadata.AttachmentNarrationEbook && lib.Kind == catalog.KindPodcasts {
+			continue // never an episode's ebook: its signature is kept, the file never read
+		}
 		rel := path.Join(dir, metadata.AttachmentsDir, prefix+name)
 		p := absOf(lib, rel)
 		// The read fills a copy: a read given up on may still end later.
@@ -200,6 +205,9 @@ func (s *Scanner) readAttachments(ctx context.Context, lib catalog.Library, b *c
 			continue
 		}
 		files = got
+		if name == metadata.AttachmentNarrationEbook && files.NarrationEbook != nil {
+			files.NarrationEbook.Path = rel
+		}
 	}
 	return files, true
 }
@@ -221,6 +229,8 @@ func readAttachment(files *metadata.AttachmentFiles, name, root, p string) (err 
 		files.Provenance, err = metadata.ReadProvenance(root, p)
 	case metadata.AttachmentReadalong:
 		files.Readalong, err = metadata.ReadReadalong(root, p)
+	case metadata.AttachmentNarrationEbook:
+		files.NarrationEbook, err = metadata.ReadNarrationEbook(root, p)
 	}
 	return err
 }
@@ -243,12 +253,17 @@ type AttachmentsHeld struct {
 	// Readalong: a read-along map whose head checked (Phase 3c; an older
 	// Bridge ignores it).
 	Readalong bool `json:"readalong"`
+	// NarrationEbook: a readable EPUB made from the narration (Phase 3d,
+	// readalong.epub; an older Bridge ignores it).
+	NarrationEbook bool `json:"narration_ebook"`
 }
 
 // RefreshAttachments reads the .audiosilo/ attachments of the indexed book at
 // relPath again and records them, never reading its audio: the Bridge's call
 // once it has written them. A book with a read-along map has its ebook hashed
-// (hashReadalongEbooks) when its digest isn't current. relPath is the book's path, or a path inside it (a
+// (hashReadalongEbooks) when its digest isn't current, and a book's ebook (a
+// narration EPUB just written) its KOReader id when it has none
+// (hashKosyncEbooks). relPath is the book's path, or a path inside it (a
 // part, a disc folder). ErrNotIndexable when no indexed book is there; an error
 // (nothing recorded) when the folder couldn't be listed or a file couldn't be
 // read right now, wrapping the look given up on (metadata.GaveUp: each is
@@ -289,9 +304,12 @@ func (s *Scanner) RefreshAttachments(ctx context.Context, lib catalog.Library, r
 		// at once (a failure is logged and left for GET /readalong to retry).
 		s.hashReadalongEbooks(ctx, lib, book.RelPath)
 	}
+	// A narration EPUB the Bridge just wrote is the book's ebook: its KOReader id.
+	s.hashKosyncEbooks(ctx, lib, book.RelPath)
 	return &AttachmentsRefresh{Path: book.RelPath, Attachments: AttachmentsHeld{Characters: files.Characters != nil,
 		Recaps: files.Recaps != nil, Description: files.Description != nil, Chapters: files.Chapters != nil,
-		Bridge: files.Provenance != nil, Readalong: files.Readalong != nil}}, nil
+		Bridge: files.Provenance != nil, Readalong: files.Readalong != nil,
+		NarrationEbook: files.NarrationEbook != nil}}, nil
 }
 
 // attachmentsOfWalk sets each book's attachments signature from the .audiosilo

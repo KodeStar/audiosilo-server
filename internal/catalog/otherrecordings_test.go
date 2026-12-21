@@ -147,7 +147,7 @@ func TestBookWorkID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	next, _, err := f.c.NextInSeries(f.ctx, f.main.ID, first, Scope{LibraryID: f.main.ID, AllowAll: true})
+	next, _, err := f.c.NextInSeries(f.ctx, f.main.ID, first, Scope{LibraryID: f.main.ID, AllowAll: true}, nil)
 	if err != nil || next == nil || next.RelPath != "Kemper/One" || next.WorkID != "w-one" {
 		t.Fatalf("NextInSeries = %+v, %v", next, err)
 	}
@@ -578,7 +578,7 @@ func TestOtherRecordingsSkipsOwnCopies(t *testing.T) {
 	}
 	me := f.book(t, f.main.ID, "Bray/One")
 	q, args := otherRecordingsQuery(f.all(), me)
-	rows, err := queryRows(f.ctx, f.c.db, scanBookRow, q, args...)
+	rows, err := queryRows(f.ctx, f.c.db, bookRows(f.ctx), q, args...)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -24,6 +24,17 @@ func SeriesKey(name string) string {
 	return strings.ToLower(b.String())
 }
 
+// LooseSeriesKey is SeriesKey of a name give or take a leading article and a
+// trailing "Series", as NormalizeSeries drops them ("The Primal Hunter", "Primal
+// Hunter Series" and "Primal Hunter" share one; "Primal Hunter Chronicles" has
+// its own). What is left keeps every script's letters, where NormalizeSeries
+// keeps ASCII's alone and "Метро 2033" would be any series with a 2033 in it. The
+// second try at finding the community series a local one is, once no name is
+// equal by SeriesKey (meta.SeriesNamed). The admin console's looseSeriesKey.
+func LooseSeriesKey(name string) string {
+	return SeriesKey(dropSeriesSuffix(dropLeadingArticle(name)))
+}
+
 // SameSeries reports whether a and b name one series: the same SeriesKey, so
 // "He Who Fights With Monsters" and "He Who Fights WIth Monsters" are one. A name
 // with no letter or number has no key and is one series only with itself, and a

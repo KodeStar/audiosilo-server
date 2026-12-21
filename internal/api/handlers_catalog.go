@@ -331,7 +331,7 @@ func (a *API) handleAdminSeries(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	series, err := a.cat.Series(r.Context(), libID, nil, true)
+	series, err := a.cat.Series(r.Context(), libID, nil, true, nil)
 	if err != nil {
 		a.writeCatalogError(w, err, "admin series aggregate failed", "could not list series")
 		return
@@ -340,8 +340,11 @@ func (a *API) handleAdminSeries(w http.ResponseWriter, r *http.Request) {
 }
 
 // writeBookError maps an error from a book endpoint: no book at the path is a 404
-// with its code; an Unlink while a match run applies to the book's library is a
-// 409. Everything else goes through writeCatalogError.
+// with its code; an Unlink while a match run applies to the book's library, and
+// a match accept made against the book as it was (catalog.ErrBookChanged, and
+// the dialog's community cover over a cover changed since:
+// catalog.ErrCoverSuperseded), are 409s. Everything else goes through
+// writeCatalogError.
 func (a *API) writeBookError(w http.ResponseWriter, err error, op, genericMsg string, logKV ...any) {
 	if errors.Is(err, catalog.ErrNotFound) {
 		writeErrorCode(w, http.StatusNotFound, codeBookNotFound, "no book is indexed at that path")
@@ -349,6 +352,10 @@ func (a *API) writeBookError(w http.ResponseWriter, err error, op, genericMsg st
 	}
 	if errors.Is(err, catalog.ErrMatchRunBusy) {
 		writeErrorCode(w, http.StatusConflict, codeMatchRunBusy, "a match run is applying to this library; stop it or wait for it to finish before unlinking")
+		return
+	}
+	if errors.Is(err, catalog.ErrBookChanged) || errors.Is(err, catalog.ErrCoverSuperseded) {
+		writeErrorCode(w, http.StatusConflict, codeBookChanged, "the book changed since the proposal was made; check the proposal again")
 		return
 	}
 	a.writeCatalogError(w, err, op, genericMsg, logKV...)
@@ -390,14 +397,35 @@ func (a *API) writeBookPage(w http.ResponseWriter, r *http.Request, lib *catalog
 	d.CommunityCheckFailed = !checking && a.chapterChecks != nil && a.chapterChecks.Failed(ref)
 	b := d.Book
 	d.MatchQuery = meta.SearchPrefill(b.Title, b.Author, b.Series, b.Path, b.IsFolder)
+	if b.Series != "" && b.SeriesIndex == 0 {
+		d.TitlePosition = int(meta.BookPosition(0, b.Title, b.Series, len(b.SeriesList) > 1, d.SeriesUnnumbered))
+	}
+	if d.TitlePosition > 0 && a.placedByWork(r.Context(), lib.ID, d) {
+		d.TitlePosition = 0
+	}
 	if d.CommunityMatch != nil && a.meta != nil {
 		d.CommunityMatch.WebURL = a.meta.WorkURL(d.CommunityMatch.WorkID)
 	}
 	if b.Ebook != nil {
-		d.Book.Readalong = a.readalongOf(r.Context(), lib, b.Path, b.IsFolder, b.Ebook.Path, adminAudioFiles(d))
+		d.Book.Readalong = a.readalongOf(r.Context(), lib, &catalog.Book{RelPath: b.Path, IsFolder: b.IsFolder, Ebook: b.Ebook},
+			adminAudioFiles(d))
 	}
 	a.adminRemuxes(r.Context(), lib, d.Files, warm)
 	writeJSON(w, http.StatusOK, d)
+}
+
+// placedByWork reports whether the book of page d, which its title numbers
+// (TitlePosition), is a work of its community series: by its work id, or its whole
+// title (meta.RailPlaces: "The Lion Mistress: Book 3" is number 7). Players show it
+// at that work's place (/meta's `local`), which clearing the number doesn't move.
+// Only as the upcoming job last read the series (seriesPlaces): the page asks the
+// community service nothing.
+func (a *API) placedByWork(ctx context.Context, libraryID int64, d *catalog.AdminBookDetail) bool {
+	if !a.metadataOn() {
+		return false // no rail to place it
+	}
+	places := a.seriesPlaces(ctx, libraryID, d.Book.Series)
+	return places.Holds(places.Work(d.WorkID, d.Book.Title, float64(d.TitlePosition)))
 }
 
 // adminRemuxes marks the book page's MP3-in-Matroska files while they are
@@ -579,12 +607,16 @@ func (l *editChapterIndexes) UnmarshalJSON(data []byte) (err error) {
 // Unlink's explicitly empty one, and refused (handleAdminEditBook). ASIN and
 // ISBN are the identifiers the match offered, ticked or not (optional; recorded
 // so a refresh never fills one back the admin unticked or reverted: server#330);
-// one the field would refuse is 400 on field "match".
+// one the field would refuse is 400 on field "match". Basis (optional) is the
+// match proposal's (matchrun.BookProposal.Basis): the edit is written only while
+// the book is still as the proposal saw it, else 409 book_changed (server#607);
+// without one (a console tab open across an upgrade) it is written as before.
 type matchRequest struct {
 	WorkID      *string `json:"work_id"`
 	RecordingID string  `json:"recording_id"`
 	ASIN        string  `json:"asin"`
 	ISBN        string  `json:"isbn"`
+	Basis       string  `json:"basis"`
 }
 
 func (m *matchRequest) workID() string {
@@ -603,6 +635,7 @@ func (e editRequest) toEdit(userID int64) catalog.BookEdit {
 	if e.Match != nil {
 		edit.Match = &catalog.MatchAnchor{WorkID: e.Match.workID(), RecordingID: e.Match.RecordingID, How: catalog.MatchHowAccepted,
 			OfferedASIN: e.Match.ASIN, OfferedISBN: e.Match.ISBN}
+		edit.IfBasis = e.Match.Basis
 	}
 	return edit
 }
@@ -655,6 +688,8 @@ func (e editRequest) empty() bool {
 
 // handleAdminEditBook serves PATCH /admin/libraries/{id}/book?path=: set or revert
 // metadata overrides (and chapter titles), then returns the updated book page.
+// A match accept carrying its proposal's basis (matchRequest.Basis) whose book
+// changed since is 409 book_changed, nothing written.
 func (a *API) handleAdminEditBook(w http.ResponseWriter, r *http.Request) {
 	lib, p, status, msg := a.authorizedPath(r)
 	if status != 0 {
@@ -942,7 +977,10 @@ func (a *API) adminMatchCandidates(w http.ResponseWriter, r *http.Request, libra
 // or recording id that isn't one -> 400; no book -> 404 (code book_not_found);
 // the work or recording not found -> 404 (code not_found); upstream down -> 502;
 // otherwise 200, with match_alone (matchrun.BookProposal) saying whether an
-// accept with nothing ticked records the match by itself.
+// accept with nothing ticked records the match by itself, and basis, the book as
+// the proposal saw it, which the accept sends back (matchRequest.Basis), and
+// cover_version, the book's cover as it saw it, which the dialog's cover tick
+// sends back (handleAdminSetCommunityCover).
 func (a *API) handleMatchProposal(w http.ResponseWriter, r *http.Request) {
 	if a.metadataOff(w) {
 		return
@@ -1128,16 +1166,21 @@ func (a *API) handleAdminSetCover(w http.ResponseWriter, r *http.Request) {
 		data = nil
 		err = catalog.ErrCoverTooLarge
 	}
-	a.saveCustomCover(w, r, lib, p, data, err, catalog.SourceEdited)
+	a.saveCustomCover(w, r, lib, p, data, err, catalog.SourceEdited, nil)
 }
 
 // saveCustomCover keeps data as the book's custom cover from source
-// (catalog.SetCover), unless err already says why not, then audits it (bytes and
-// source) and answers.
+// (catalog.SetCover; with a version, catalog.SetCoverIfVersion: only while the
+// book's cover is still that one, else 409 book_changed), unless err already
+// says why not, then audits it (bytes and source) and answers.
 func (a *API) saveCustomCover(w http.ResponseWriter, r *http.Request, lib *catalog.Library, p string,
-	data []byte, err error, source string) {
+	data []byte, err error, source string, version *string) {
 	if err == nil {
-		err = a.cat.SetCover(r.Context(), lib.ID, p, data, userFrom(r.Context()).ID, source)
+		if version != nil {
+			err = a.cat.SetCoverIfVersion(r.Context(), lib.ID, p, data, userFrom(r.Context()).ID, source, *version)
+		} else {
+			err = a.cat.SetCover(r.Context(), lib.ID, p, data, userFrom(r.Context()).ID, source)
+		}
 	}
 	if err != nil {
 		a.writeBookError(w, err, "set cover failed", "could not save the cover", "library", lib.ID, "path", p)

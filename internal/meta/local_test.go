@@ -143,6 +143,178 @@ func TestPlaceLocalOnePerEntryTieOrder(t *testing.T) {
 	}
 }
 
+// A book only its title numbers (LocalBook.Titled) never takes an entry from one
+// whose own index is that number, though the pick would put it first; it comes
+// before an omnibus starting there, as any book at the entry does.
+func TestPlaceLocalTitledAfterIndexed(t *testing.T) {
+	rails := []MetaSeries{named("S", "1", "one@1", "two@2", "three@3")}
+	titled := func(path string, n float64) LocalBook {
+		b := mine(1, path, "S", n, "")
+		b.Titled, b.Started = true, true
+		return b
+	}
+	omnibus := mine(1, "B/2-3", "S", 2, "")
+	omnibus.SeriesIndexEnd = 3
+	books := []LocalBook{titled("A, Book 2", 2), titled("A, Book 3", 3), omnibus, mine(1, "C/3", "S", 3, "")}
+	out := PlaceLocal(rails, "one", MetaLocal{LibraryID: 1, Path: "S/1"}, books)[0].Works
+	if got, want := locals(out), []string{"S/1", "A, Book 2", "C/3"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("locals = %q, want %q", got, want)
+	}
+}
+
+// A book whose whole title is an entry's, number included, is at that entry
+// wherever it sits, never at its title's number (The Eburosi Chronicles holds
+// "The Lion Mistress: Book 3" as 7); of two entries of that title it is the one
+// at the number, else its number places it. A book's own index comes first.
+func TestPlaceLocalWholeTitle(t *testing.T) {
+	lion := "The Lion Mistress: Book 3"
+	entries := func(view MetaSeries, titles ...string) MetaSeries {
+		for i := range view.Works {
+			view.Works[i].Title = titles[i]
+		}
+		return view
+	}
+	eburosi := func() MetaSeries {
+		return entries(named("S", "1", "one@1", "three@3", "lion@7", "extra@"), "One", "The Forever King", lion, "The Dragon Mistress, Book 2")
+	}
+	titled := func(path, title string, n float64) LocalBook {
+		b := mine(1, path, "S", n, "")
+		b.Titled, b.Title = true, title
+		return b
+	}
+	matched := titled("L", lion, 3)
+	matched.WorkID, matched.Matched = "unlisted", true
+	twice := func(three, twin string) MetaSeries {
+		return entries(named("S", "1", "one@1", three, "lion@7", twin), "One", "The Forever King", lion, lion)
+	}
+	for _, tc := range []struct {
+		name  string
+		rail  MetaSeries
+		books []LocalBook
+		want  []string
+	}{
+		{"at its work's entry", eburosi(), []LocalBook{titled("L", "The Lion Mistress (Book 3)", 3)}, []string{"S/1", "", "L", ""}},
+		{"an unnumbered entry too", eburosi(), []LocalBook{titled("D", "The Dragon Mistress, Book 2", 2)}, []string{"S/1", "", "", "D"}},
+		{"after a book numbered there", eburosi(), []LocalBook{titled("L", lion, 3), mine(1, "Seven", "S", 7, "")}, []string{"S/1", "", "Seven", ""}},
+		{"before another title's number", eburosi(), []LocalBook{titled("A", "Saga, Book 7", 7), titled("L", lion, 3)}, []string{"S/1", "", "L", ""}},
+		{"its own index wins", eburosi(), []LocalBook{mine(1, "L", "S", 3, "")}, []string{"S/1", "L", "", ""}},
+		{"matched to another work", eburosi(), []LocalBook{matched}, []string{"S/1", "L", "", ""}},
+		{"not the whole title", eburosi(), []LocalBook{titled("L", "The Lion Mistress: Book 7", 7)}, []string{"S/1", "", "L", ""}},
+		{"two entries, one at the number", twice("four@4", "twin@3"), []LocalBook{titled("L", lion, 3)}, []string{"S/1", "", "", "L"}},
+		{"two entries, neither there", twice("three@3", "twin@9"), []LocalBook{titled("L", lion, 3)}, []string{"S/1", "L", "", ""}},
+		// A number an admin cleared (0) leaves the whole title alone.
+		{"cleared, at its work's entry", eburosi(), []LocalBook{titled("L", lion, 0)}, []string{"S/1", "", "L", ""}},
+		{"cleared, no entry of its title", entries(named("S", "1", "one@1", "three@3", "nought@0", "extra@"), "One", "Three", "Nought", "Extra"),
+			[]LocalBook{titled("L", lion, 0)}, []string{"S/1", "", "", ""}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := PlaceLocal([]MetaSeries{tc.rail}, "one", MetaLocal{LibraryID: 1, Path: "S/1"}, tc.books)[0].Works
+			if got := locals(out); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("locals = %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	// An ordering that lists the work places the book there alone, though the
+	// main view, which doesn't, has it at its number.
+	main := named("S", "1", "one@1", "three@3")
+	main.Orderings = []MetaSeriesOrdering{{Name: "S", Works: entries(named("S", "1", "three@3", "lion@7"), "The Forever King", lion).Works}}
+	out := PlaceLocal([]MetaSeries{main}, "one", MetaLocal{LibraryID: 1, Path: "S/1"}, []LocalBook{titled("L", lion, 3)})[0]
+	if got := locals(out.Works); !reflect.DeepEqual(got, []string{"S/1", "L"}) {
+		t.Errorf("main locals = %q", got)
+	}
+	if got := locals(out.Orderings[0].Works); !reflect.DeepEqual(got, []string{"", "L"}) {
+		t.Errorf("ordering locals = %q", got)
+	}
+
+	// One that lists a second work of that title keeps the book where the main
+	// view has it, not at its number as well.
+	main = entries(named("S", "1", "one@1", "lion@7"), "One", lion)
+	main.Orderings = []MetaSeriesOrdering{{Name: "S", Works: twice("three@3", "twin@9").Works}}
+	out = PlaceLocal([]MetaSeries{main}, "one", MetaLocal{LibraryID: 1, Path: "S/1"}, []LocalBook{titled("L", lion, 3)})[0]
+	if got := locals(out.Orderings[0].Works); !reflect.DeepEqual(got, []string{"S/1", "", "L", ""}) {
+		t.Errorf("ordering with two works locals = %q", got)
+	}
+}
+
+// A book limited to its own author's works (LocalBook.By) is placed by its
+// position, range or whole title only at one of those, and leaves any other entry
+// to the next book; its known work places it whoever that is by.
+func TestPlaceLocalByItsAuthor(t *testing.T) {
+	rail := named("S", "1", "one@1", "two@2", "three@3", "four@4")
+	rail.Works[2].Title = "Bob's: Book 2"
+	for i, author := range []string{"Ann", "Ann", "Bob", "Ann"} {
+		rail.Works[i].Authors = []MetaPersonRef{{Name: author}}
+	}
+	bobs := func(path string, n float64, with func(*LocalBook)) LocalBook {
+		b := mine(2, path, "S", n, "")
+		b.By = func(w MetaSeriesWork) bool { return w.Authors[0].Name == "Bob" }
+		if with != nil {
+			with(&b)
+		}
+		return b
+	}
+	titled := func(title string) func(*LocalBook) {
+		return func(b *LocalBook) { b.Titled, b.Title = true, title }
+	}
+	for _, tc := range []struct {
+		name  string
+		books []LocalBook
+		want  []string
+	}{
+		{"at another's number", []LocalBook{bobs("B", 2, nil)}, []string{"S/1", "", "", ""}},
+		{"at his own", []LocalBook{bobs("B", 3, nil)}, []string{"S/1", "", "B", ""}},
+		{"a range from another's", []LocalBook{bobs("B", 2, func(b *LocalBook) { b.SeriesIndexEnd = 3 })}, []string{"S/1", "", "", ""}},
+		{"the next book holds it", []LocalBook{bobs("B", 2, nil), mine(1, "A", "S", 2, "")}, []string{"S/1", "A", "", ""}},
+		{"his whole title", []LocalBook{bobs("B", 2, titled("Bob's, Book 2"))}, []string{"S/1", "", "B", ""}},
+		{"his known work", []LocalBook{bobs("B", 2, func(b *LocalBook) { b.WorkID = "four" })}, []string{"S/1", "", "", "B"}},
+	} {
+		out := PlaceLocal([]MetaSeries{rail}, "one", MetaLocal{LibraryID: 1, Path: "S/1"}, tc.books)[0].Works
+		if got := locals(out); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: locals = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	rail.Works[2].Authors[0].Name = "Ann" // of that whole title, but hers
+	out := PlaceLocal([]MetaSeries{rail}, "one", MetaLocal{LibraryID: 1, Path: "S/1"}, []LocalBook{bobs("B", 2, titled("Bob's, Book 2"))})[0].Works
+	if got := locals(out); !reflect.DeepEqual(got, []string{"S/1", "", "", ""}) {
+		t.Errorf("another's whole title: locals = %q", got)
+	}
+}
+
+// RailPlaces is where the rail a local series is, by a looser name too, places a
+// book its title numbers: at its work, else at the work of its whole title, as
+// PlaceLocal does, else at its title's number; nowhere at a work with no number.
+func TestRailPlaces(t *testing.T) {
+	rail := named("The Eburosi Chronicles", "1", "one@1", "lion@7", "pair@8-9", "extra@")
+	rail.ID = "eburosi"
+	for i, title := range []string{"One", "The Lion Mistress: Book 3", "Pair", "The Dragon Mistress, Book 2"} {
+		rail.Works[i].Title = title
+	}
+	another := named("Another", "1", "one@5")
+	another.ID = "another"
+	rail.Orderings = []MetaSeriesOrdering{{ID: "chrono", Name: "Eburosi Chronological", Works: named("", "", "one@4").Works}}
+	rails := []MetaSeries{another, rail}
+	for _, tc := range []struct {
+		series, work, title string
+		n, start, end       float64
+	}{
+		{"Eburosi Chronicles", "", "The Lion Mistress (Book 3)", 3, 7, 0},
+		{"Eburosi Chronicles", "", "Saga, Book 3", 3, 3, 0},
+		{"Eburosi Chronicles", "one", "Saga, Book 3", 3, 1, 0},
+		{"Eburosi Chronicles", "pair", "Saga, Book 3", 3, 8, 9},
+		{"Eburosi Chronicles", "unlisted", "Saga, Book 3", 3, 3, 0},
+		{"Eburosi Chronicles", "unlisted", "The Lion Mistress: Book 3", 3, 3, 0}, // known to be another
+		{"Eburosi Chronicles", "", "The Dragon Mistress, Book 2", 2, 0, 0},
+		{"Eburosi Chronological", "one", "Saga, Book 3", 3, 4, 0},
+		{"Elsewhere", "one", "The Lion Mistress: Book 3", 3, 3, 0},
+	} {
+		places := PlacesIn(rails, tc.series)
+		if start, end := places.Place(places.Work(tc.work, tc.title, tc.n), tc.n); start != tc.start || end != tc.end {
+			t.Errorf("%s: %q (%s) = %v-%v, want %v-%v", tc.series, tc.title, tc.work, start, end, tc.start, tc.end)
+		}
+	}
+}
+
 func TestPlaceLocalFoldedSeriesNames(t *testing.T) {
 	rails := []MetaSeries{named("The Expanse", "1", "one@1", "two@2", "three@3")}
 	books := []LocalBook{
@@ -291,6 +463,39 @@ func TestSeriesNames(t *testing.T) {
 	got := SeriesNames([]MetaSeries{r, named("Other", "2")})
 	if want := []string{"Main", "Chronological", "Other"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("SeriesNames = %q, want %q", got, want)
+	}
+}
+
+func TestSeriesAliases(t *testing.T) {
+	t.Parallel()
+	ordered := func(name string, orderings ...string) MetaSeries {
+		r := named(name, "1")
+		r.ID = name
+		for _, o := range orderings {
+			r.Orderings = append(r.Orderings, MetaSeriesOrdering{Name: o})
+		}
+		return r
+	}
+	for _, tc := range []struct {
+		name  string
+		rails []MetaSeries
+		names []string
+		want  map[string][]string
+	}{
+		{"an article", []MetaSeries{ordered("Saga")}, []string{"The Saga"}, map[string][]string{"thesaga": {"saga"}}},
+		{"a trailing Series", []MetaSeries{ordered("The Saga")}, []string{"Saga Series"}, map[string][]string{"sagaseries": {"thesaga"}}},
+		{"an equal name", []MetaSeries{ordered("the  Sága!")}, []string{"The Saga"}, map[string][]string{}},
+		{"an equal name before a loose one", []MetaSeries{ordered("Saga"), ordered("The Saga")}, []string{"The Saga"}, map[string][]string{}},
+		{"an equal ordering before a loose main name", []MetaSeries{ordered("Saga"), ordered("Other", "The Saga")}, []string{"The Saga"}, map[string][]string{}},
+		{"a main name before an ordering", []MetaSeries{ordered("Other", "Saga Series"), ordered("Saga")}, []string{"The Saga"}, map[string][]string{"thesaga": {"saga"}}},
+		{"an ordering alone", []MetaSeries{ordered("Other", "Saga")}, []string{"The Saga"}, map[string][]string{"thesaga": {"saga"}}},
+		{"two rails", []MetaSeries{ordered("Saga"), ordered("Saga Series")}, []string{"The Saga"}, map[string][]string{"thesaga": {"saga", "sagaseries"}}},
+		{"another series", []MetaSeries{ordered("Saga")}, []string{"Saga Chronicles", "!!", ""}, map[string][]string{}},
+		{"another script", []MetaSeries{ordered("Метро 2033")}, []string{"Сталкер 2033"}, map[string][]string{}},
+	} {
+		if got := SeriesAliases(tc.rails, tc.names); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: SeriesAliases(%q) = %v, want %v", tc.name, tc.names, got, tc.want)
+		}
 	}
 }
 

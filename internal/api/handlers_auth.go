@@ -59,6 +59,9 @@ func (a *API) handleServerInfo(w http.ResponseWriter, r *http.Request) {
 		// The rendition kinds GET /stream?rendition= serves (Track W2), [] while
 		// capabilities.renditions is false.
 		"renditions": a.renditionKinds(),
+		// The gated content kinds a client may list in X-AudioSilo-Accepts
+		// (auth.ContentKinds, server#736).
+		"accepts": auth.ContentKinds,
 		"demo": map[string]bool{
 			"enabled": a.config().Demo.Enabled, // clients show a "Try the demo" affordance
 		},
@@ -126,6 +129,7 @@ func (a *API) coreCapabilities(bridgeOn *bridgeInfo) map[string]bool {
 		"meta_bundle":             a.metadataOn(),       // /libraries/{id}/meta?include=previous&spoilers=hide
 		"meta_covers":             a.metadataOn(),       // community covers from this server (GET /libraries/{id}/meta/cover)
 		"other_recordings":        a.metadataOn(),       // other recordings of a work together: Book.work_id, /item other_recordings, /meta local_others
+		"person_portraits":        a.metadataOn(),       // community people's portraits: GET /people/portraits, GET /meta/portrait (?token= works)
 		"browse_people":           true,                 // player browse lists (GET /libraries/{id}/authors|narrators|series, /books?narrator=)
 		"series_memberships":      true,                 // books in several series: memberships=1 on /books?series= and /series, Book.series_list
 		"series_books":            true,                 // the first page of several series' books in one request (GET /libraries/{id}/series/books)
@@ -158,6 +162,8 @@ func (a *API) coreCapabilities(bridgeOn *bridgeInfo) map[string]bool {
 		"renditions":              a.renditionsOn(),     // watch renditions: GET /stream?rendition=, POST/GET /libraries/{id}/renditions; the kinds in the top-level "renditions"
 		"oidc":                    a.oidcOn(),           // Sign in with OpenID Connect: GET /auth/oidc/start; the button's name in auth.oidc
 		"unauthorized_mark":       true,                 // every 401 the server writes carries X-AudioSilo-Unauthorized (headerUnauthorized), so a 401 without it came from a proxy
+		"kosync":                  true,                 // KOReader sync at /kosync with an e-reader token (GET/POST/DELETE /me/reader-tokens)
+		"opds":                    true,                 // the OPDS 1.2 catalog at /opds, an e-reader token as HTTP Basic
 	}
 }
 
@@ -177,11 +183,21 @@ const healthReuse = time.Second
 // (server#217).
 var healthPatterns = []string{"GET /healthz", "GET /api/v1/healthz"}
 
-// healthProbe is the last /healthz database probe and when it ran.
+// healthProbe is the last /healthz database probe, when it ran, and the one
+// under way (nil when none). ping, when set (tests), stands in for the
+// database's.
 type healthProbe struct {
-	mu  sync.Mutex
-	at  time.Time
-	err error
+	mu     sync.Mutex
+	at     time.Time
+	err    error
+	flight *healthFlight
+	ping   func(context.Context) error
+}
+
+// healthFlight is one database probe under way: done closes once err is set.
+type healthFlight struct {
+	done chan struct{}
+	err  error
 }
 
 // handleHealth reports whether the database is reachable for reads. Public and
@@ -199,20 +215,43 @@ func (a *API) handleHealth(w http.ResponseWriter, r *http.Request) {
 
 // probeHealth pings the database, or answers with the last ping when it is
 // under healthReuse old. One ping at a time: callers meanwhile wait for its
-// answer. The ping is detached from the asking request, so a caller that goes
-// away can't leave a failure for the others.
+// answer, each only as long as its own request lasts (server#552: a caller that
+// goes away returns its context's error at once). The ping runs on its own,
+// detached from every asking request under healthTimeout, so a caller that goes
+// away neither cuts it short nor leaves a failure for the others.
 func (a *API) probeHealth(ctx context.Context) error {
 	p := &a.health
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	if time.Since(p.at) < healthReuse {
-		return p.err
+		err := p.err
+		p.mu.Unlock()
+		return err
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), healthTimeout)
-	defer cancel()
-	p.err = a.cat.Ping(ctx)
-	p.at = time.Now()
-	return p.err
+	f := p.flight
+	if f == nil {
+		f = &healthFlight{done: make(chan struct{})}
+		p.flight = f
+		ping := p.ping
+		if ping == nil {
+			ping = a.cat.Ping
+		}
+		go func() {
+			pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), healthTimeout)
+			defer cancel()
+			f.err = ping(pctx)
+			p.mu.Lock()
+			p.err, p.at, p.flight = f.err, time.Now(), nil
+			p.mu.Unlock()
+			close(f.done)
+		}()
+	}
+	p.mu.Unlock()
+	select {
+	case <-f.done:
+		return f.err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // handleRedeem validates an auth code and returns a pairing token plus a QR
@@ -233,6 +272,14 @@ func (a *API) handleRedeem(w http.ResponseWriter, r *http.Request) {
 	}
 	rc, err := a.auth.ResolveAuthCode(r.Context(), req.Code)
 	if err != nil {
+		// A refused code is charged; a database that failed to answer (the
+		// code's read, its account's, an open replay's) is a 500, uncharged, as
+		// at exchange. Only a real code is read past the first, so it takes a
+		// database failure, not a guess, for a 500 to follow one.
+		if !errors.Is(err, auth.ErrInvalidCode) {
+			writeError(w, http.StatusInternalServerError, "could not check the auth code")
+			return
+		}
 		a.redeemLimiter.Fail(ip)
 		writeInviteError(w, err, "invalid or expired auth code")
 		return
@@ -281,12 +328,12 @@ func writeInviteError(w http.ResponseWriter, err error, fallback string) {
 // write the session burns no use and answers 500, uncharged (only a token
 // the lookup found valid reaches that write; a guess is charged unless the
 // database fails to answer its lookup, a 500 that tells it nothing). An
-// invite's device that sent device_id and lost the answer may send the same
-// token and device_id once more within a minute, before it presents the
-// bearer: the original session's bearer is rotated, no use claimed, no
-// sign-in reported again. An older server refuses device_id with 400
-// "pairing_token is required", spending nothing, and the player resends
-// without it.
+// invite's device that sent device_id and lost the answer may send a token of
+// the same invite (the one it used, or one redeemed again) and device_id once
+// more within a minute, before it presents the bearer: the original session's
+// bearer is rotated, no use claimed, no sign-in reported again. An older
+// server refuses device_id with 400 "pairing_token is required", spending
+// nothing, and the player resends without it.
 func (a *API) handleExchange(w http.ResponseWriter, r *http.Request) {
 	ip := clientIP(r)
 	if !allowAttempt(w, a.redeemLimiter, ip) {

@@ -10,6 +10,7 @@ import { Monogram } from '@/components/monogram';
 import { Page } from '@/components/page';
 import { PageHead } from '@/components/page-head';
 import { Pager } from '@/components/pager';
+import { PersonPortrait } from '@/components/person-portrait';
 import { QueryError } from '@/components/query-error';
 import { SearchBox } from '@/components/search-box';
 import { buttonVariants } from '@/components/ui/button';
@@ -25,7 +26,8 @@ import { PEOPLE_PAGE, filterPeople, sortByBooks, sortByDuration } from './people
  * for a merge first (whole credits), then a tile per person a credit names (a
  * co-credit counts for each; authors by books, narrators by hours) that opens
  * the Books list filtered to them, a page of tiles at a time. The search and the
- * page are in the URL, so Back from the Books list returns to them.
+ * page are in the URL, so Back from the Books list returns to them. A person with
+ * a community portrait shows it over their monogram or icon (PersonPortrait).
  */
 export function PeopleScreen({ field }: { field: PersonField }) {
   const { t, i18n } = useTranslation();
@@ -150,11 +152,13 @@ function AuthorTile({ person: p }: { person: PersonCount }) {
     <li className="min-w-0">
       <BooksLink field="author" value={p.name} className="tile items-center rounded-xl text-center">
         <span className="cover-wrap w-full max-w-[148px] rounded-full">
-          <Monogram
-            name={p.name}
-            size={148}
-            className="aspect-square h-auto! w-full! shadow-cover"
-          />
+          <PersonPortrait name={p.name} role="author" size={148}>
+            <Monogram
+              name={p.name}
+              size={148}
+              className="aspect-square h-auto! w-full! shadow-cover"
+            />
+          </PersonPortrait>
         </span>
         <span className="flex w-full min-w-0 flex-col items-center gap-0.5">
           <span className="line-clamp-2 text-[13.5px] leading-[18px] font-semibold [overflow-wrap:anywhere]">
@@ -176,12 +180,14 @@ function NarratorCard({ person: p }: { person: PersonCount }) {
         value={p.name}
         className="flex h-full items-center gap-3.5 rounded-xl border bg-card p-4 text-left transition-colors duration-(--dur-1) hover:border-border-strong md:px-5"
       >
-        <span
-          className="grid size-[46px] shrink-0 place-items-center rounded-full bg-muted text-muted-foreground"
-          aria-hidden="true"
-        >
-          <Mic className="size-5" />
-        </span>
+        <PersonPortrait name={p.name} role="narrator" size={46}>
+          <span
+            className="grid size-[46px] place-items-center rounded-full bg-muted text-muted-foreground"
+            aria-hidden="true"
+          >
+            <Mic className="size-5" />
+          </span>
+        </PersonPortrait>
         <span className="flex min-w-0 flex-col gap-0.5">
           <b className="truncate font-semibold" title={p.name}>
             {p.name}

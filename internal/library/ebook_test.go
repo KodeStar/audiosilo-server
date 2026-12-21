@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"golang.org/x/text/unicode/norm"
+
+	"github.com/kodestar/audiosilo-server/internal/metadata"
 )
 
 // epubBytes is a zip holding the named entries (empty bodies but container.xml's):
@@ -36,6 +38,16 @@ func epubBytes(t *testing.T, names ...string) []byte {
 }
 
 var minimalEpub = []string{"mimetype", "META-INF/container.xml", "content.opf"}
+
+// bookEbook is BookEbook where every look answers.
+func bookEbook(t *testing.T, root, rel string, folder bool) string {
+	t.Helper()
+	got, ok := BookEbook(t.Context(), root, rel, folder, time.Minute)
+	if !ok {
+		t.Errorf("BookEbook(%q): not looked at", rel)
+	}
+	return got
+}
 
 // BookEbook finds what the Bridge's "auto" source reads: the one regular .epub
 // directly in a folder book's folder (never a link, a hidden file, one deeper
@@ -107,7 +119,7 @@ func TestBookEbook(t *testing.T) {
 		{"Author/Missing", true, ""},
 		{"../outside", true, ""},
 	} {
-		if got := BookEbook(root, tc.rel, tc.folder); got != tc.want {
+		if got := bookEbook(t, root, tc.rel, tc.folder); got != tc.want {
 			t.Errorf("BookEbook(%q) = %q, want %q", tc.rel, got, tc.want)
 		}
 	}
@@ -160,7 +172,7 @@ func TestBookEbookReadable(t *testing.T) {
 		{"Folder/Valid", true, "Folder/Valid/Valid.epub"},
 		{"Folder/Mixed", true, ""},
 	} {
-		if got := BookEbook(root, tc.rel, tc.folder); got != tc.want {
+		if got := bookEbook(t, root, tc.rel, tc.folder); got != tc.want {
 			t.Errorf("BookEbook(%q) = %q, want %q", tc.rel, got, tc.want)
 		}
 	}
@@ -179,20 +191,20 @@ func (diskFailing) ReadAt([]byte, int64) (int, error) {
 // changes; the archive's own faults are (false, nil).
 func TestReadableEpubDiskError(t *testing.T) {
 	t.Parallel()
-	if ok, err := readableEpub(diskFailing{}, 4096); ok || err == nil {
-		t.Errorf("a failing disk: readableEpub = %v, %v; want an error", ok, err)
+	if ok, err := metadata.ReadableEpub(diskFailing{}, 4096); ok || err == nil {
+		t.Errorf("a failing disk: ReadableEpub = %v, %v; want an error", ok, err)
 	}
 	for name, body := range map[string][]byte{
 		"not a zip":    []byte(strings.Repeat("x", 64)),
 		"no container": epubBytes(t, "mimetype", "content.opf"),
 	} {
-		if ok, err := readableEpub(bytes.NewReader(body), int64(len(body))); ok || err != nil {
-			t.Errorf("%s: readableEpub = %v, %v; want false, nil", name, ok, err)
+		if ok, err := metadata.ReadableEpub(bytes.NewReader(body), int64(len(body))); ok || err != nil {
+			t.Errorf("%s: ReadableEpub = %v, %v; want false, nil", name, ok, err)
 		}
 	}
 	valid := epubBytes(t, minimalEpub...)
-	if ok, err := readableEpub(bytes.NewReader(valid), int64(len(valid))); !ok || err != nil {
-		t.Errorf("a valid epub: readableEpub = %v, %v; want true, nil", ok, err)
+	if ok, err := metadata.ReadableEpub(bytes.NewReader(valid), int64(len(valid))); !ok || err != nil {
+		t.Errorf("a valid epub: ReadableEpub = %v, %v; want true, nil", ok, err)
 	}
 }
 
@@ -303,10 +315,10 @@ func TestBookEbookUnicodeForms(t *testing.T) {
 	if got := scanned("C/" + nfc + ".m4b"); norm.NFC.String(got) != "C/Café.epub" {
 		t.Errorf("scanned (NFC audio beside NFD epub) = %q, want C/Café.epub in some form", got)
 	}
-	if got := BookEbook(root, "C/"+nfc+".m4b", false); (got != "") != opens(nfc+".epub") {
+	if got := bookEbook(t, root, "C/"+nfc+".m4b", false); (got != "") != opens(nfc+".epub") {
 		t.Errorf("BookEbook(NFC audio beside NFD epub) = %q, want it only where the disk opens %q", got, nfc+".epub")
 	}
-	for _, find := range []func(string) string{onDemand, scanned, func(rel string) string { return BookEbook(root, rel, false) }} {
+	for _, find := range []func(string) string{onDemand, scanned, func(rel string) string { return bookEbook(t, root, rel, false) }} {
 		if got := find("C/Creme.m4b"); got != "" {
 			t.Errorf("Creme's ebook = %q, want none (Crème is another name)", got)
 		}

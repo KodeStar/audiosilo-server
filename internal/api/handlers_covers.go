@@ -212,14 +212,15 @@ func (a *API) handleAdminCovers(w http.ResponseWriter, r *http.Request) {
 // thumbSizes, from the same art, cache and decode bound as POST /admin/covers.
 // The ETag is the art's version and the size, so revalidating an unchanged cover
 // is a 304 with nothing read; a custom cover is revalidated each time (it can be
-// replaced at any moment), file art is fresh for a day like full art.
-func (a *API) handleCoverThumbnail(w http.ResponseWriter, r *http.Request, lib *catalog.Library, path string, scope catalog.Scope) {
+// replaced at any moment), file art is fresh for a day like full art. The
+// book's lookup runs on lr, r under the route's bound (boundLookup: a read the
+// database holds up ends), and the art is read on r.
+func (a *API) handleCoverThumbnail(w http.ResponseWriter, r, lr *http.Request, lib *catalog.Library, path string, scope catalog.Scope) {
 	size, ok := thumbSizeParam(w, r.URL.Query().Get("size"))
 	if !ok {
 		return
 	}
-	ctx := r.Context()
-	sources, err := a.cat.CoverSources(ctx, lib.ID, []string{path})
+	sources, err := a.cat.CoverSources(lr.Context(), lib.ID, []string{path})
 	if err != nil {
 		a.writeCatalogError(w, err, "cover sources failed", "could not load cover", "library", lib.ID, "path", path)
 		return
@@ -228,17 +229,18 @@ func (a *API) handleCoverThumbnail(w http.ResponseWriter, r *http.Request, lib *
 	if !ok {
 		// No book indexed at the path itself: a part path, a disc folder, or a
 		// book not indexed yet.
-		book, found := a.bookAt(w, r, lib, scope, path, "no cover", "could not load cover")
+		book, found := a.bookAt(w, lr, lib, scope, path, "no cover", "could not load cover")
 		if !found {
 			return
 		}
 		path = book.RelPath
-		if sources, err = a.cat.CoverSources(ctx, lib.ID, []string{path}); err != nil {
+		if sources, err = a.cat.CoverSources(lr.Context(), lib.ID, []string{path}); err != nil {
 			a.writeCatalogError(w, err, "cover sources failed", "could not load cover", "library", lib.ID, "path", path)
 			return
 		}
 		src, ok = sources[path]
 	}
+	ctx := r.Context()
 	var art *artSource
 	if ok {
 		art = a.coverArt(ctx, lib, path, src)
@@ -341,7 +343,7 @@ func thumbKey(libraryID int64, path string, size int, version string) string {
 func (a *API) colorRecord(libraryID int64, path string, src catalog.CoverSource, art *artSource, jpg []byte) *catalog.CoverColorRecord {
 	palette, err := media.PaletteOf(jpg)
 	if err != nil {
-		a.log.Debug("cover palette failed", "err", err, "library", libraryID, "path", path)
+		a.logUndecodable("cover palette failed", err, "library", libraryID, "path", path)
 		return nil
 	}
 	return &catalog.CoverColorRecord{LibraryID: libraryID, Path: path, Art: src.Art, Version: art.version, Color: palette}
@@ -421,13 +423,25 @@ func (a *API) decodeThumbnail(ctx context.Context, thumb func([]byte, int) ([]by
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
+	defer func() { <-a.thumbSem }() // deferred: a panic gives the slot back too
 	jpg, err := thumb(raw, size)
-	<-a.thumbSem
 	if err != nil {
-		a.log.Debug("cover thumbnail failed", append([]any{"err", err}, logArgs...)...)
+		a.logUndecodable("cover thumbnail failed", err, logArgs...)
 		return nil, nil
 	}
 	return jpg, nil
+}
+
+// logUndecodable logs art that couldn't be decoded, at debug: damaged covers
+// are common. A decoder's panic is a bug, so an error with its stack.
+func (a *API) logUndecodable(msg string, err error, logArgs ...any) {
+	args := append([]any{"err", err}, logArgs...)
+	var p *media.DecodePanicError
+	if errors.As(err, &p) {
+		a.log.Error(msg, append(args, "stack", string(p.Stack))...)
+		return
+	}
+	a.log.Debug(msg, args...)
 }
 
 // jpegDataURL is a JPEG as the data: URL the console shows it by.

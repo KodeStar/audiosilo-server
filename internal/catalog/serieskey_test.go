@@ -81,7 +81,7 @@ func TestSeriesSpellingsAggregate(t *testing.T) {
 	t.Parallel()
 	c, ctx, lib := seedMonsters(t)
 	for _, memberships := range []bool{false, true} {
-		got, err := c.Series(ctx, lib, nil, memberships)
+		got, err := c.Series(ctx, lib, nil, memberships, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -196,12 +196,12 @@ func TestSeriesSpellingsNext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	next, numbered, err := c.NextInSeries(ctx, lib, four, Scope{LibraryID: lib, AllowAll: true})
+	next, numbered, err := c.NextInSeries(ctx, lib, four, Scope{LibraryID: lib, AllowAll: true}, nil)
 	if err != nil || next == nil || next.RelPath != monsterPath(5) || !numbered {
 		t.Fatalf("next after #4 = %+v, %v, %v", next, numbered, err)
 	}
 	two, _ := c.GetBookByPath(ctx, lib, monsterPath(2))
-	if next, _, _ := c.NextInSeries(ctx, lib, two, Scope{LibraryID: lib, AllowAll: true}); next == nil || next.RelPath != monsterPath(3) {
+	if next, _, _ := c.NextInSeries(ctx, lib, two, Scope{LibraryID: lib, AllowAll: true}, nil); next == nil || next.RelPath != monsterPath(3) {
 		t.Fatalf("next after #2 (With) = %+v, want #3 (WIth)", next)
 	}
 }
@@ -338,7 +338,7 @@ func TestKeySeries(t *testing.T) {
 		t.Errorf("keyed list positions = %v, want [1]", positions)
 	}
 	two, _ := c.GetBookByPath(ctx, lib, monsterPath(2))
-	if next, _, _ := c.NextInSeries(ctx, lib, two, *scope); next == nil || next.RelPath != monsterPath(3) {
+	if next, _, _ := c.NextInSeries(ctx, lib, two, *scope, nil); next == nil || next.RelPath != monsterPath(3) {
 		t.Errorf("next after #2 = %+v, want #3", next)
 	}
 }
@@ -492,7 +492,7 @@ func TestSeriesKeyScale(t *testing.T) {
 		book, err = s.c.GetBookByPath(s.ctx, s.lib, fmt.Sprint("B/", s.mid*25+1)) // #2 in the middle series
 		return err
 	}, func(s *seriesScale) error {
-		next, _, err := s.c.NextInSeries(s.ctx, s.lib, book, *s.scope)
+		next, _, err := s.c.NextInSeries(s.ctx, s.lib, book, *s.scope, byTitle)
 		if err == nil && (next == nil || next.SeriesIndex != 3) {
 			err = fmt.Errorf("next = %+v", next)
 		}

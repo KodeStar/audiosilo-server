@@ -1,8 +1,10 @@
 // Package names reads the people in the catalogue's single Author and Narrator
 // strings: which names a credit holds (Split), whether a name is written
-// "Surname, Given" (Reversed), and the key a credit sorts by surname first
-// (SortKey). Tag data is messy, so every rule here is deliberately shy: a wrong
-// split invents a person, a wrong surname misfiles one.
+// "Surname, Given" (Reversed), the key two spellings of one name share
+// (PersonKey), the key a name is matched to a community person's by (MatchKey),
+// and the key a credit sorts by surname first (SortKey). Tag data
+// is messy, so every rule here is deliberately shy: a wrong split invents a
+// person, a wrong surname misfiles one.
 package names
 
 import (
@@ -88,9 +90,39 @@ func Reversed(name string) (given, surname string, ok bool) {
 	return a, b, true
 }
 
+// PersonKey reduces a name to a comparison key: "Surname, Given" is turned round
+// (only when the part before the comma is one word, so "Alexandre Dumas, pere"
+// stays whole), then case, spacing and punctuation are dropped (match.Fold, which
+// keeps the letters of every script), which also equates "J.R.R." with "J. R. R.".
+// "" when no letter or digit is left.
+func PersonKey(name string) string {
+	if given, surname, ok := Reversed(name); ok {
+		name = given + " " + surname
+	}
+	return match.Fold(name)
+}
+
+// MatchKey is the key a name is matched to a community person's by: compatibility
+// forms, accents, case, spacing and punctuation dropped (match.SeriesKey: NFKD,
+// every letter and number kept, lowercase), so "Zoë  Kravitz", "ZOE KRAVITZ" and
+// "Zoe Kravitz" share one and "J.R.R." matches "J. R. R.". Unlike PersonKey it
+// does not turn "Surname, Given" round: only names written alike match. "" when
+// no letter or number is left.
+func MatchKey(name string) string { return match.SeriesKey(name) }
+
 // suffixes trail a name without being its surname ("Martin Luther King Jr").
 var suffixes = map[string]bool{
 	"jr": true, "sr": true, "ii": true, "iii": true, "iv": true, "phd": true, "md": true,
+}
+
+// WithoutSuffix is name without a suffix after its last comma: no part of the
+// surname or the given names, so it doesn't stop a "Surname, Given" read
+// (Reversed) of "King, Martin Luther, Jr.".
+func WithoutSuffix(name string) string {
+	if i := strings.LastIndex(name, ","); i >= 0 && suffixes[match.Fold(name[i+1:])] {
+		return strings.TrimSpace(name[:i])
+	}
+	return name
 }
 
 // particles join the word after them in a surname ("Ursula K. Le Guin" files
@@ -113,12 +145,7 @@ func SortKey(credit string) string {
 	if len(people) == 0 {
 		return ""
 	}
-	name := people[0]
-	// A suffix after a second comma ("King, Martin Luther, Jr.") is no part of
-	// the surname or the given names, so it doesn't stop a "Surname, Given" read.
-	if i := strings.LastIndex(name, ","); i >= 0 && suffixes[match.Fold(name[i+1:])] {
-		name = strings.TrimSpace(name[:i])
-	}
+	name := WithoutSuffix(people[0])
 	if given, surname, ok := Reversed(name); ok {
 		return match.Fold(surname) + " " + match.Fold(given)
 	}
