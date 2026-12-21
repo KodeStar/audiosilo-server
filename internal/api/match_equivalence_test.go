@@ -179,3 +179,50 @@ func TestMatchDialogAcceptEqualsRunApply(t *testing.T) {
 		t.Fatalf("written = %+v, match %+v", f, got.Anchor)
 	}
 }
+
+func TestMatchDialogKeepsCataloguedAlternateTitle(t *testing.T) {
+	t.Parallel()
+	const workID = "harry-potter-and-the-philosophers-stone"
+	const recordingID = "adeel-akhtar-2025-sorcerers-stone"
+	const asin = "B0F14RPXHR"
+	const title = "Harry Potter and the Sorcerer’s Stone (Full-Cast Edition)"
+	const canonical = "Harry Potter and the Philosopher's Stone"
+	const path = "J.K. Rowling/Book 1"
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/works/match", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"results":[{"kind":"work","id":"` + workID + `","recording_id":"` + recordingID + `","score":100,"reasons":{"identifier":"asin"}}]}`))
+	})
+	mux.HandleFunc("GET /api/v1/works/"+workID, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"id":"` + workID + `","title":"` + canonical + `",
+			"alternate_titles":["Harry Potter and the Sorcerer's Stone"],
+			"authors":[{"id":"j-k-rowling","name":"J.K. Rowling"}],
+			"recordings":[{"id":"` + recordingID + `","publisher":"Audible Studios","asin":[{"region":"us","asin":"` + asin + `"}]}]}`))
+	})
+	upstream := httptest.NewServer(mux)
+	t.Cleanup(upstream.Close)
+	e := newTestEnvWith(t, func(c *config.Config) {
+		c.Metadata.Enabled, c.Metadata.BaseURL, c.Metadata.Region = true, upstream.URL, "us"
+	})
+	admin, _, _ := adminAndMember(t, e)
+	ctx := context.Background()
+	lib, err := e.cat.CreateLibrary(ctx, catalog.Library{Name: "Main", Root: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.cat.UpsertBook(ctx, &catalog.Book{LibraryID: lib.ID, RelPath: path, IsFolder: true,
+		Title: title, Author: "J.K. Rowling", TagASIN: asin, AddedAt: "2025-11-04"}); err != nil {
+		t.Fatal(err)
+	}
+	params := url.Values{"library_id": {strconv.FormatInt(lib.ID, 10)}, "path": {path},
+		"work_id": {workID}, "recording_id": {recordingID}, "asin": {asin}}
+	resp, body := e.do(t, "GET", "/api/v1/admin/books/match-proposal?"+params.Encode(), admin, "")
+	var proposal matchrun.BookProposal
+	if err := json.Unmarshal([]byte(body), &proposal); err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("proposal = %d %s, error %v", resp.StatusCode, body, err)
+	}
+	if _, replacesTitle := proposal.Set[catalog.FieldTitle]; replacesTitle || proposal.Values[catalog.FieldTitle] != canonical ||
+		proposal.RecordingID != recordingID || proposal.Set[catalog.FieldPublisher] != "Audible Studios" {
+		t.Fatalf("proposal should keep the local title by default and offer the selected recording's publisher: %s", body)
+	}
+}

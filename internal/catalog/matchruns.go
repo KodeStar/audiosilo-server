@@ -131,12 +131,13 @@ type MatchRun struct {
 // recording it is, how to show it, and the value it has for each overridable
 // field (in stored form; a field it has nothing for is absent).
 type MatchProposal struct {
-	WorkID      string `json:"work_id,omitempty"`
-	RecordingID string `json:"recording_id,omitempty"`
-	Title       string `json:"title,omitempty"`
-	Authors     string `json:"authors,omitempty"`
-	Narrators   string `json:"narrators,omitempty"`
-	RuntimeMin  int    `json:"runtime_min,omitempty"`
+	WorkID          string   `json:"work_id,omitempty"`
+	RecordingID     string   `json:"recording_id,omitempty"`
+	Title           string   `json:"title,omitempty"`
+	AlternateTitles []string `json:"alternate_titles,omitempty"`
+	Authors         string   `json:"authors,omitempty"`
+	Narrators       string   `json:"narrators,omitempty"`
+	RuntimeMin      int      `json:"runtime_min,omitempty"`
 	// LengthTolerance is the fractional difference allowed when the run held
 	// this recording for its length. The review compares it to the current files.
 	LengthTolerance float64 `json:"length_tolerance,omitempty"`
