@@ -83,6 +83,8 @@ const (
 	// read's end), so a first run over a large library is a few commits that
 	// move the content generation a few times, not once a person.
 	flushEvery = 250
+	// flushTimeout bounds the write of what a run read once the run has ended.
+	flushTimeout = 10 * time.Second
 )
 
 // errSwitchedOff ends a run metadata was switched off during.
@@ -236,6 +238,15 @@ func (b *batch[V]) flush(ctx context.Context) error {
 	return err
 }
 
+// flushLeft writes the rows a read ended with, whatever ended it: on a ctx the
+// run's end doesn't cancel (metadata switched off, the server stopping), bounded
+// by flushTimeout, so what was read is kept.
+func (b *batch[V]) flushLeft(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), flushTimeout)
+	defer cancel()
+	return b.flush(ctx)
+}
+
 // workPeople is the people of each work credits name: the stored read while it
 // is under refreshAge, else a new one (kept), else on a failed read the stored
 // one however old. A work the catalogue doesn't have has none. The stored people
@@ -252,7 +263,7 @@ func (r *Runner) workPeople(ctx context.Context, credits []catalog.PersonCredit)
 	out := map[string]*meta.WorkPeople{}
 	streak := pool.NewFailureStreak(maxFailStreak)
 	put := newBatch(r.cat.PutWorkPeople, r.opt.Now)
-	defer func() { err = errors.Join(err, put.flush(ctx)) }() // what was read is kept, a failed run's too
+	defer func() { err = errors.Join(err, put.flushLeft(ctx)) }() // what was read is kept, a failed or cancelled run's too
 	for _, id := range slices.Sorted(maps.Keys(works)) {
 		s, held := stored[id]
 		if held && r.opt.Now().Sub(s.FetchedAt) < refreshAge {
@@ -329,7 +340,7 @@ func (r *Runner) portraits(ctx context.Context, links map[string]catalog.PersonL
 	}
 	streak := pool.NewFailureStreak(maxFailStreak)
 	put := newBatch(r.cat.PutPersonPortraits, r.opt.Now)
-	defer func() { err = errors.Join(err, put.flush(ctx)) }() // what was read is kept, a failed run's too
+	defer func() { err = errors.Join(err, put.flushLeft(ctx)) }() // what was read is kept, a failed or cancelled run's too
 	for _, id := range slices.Sorted(maps.Keys(ids)) {
 		if at, ok := fetched[id]; ok && r.opt.Now().Sub(at) < refreshAge {
 			continue

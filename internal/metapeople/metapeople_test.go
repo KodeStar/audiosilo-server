@@ -416,3 +416,40 @@ func TestRunStopsWhenMetadataGoesOff(t *testing.T) {
 		t.Fatal("a run cut short isn't due again")
 	}
 }
+
+// cancellingMeta ends the run (its ctx) at the ask for work cancelAt, as
+// metadata switched off or the server stopping mid-run does.
+type cancellingMeta struct {
+	*fakeMeta
+	cancelAt string
+	cancel   context.CancelFunc
+}
+
+func (c *cancellingMeta) WorkPeople(ctx context.Context, id string) (*meta.WorkPeople, error) {
+	if id == c.cancelAt {
+		c.cancel()
+		return nil, ctx.Err()
+	}
+	return c.fakeMeta.WorkPeople(ctx, id)
+}
+
+// A run cut short keeps what it read before it was: the reads its last batch
+// held are written on a ctx the run's end doesn't cancel.
+func TestRunCutShortKeepsWhatItRead(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	md := &cancellingMeta{fakeMeta: e.md, cancelAt: "hail-mary", cancel: cancel} // after "gone"
+	r := New(e.cat, md, Options{Now: func() time.Time { return e.now }, Log: slog.New(slog.DiscardHandler)})
+	if err := r.RunOnce(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("RunOnce = %v, want the run cancelled", err)
+	}
+	stored, err := e.cat.WorkPeople(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := stored["gone"]; !ok {
+		t.Fatalf("stored = %v, want the work read before the run was cut short", stored)
+	}
+}
