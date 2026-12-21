@@ -43,6 +43,11 @@ export interface ServerInfo {
      * absent before server#235): GET /auth/oidc/start runs a single sign-on.
      */
     oidc?: boolean;
+    /**
+     * Community people's portraits (GET /people/portraits, GET /meta/portrait):
+     * metadata lookup is on; absent before server#754.
+     */
+    person_portraits?: boolean;
   };
   /**
    * The online Bridge's version and features, only while capabilities.bridge
@@ -1929,6 +1934,26 @@ export interface PeopleResponse {
   people: PersonCount[];
   merge_suggestions: MergeSuggestion[];
   unknown: number;
+}
+
+/** A person portrait's style (model.Portrait*), in no particular order. */
+export type PortraitStyle = 'painted' | 'engraved' | 'flat';
+
+/**
+ * One entry of GET /people/portraits (handlers_portraits.go personPortraits):
+ * a name as the books spell it, in the credit it was matched in, with each
+ * style's content version (a style with none omitted).
+ */
+export interface PersonPortraits {
+  name: string;
+  role: PersonField;
+  person_id: string;
+  portraits: Partial<Record<PortraitStyle, string>>;
+}
+
+/** GET /people/portraits. */
+export interface PersonPortraitsResponse {
+  people: PersonPortraits[];
 }
 
 /** catalog.SeriesCount (GET /admin/series). */

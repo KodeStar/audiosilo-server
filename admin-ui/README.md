@@ -72,7 +72,9 @@ minutes. A cover passed its row's `cover_version` is also kept across reloads in
 each asked for again after a week, all cleared on sign-out. Long lists (Health > Duplicates) ask
 for a cover only once it nears the viewport (`BookCover load`, `src/lib/use-in-view.ts`). A match candidate's cover is
 an image on another host, so the server fetches it too: `useCommunityCover(url)` batches them into
-`POST /api/v1/admin/meta/covers` the same way (`loadCommunityCover`, up to 12). A book without art gets a generated cover (`src/components/generated-cover.tsx`, React SVG, palette from
+`POST /api/v1/admin/meta/covers` the same way (`loadCommunityCover`, up to 12). An author's or narrator's community portrait
+(capability `person_portraits`) is fetched from `GET /api/v1/meta/portrait`, one request per image once its circle nears the
+viewport, with the session header, and shown as a data: URL over their monogram (`src/components/person-portrait.tsx`). A book without art gets a generated cover (`src/components/generated-cover.tsx`, React SVG, palette from
 `src/lib/cover-model.ts`). Book pages are addressed by identity, `/admin/library/book?library=&path=`
 (`src/lib/book-route.ts`), never by an internal id.
 
