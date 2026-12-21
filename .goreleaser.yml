@@ -59,7 +59,7 @@ builds:
     goos: [linux]
     goarch: [amd64, arm64]
 
-  # macOS and Windows: pure Go (modernc's engine), no C toolchain.
+  # macOS and Windows and Illumos: pure Go (modernc's engine), no C toolchain.
   - id: audiosilo
     main: ./cmd/audiosilo
     binary: audiosilo
@@ -70,8 +70,11 @@ builds:
       - -tags=embedplayer
     ldflags:
       - *version_ldflags
-    goos: [darwin, windows]
+    goos: [darwin, windows, illumos]
     goarch: [amd64, arm64]
+    ignore:
+      - goos: illumos
+        goarch: arm64
 
 archives:
   - id: native
