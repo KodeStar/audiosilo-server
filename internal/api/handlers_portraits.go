@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/kodestar/audiosilo-meta/pkg/model"
 
@@ -53,19 +54,39 @@ func versionsOf(p model.PersonPortraits) (v portraitVersions, ok bool) {
 			v.Painted = version
 		case model.PortraitEngraved:
 			v.Engraved = version
+		default: // a style this answer has no field for yet: not a portrait to list
+			continue
 		}
 		ok = true
 	}
 	return v, ok
 }
 
+// peopleETagEpoch tells this process's GET /people/portraits ETags from an
+// earlier one's: the content generation they carry starts again at 0 at every
+// start, so without it a player's ETag from before a restart could name a
+// different answer after it and be answered 304.
+var peopleETagEpoch = strconv.FormatInt(time.Now().UnixNano(), 36)
+
+// peopleETag is GET /people/portraits' ETag at content generation gen for the
+// caller's list cache key: this process's, and the gzip answer's its own ("-gz",
+// as readalongETag's), so a cache never pairs one coding's ETag with the
+// other's bytes.
+func peopleETag(gen uint64, key [32]byte, gzip bool) string {
+	etag := `"people-` + peopleETagEpoch + "-" + strconv.FormatUint(gen, 10) + "-" + hex.EncodeToString(key[:8])
+	if gzip {
+		etag += "-gz"
+	}
+	return etag + `"`
+}
+
 // handlePersonPortraits serves GET /people/portraits: {"people": [{name,
 // person_id, portraits: {flat?, painted?, engraved?}}]}, the names in the Author
 // and Narrator credits of the books the caller can see that link to a community
 // person with a portrait, by name (catalog.ScopedPersonPortraits). An ETag of
-// the content generation and the caller's scopes makes a repeat a 304 until a
-// link, a portrait or a book changes. 404 while metadata is off (the capability
-// is false then).
+// the content generation (this process's) and the caller's scopes makes a repeat
+// a 304 until a link, a portrait or a book changes (peopleETag). 404 while
+// metadata is off (the capability is false then).
 func (a *API) handlePersonPortraits(w http.ResponseWriter, r *http.Request) {
 	if !a.metadataOn() {
 		writeError(w, http.StatusNotFound, "metadata lookup not enabled")
@@ -77,9 +98,7 @@ func (a *API) handlePersonPortraits(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if cacheable {
-		key := listCacheKey(r, scopes)
-		cond := conditional{etag: `"people-` + strconv.FormatUint(gen, 10) + "-" + hex.EncodeToString(key[:8]) + `"`,
-			cacheControl: "private, no-cache"}
+		cond := conditional{etag: peopleETag(gen, listCacheKey(r, scopes), gzipAccepted(r)), cacheControl: "private, no-cache"}
 		if cond.notModified(w, r) {
 			return
 		}

@@ -128,6 +128,12 @@ func TestPersonPortraitsETag(t *testing.T) {
 	if resp, _ := e.doHeaders(t, "GET", "/api/v1/people/portraits", e.adminTok, "", match); resp.StatusCode != http.StatusNotModified {
 		t.Fatalf("a matching ETag = %d, want 304", resp.StatusCode)
 	}
+	// Each coding is a representation of its own, with an ETag of its own.
+	gz, _ := e.doHeaders(t, "GET", "/api/v1/people/portraits", e.adminTok, "", map[string]string{"Accept-Encoding": "gzip"})
+	plain, _ := e.doHeaders(t, "GET", "/api/v1/people/portraits", e.adminTok, "", map[string]string{"Accept-Encoding": "identity"})
+	if g, p := gz.Header.Get("ETag"), plain.Header.Get("ETag"); g == p || !strings.HasSuffix(g, `-gz"`) {
+		t.Fatalf("gzip ETag %q, identity ETag %q: want one of each", g, p)
+	}
 	// Another caller's scope is another answer.
 	if resp, _ := e.doHeaders(t, "GET", "/api/v1/people/portraits", e.kidTok, "", match); resp.StatusCode != http.StatusOK {
 		t.Fatalf("another caller with the admin's ETag = %d, want 200", resp.StatusCode)
