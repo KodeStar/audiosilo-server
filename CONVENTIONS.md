@@ -1132,7 +1132,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   denied cases in `api/portraits_test.go`, the fetcher's in `media/remoteart_test.go` and `meta/people_test.go`.
   **Console**: Library > Authors and Narrators draw a person's portrait over their monogram or icon
   (`admin-ui` `PersonPortrait`, `lib/portrait-model.ts`): `/people/portraits` once while the capability is true
-  (none while false), looked up by exact name and role, styles tried painted, engraved, flat (no setting), each
+  (none while false, and an index already held is not used then), looked up by exact name and role, styles tried painted, engraved, flat (no setting), each
   image fetched once its circle nears the viewport (`useInView`), with the session header, into a data: URL (the
   console puts no token in a URL and its CSP has no `blob:`), the smallest size at least the circle times
   `devicePixelRatio`, abandoned on unmount; a failed style moves to the next.

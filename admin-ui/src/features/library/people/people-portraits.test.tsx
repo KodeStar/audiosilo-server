@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { keys } from '@/api/hooks';
 import { setToken } from '@/api/token';
 import type { PersonPortraits } from '@/api/types';
@@ -111,6 +111,19 @@ describe('person portraits', () => {
     }
     await waitFor(() => expect(portraitOf(wells)).toBeNull());
     expect(within(wells).getByText('MW')).toBeInTheDocument();
+  });
+
+  it('drops the portraits and asks for no more once the server stops offering them', async () => {
+    const calls = mockFetch(routes());
+    const { queryClient } = renderApp('/library/authors');
+    const wells = tile(await screen.findByRole('list', { name: 'Authors' }), /^Martha Wells/);
+    await waitFor(() => expect(portraitOf(wells)).toHaveAttribute('src', shown('painted')));
+    const asked = calls.filter((c) => c.path === '/meta/portrait').length;
+    // Metadata switched off: the index already held must not be used.
+    act(() => queryClient.setQueryData(keys.server, serverInfo));
+    await waitFor(() => expect(portraitOf(wells)).toBeNull());
+    expect(within(wells).getByText('MW')).toBeInTheDocument();
+    expect(calls.filter((c) => c.path === '/meta/portrait')).toHaveLength(asked);
   });
 
   it('asks for nothing while the server offers no portraits', async () => {

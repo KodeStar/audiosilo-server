@@ -21,7 +21,7 @@ export interface PersonPortraitProps {
  * is decorative (alt=""): the name is shown as text.
  */
 export function PersonPortrait({ name, role, size, children }: PersonPortraitProps) {
-  const person = findPortraits(usePortraitIndex().data, name, role);
+  const person = findPortraits(usePortraitIndex(), name, role);
   const [ref, seen] = useInView<HTMLSpanElement>();
   return (
     <span ref={person ? ref : undefined} className="relative block shrink-0 rounded-full">

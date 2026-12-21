@@ -18,6 +18,7 @@ import {
   indexPortraits,
   portraitChoices,
   portraitVersions,
+  type PortraitIndex,
 } from '@/lib/portrait-model';
 import { compact } from '@/lib/utils';
 import {
@@ -956,16 +957,19 @@ export function usePeople(
  * The community portraits of the people in the admin's books, indexed by name
  * and role, while the server offers them (capability person_portraits); no
  * request at all while it doesn't. Fresh for an hour, and revalidated (an ETag)
- * after a book edit or merge.
+ * after a book edit or merge. An index already held is not used once the
+ * capability goes false (metadata switched off): no portrait shows then, and
+ * none is asked for.
  */
-export function usePortraitIndex() {
+export function usePortraitIndex(): PortraitIndex | undefined {
   const on = useServerInfo().data?.capabilities.person_portraits === true;
-  return useQuery({
+  const index = useQuery({
     queryKey: keys.personPortraits,
     queryFn: async () => indexPortraits(await api.personPortraits()),
     enabled: on,
     staleTime: 60 * 60_000,
-  });
+  }).data;
+  return on ? index : undefined;
 }
 
 /**
