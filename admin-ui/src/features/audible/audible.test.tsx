@@ -2025,6 +2025,7 @@ describe('storeTitle', () => {
         queryKey: key,
         queryFn: () => new Promise<AudibleTitlePage>((resolve) => (land = resolve)),
         initialPageParam: '',
+        getNextPageParam: () => undefined,
       })
       .catch(() => undefined);
     await storeTitle(qc, after);
