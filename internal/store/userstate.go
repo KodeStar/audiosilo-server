@@ -164,10 +164,12 @@ var userStateTables = map[string]tableRule{
 	// are the job's own memory of what it read, read by no content cache. A
 	// person's portraits are GET /people/portraits' (in the list cache), so a
 	// person added or removed, or a URL changed, moves the generation; a weekly
-	// read that finds the same URLs (fetched_at) does not. person_links isn't
-	// here: the job writes it only when a link changed, as content.
+	// read that finds the same URLs (fetched_at) does not. A name's link is GET
+	// /people/portraits' too: a name linked, unlinked or re-linked moves it, but
+	// its book count (books), which no answer reads, does not.
 	"meta_work_people":      {rows: true},
 	"meta_person_portraits": {free: []string{"fetched_at"}},
+	"person_links":          {free: []string{"books"}},
 }
 
 // userStateRules is userStateTables with each column rule's watched columns,

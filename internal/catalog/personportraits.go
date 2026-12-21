@@ -137,9 +137,12 @@ func (c *Catalog) PersonLinks(ctx context.Context) (map[string]PersonLink, error
 
 // SetPersonLinks makes the links exactly links (by names.MatchKey) and reports
 // whether any changed. Nothing is written when none did, so an unchanged run
-// leaves the content caches warm; a changed one moves the content generation
-// (GET /people/portraits reads them). The job is the table's one writer, so the
-// read the difference is taken against is still the table's when it is written.
+// leaves the content caches warm. The write goes through the user-state path
+// (store's userStateTables): a name linked, unlinked or linked to another person
+// moves the content generation (GET /people/portraits reads them), while a
+// change to a link's book count alone, which no answer reads, does not. The job
+// is the table's one writer, so the read the difference is taken against is
+// still the table's when it is written.
 func (c *Catalog) SetPersonLinks(ctx context.Context, links map[string]PersonLink) (bool, error) {
 	old, err := c.PersonLinks(ctx)
 	if err != nil {
@@ -162,7 +165,7 @@ func (c *Catalog) SetPersonLinks(ctx context.Context, links map[string]PersonLin
 	}
 	slices.Sort(gone)
 	slices.Sort(put)
-	return true, c.db.WithTx(ctx, "SetPersonLinks", func(tx *sql.Tx) error {
+	return true, c.db.WithUserStateTx(ctx, "SetPersonLinks", func(tx *sql.Tx) error {
 		for _, key := range gone {
 			if _, err := tx.ExecContext(ctx, `DELETE FROM person_links WHERE name_key = ?`, key); err != nil {
 				return err
@@ -281,7 +284,7 @@ func (c *Catalog) ScopedPersonPortraits(ctx context.Context, scopes []Scope) ([]
 		filter, args := scopesFilterSQL("library_id", "rel_path", scopes)
 		where := bookLibraryIDs + ` AND ` + filter
 		// The > '' terms (no empty credit names anyone) let each arm read its
-		// partial covering index (idx_books_author, idx_books_narrator).
+		// covering index (idx_books_author; idx_books_narrator, a partial one).
 		credits, err := queryRows(ctx, tx, func(r *sql.Rows, credit *string) error { return r.Scan(credit) },
 			`SELECT author FROM books WHERE author > '' AND `+where+
 				` UNION SELECT narrator FROM books WHERE narrator > '' AND `+where, slices.Concat(args, args)...)
