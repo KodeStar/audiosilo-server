@@ -1,6 +1,7 @@
 import type { AuditEvent } from '@/api/types';
 import { moreSeriesText } from '@/features/book/more-series';
 import { describeSchedule } from '@/features/settings/backups-model';
+import type { Translate } from '@/lib/format';
 
 // Server > Audit log: an admin action's code and facts (catalog.AuditEvent) as
 // the page words them. Pure: the page passes the translator in.
@@ -24,7 +25,6 @@ export const AUDIT_AREAS = [
 ] as const;
 
 /** i18next's t as far as these rules use it (options are optional, unlike lib/format's). */
-type Translate = (key: string, opts?: Record<string, unknown>) => string;
 
 /**
  * Details whose values are codes with words of their own (`audit.enum.<words>.<value>`),
@@ -188,5 +188,5 @@ export function detailLines(e: AuditEvent, t: Translate, fmt: Formatters): Detai
 /** A schedule in words, without the sentence's full stop (it sits inside "from → to"). */
 function scheduleText(s: string, t: Translate): string {
   const d = describeSchedule(s);
-  return t(d.key, d.values).replace(/\.\s*$/, '');
+  return t(d.key, d.values ?? {}).replace(/\.\s*$/, '');
 }

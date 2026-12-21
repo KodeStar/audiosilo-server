@@ -4,7 +4,7 @@ import type { BridgeJob, BridgeJobState, BridgeMapping, BridgeStatus } from '@/a
 import type { StatusTone } from '@/components/status-text';
 import type { Badge } from '@/components/ui/badge';
 import { isLoopbackUrl } from '@/features/setup/setup-model';
-import { formatNumber } from '@/lib/format';
+import { formatNumber, type Translate } from '@/lib/format';
 import { absoluteBaseName } from '@/lib/paths';
 import type { Phrase } from '@/lib/phrase';
 
@@ -13,7 +13,6 @@ import type { Phrase } from '@/lib/phrase';
 // page passes the keys these return to t(), or passes t in.
 
 /** i18next's t as far as these rules use it. */
-type Translate = (key: string, opts?: Record<string, unknown>) => string;
 
 /** Every job state, in the order the filter lists them. */
 export const BRIDGE_JOB_STATES = [

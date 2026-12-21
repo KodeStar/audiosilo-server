@@ -103,7 +103,7 @@ describe('format', () => {
 
   it('counts for plural keys and labels series positions', () => {
     expect(counted(3249, 'en')).toEqual({ count: 3249, formatted: '3,249' });
-    const t = (key: string, opts: Record<string, unknown>) => `${key}:${String(opts.index)}`;
+    const t = (key: string, opts?: Record<string, unknown>) => `${key}:${String(opts?.index)}`;
     expect(seriesIndexLabel(2, 'en', t)).toBe('books.tile.seriesIndex:2');
     expect(seriesIndexLabel(0, 'en', t)).toBe('');
     expect(seriesLabel('Mars', 2, 'en', t)).toBe('Mars books.tile.seriesIndex:2');

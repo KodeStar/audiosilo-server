@@ -41,7 +41,7 @@ import {
 } from '@/components/ui/dialog';
 import { NativeSelect } from '@/components/ui/native-select';
 import { errorMessage, toastError } from '@/lib/errors';
-import { formatDuration, formatNumber } from '@/lib/format';
+import { formatDuration, formatNumber, type Translate } from '@/lib/format';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import { addBookUrl } from '@/lib/meta-site';
@@ -542,11 +542,7 @@ function MatchCompare({
   );
 }
 
-function recordingLine(
-  rec: MatchRecording | undefined,
-  t: (key: string, opts?: Record<string, unknown>) => string,
-  lang: string,
-): string {
+function recordingLine(rec: MatchRecording | undefined, t: Translate, lang: string): string {
   if (!rec) return '';
   const narrators = (rec.narrators ?? []).map((n) => n.name).join(', ');
   return [
@@ -560,11 +556,7 @@ function recordingLine(
 }
 
 /** A recording's length against the files, in words: matches, close, or how much longer or shorter. */
-function lengthLabel(
-  t: (key: string, opts?: Record<string, unknown>) => string,
-  lang: string,
-  length: NonNullable<LengthCompare>,
-): string {
+function lengthLabel(t: Translate, lang: string, length: NonNullable<LengthCompare>): string {
   if (length.kind === 'match') return t('book.match.lengthMatches');
   const key = length.kind === 'close' ? 'book.match.lengthClose' : `book.match.${length.kind}`;
   return t(key, { length: formatDuration(length.seconds, lang) });

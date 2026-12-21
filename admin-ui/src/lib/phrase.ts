@@ -15,6 +15,8 @@ export function say(t: TFunction, p: Phrase, lang: string): string {
   const count = p.values?.count;
   return t(
     p.key,
-    typeof count === 'number' ? { ...p.values, formatted: formatNumber(count, lang) } : p.values,
+    typeof count === 'number'
+      ? { ...p.values, formatted: formatNumber(count, lang) }
+      : (p.values ?? {}),
   );
 }

@@ -307,7 +307,7 @@ function JobRow({
         <CancelledStatus job={job} />
       ) : job.error ? (
         <p className="text-[12.5px] text-destructive [overflow-wrap:anywhere]">
-          {reason ? t(reason.key, reason.values) : job.error}
+          {reason ? t(reason.key, reason.values ?? {}) : job.error}
         </p>
       ) : null}
       {summary ? <ResultLine summary={summary} lang={lang} /> : null}

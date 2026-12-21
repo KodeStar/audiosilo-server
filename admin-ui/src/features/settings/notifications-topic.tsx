@@ -173,7 +173,7 @@ function TargetRow({ target, events }: { target: NotifyTarget; events: ServerEve
         const reason = reasonText(r.error);
         toast.add({
           title: t('notify.test.failed', { name: target.name }),
-          description: t(reason.key, reason.values),
+          description: t(reason.key, reason.values ?? {}),
         });
       }
       qc.setQueryData<NotifyTargetsEnvelope>(
@@ -205,7 +205,7 @@ function TargetRow({ target, events }: { target: NotifyTarget; events: ServerEve
         </span>
         <StatusText tone={look.tone} className="text-[12px] text-muted-foreground">
           {t(look.key, { when: target.last_at ? formatRelative(target.last_at, lang) : '' })}
-          {look.reason ? `: ${t(look.reason.key, look.reason.values)}` : ''}
+          {look.reason ? `: ${t(look.reason.key, look.reason.values ?? {})}` : ''}
         </StatusText>
       </div>
       <div className="flex items-center gap-1.5">

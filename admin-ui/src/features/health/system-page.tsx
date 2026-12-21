@@ -170,10 +170,10 @@ function SystemList({ sys }: { sys: SystemStatus }) {
                 </span>
                 <div className="flex min-w-0 flex-1 basis-56 flex-col gap-0.5">
                   <b className="font-semibold [overflow-wrap:anywhere]">
-                    {t(r.title.key, r.title.values)}
+                    {t(r.title.key, r.title.values ?? {})}
                   </b>
                   <span className="text-[12.5px] text-muted-foreground">
-                    {t(r.detail.key, values(r.detail.values))}
+                    {t(r.detail.key, values(r.detail.values) ?? {})}
                   </span>
                 </div>
                 {r.value ? (

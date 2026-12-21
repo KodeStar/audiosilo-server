@@ -152,8 +152,14 @@ export function formatClock(seconds: number, withHours = seconds >= 3600): strin
   return withHours || h > 0 ? `${h}:${String(m).padStart(2, '0')}:${sec}` : `${m}:${sec}`;
 }
 
-/** A translate function (i18next's `t`, or a stub in tests). */
-type Translate = (key: string, opts: Record<string, unknown>) => string;
+/**
+ * A translate function (i18next's `t`, or a stub in tests). Its values are
+ * either given or left out, never `undefined`: i18next 27's `t` takes no
+ * `undefined` options, so a `(key, opts?)` type would not accept it.
+ */
+export type Translate = (
+  ...args: [key: string] | [key: string, opts: Record<string, unknown>]
+) => string;
 
 /**
  * A series position as written: "2", or for a range (an omnibus, `end` above
