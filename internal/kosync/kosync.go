@@ -210,8 +210,7 @@ func (s *Service) Push(ctx context.Context, who Reader, in Push) (bool, error) {
 // seen version is then the place's (its next push's base). KOReader takes a
 // place no later than its own last page turn for an old one (by default it
 // doesn't go there), so the time answered is the row's, or just after the
-// token's last kept push in this copy when that is later (afterPush), a push
-// of the same copy refused since included.
+// token's last kept push in this copy when that is later (afterPush).
 //
 // A superseded document (KOReader opened a copy of the ebook made again since)
 // is only ever given its own copy's words, a push echoed. Anything converted

@@ -115,16 +115,17 @@ type KosyncPush struct {
 // the ebook: its row's SeenVersion, or 0 (diverged, the further place kept) with
 // no row or one about another Document, a place shown in one file not having
 // been seen in the other. Without a CFI (an XPointer from another file, a DOM
-// the converter can't follow) reading_progress is left alone.
+// the converter can't follow) it stores nothing.
 //
 // A kept push then makes the token's row this copy's: the push verbatim, and
 // WroteVersion and SeenVersion the version it stored. A push not kept leaves the
-// row as it is: KOReader never reads a push's answer, so a place it was not told
-// about is not one it saw (SeenVersion), and the row's kept push is still what a
-// pull is dated after when a slow clock wrote the place over it (kosync's
-// afterPush) and the words echoed while the place is that push. Nothing of the
-// refused push is read again.
+// row as it is: KOReader never reads a push's answer, so it saw nothing, and the
+// row's kept push is still the one a pull echoes and is dated after (kosync's
+// afterPush).
 func (c *Catalog) SaveKosyncPush(ctx context.Context, userID int64, in KosyncPush) (bool, error) {
+	if in.CFI == "" {
+		return false, nil
+	}
 	var stored bool
 	err := c.db.WithUserStateTx(ctx, "SaveKosyncPush", func(tx *sql.Tx) error {
 		if live, err := readerTokenLive(ctx, tx, userID, in.TokenID); err != nil || !live {
@@ -142,20 +143,14 @@ func (c *Catalog) SaveKosyncPush(ctx context.Context, userID int64, in KosyncPus
 		if err != nil {
 			return err
 		}
-		if in.CFI != "" && !in.behindInChapter(place, seen) {
-			base := seen
-			kept, _, applied, err := c.saveReadingTx(ctx, tx, userID, ReadingSave{Ref: in.Ref, CFI: in.CFI,
-				Progression: in.Percentage, DeviceID: KoreaderDevicePrefix + in.DeviceID, DeviceName: in.DeviceName,
-				UpdatedAt: c.kosyncStamp(place), BaseVersion: &base})
-			if err != nil {
-				return err
-			}
-			if applied {
-				seen, stored = kept.Version, true
-			}
-		}
-		if !stored {
+		if in.behindInChapter(place, seen) {
 			return nil
+		}
+		kept, _, applied, err := c.saveReadingTx(ctx, tx, userID, ReadingSave{Ref: in.Ref, CFI: in.CFI,
+			Progression: in.Percentage, DeviceID: KoreaderDevicePrefix + in.DeviceID, DeviceName: in.DeviceName,
+			UpdatedAt: c.kosyncStamp(place), BaseVersion: &seen})
+		if err != nil || !applied {
+			return err
 		}
 		_, err = tx.ExecContext(ctx,
 			`INSERT INTO kosync_places(token_id, library_id, rel_path, document, device, device_id, progress, percentage,
@@ -166,7 +161,8 @@ func (c *Catalog) SaveKosyncPush(ctx context.Context, userID int64, in KosyncPus
 			     progress=excluded.progress, percentage=excluded.percentage, wrote_version=excluded.wrote_version,
 			     seen_version=excluded.seen_version, updated_at=excluded.updated_at`,
 			in.TokenID, in.LibraryID, in.Path, in.Document, in.Device, in.DeviceID, in.Progress, in.Percentage,
-			seen, seen, c.stamp())
+			kept.Version, kept.Version, c.stamp())
+		stored = err == nil
 		return err
 	})
 	return stored, err
