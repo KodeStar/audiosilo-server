@@ -119,8 +119,8 @@ func newEnv(t *testing.T) *env {
 	if err := e.cat.GrantWholeLibrary(ctx, e.ann, lib.ID); err != nil {
 		t.Fatal(err)
 	}
-	e.kobo = exec(`INSERT INTO tokens(user_id, token_hash, kind, device_name, created_at) VALUES(?, 'h1', 'reader', 'Kobo', 't')`, e.ann)
-	e.bobReader = exec(`INSERT INTO tokens(user_id, token_hash, kind, device_name, created_at) VALUES(?, 'h2', 'reader', 'Boox', 't')`, e.bob)
+	e.kobo = e.readerToken(t, e.ann, "h1", "Kobo")
+	e.bobReader = e.readerToken(t, e.bob, "h2", "Boox")
 	open := OpenEbook(5 * time.Second)
 	e.svc = New(Config{Catalog: e.cat,
 		Open: func(ctx context.Context, l catalog.Library, b *catalog.Book) (*Ebook, func(), error) {
@@ -142,6 +142,18 @@ func newEnv(t *testing.T) *env {
 		},
 	})
 	return e
+}
+
+// readerToken adds an e-reader token of user's.
+func (e *env) readerToken(t *testing.T, user int64, hash, name string) int64 {
+	t.Helper()
+	res, err := e.db.ExecContext(t.Context(),
+		`INSERT INTO tokens(user_id, token_hash, kind, device_name, created_at) VALUES(?, ?, 'reader', ?, 't')`, user, hash, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, _ := res.LastInsertId()
+	return id
 }
 
 // now is the server's clock; wait moves it on.
@@ -198,7 +210,7 @@ func (e *env) webSave(t *testing.T, cfi string, pct float64, base int64) {
 	t.Helper()
 	if _, _, err := e.cat.SaveReadingProgress(t.Context(), e.ann, catalog.ReadingSave{
 		Ref: catalog.Ref{LibraryID: e.lib, Path: "A/Book"}, CFI: cfi, Progression: pct, DeviceID: "audiosilo-web-reader",
-		DeviceName: "Firefox", UpdatedAt: time.Now().UTC().Format(time.RFC3339Nano), BaseVersion: &base}); err != nil {
+		DeviceName: "Firefox", UpdatedAt: e.now().UTC().Format(time.RFC3339Nano), BaseVersion: &base}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -279,14 +291,14 @@ func TestPullTimeIsAfterTheReplacedPush(t *testing.T) {
 		t.Fatal("setup push not stored")
 	}
 	pushed := unixOf(e.row(t).UpdatedAt)
-	slow := time.Now().Add(-10 * time.Minute)
+	slow := e.now().Add(-10 * time.Minute)
 	e.phoneSave(t, slow, 0.52, 1)
 	for range 2 { // seen or not
 		if p := e.pull(t, e.annReader(), doc); p == nil || p.Progress != xParis || p.Timestamp != pushed+1 {
 			t.Fatalf("pull = %+v, want %s just after the push at %d", p, xParis, pushed)
 		}
 	}
-	ahead := time.Now().Add(2 * time.Minute)
+	ahead := e.now().Add(2 * time.Minute)
 	if !e.push(t, e.annReader(), doc, xEvils, 0.4) {
 		t.Fatal("the push after the pull was not stored")
 	}
@@ -355,30 +367,24 @@ func TestPullTimeNotAfterARefusedPush(t *testing.T) {
 	if !e.push(t, e.annReader(), doc, xEvils, 0.4) {
 		t.Fatal("setup push not stored")
 	}
+	pushed := unixOf(e.row(t).UpdatedAt)
 	e.phoneSave(t, e.now().Add(-10*time.Minute), 0.52, 1)
 	e.wait(time.Minute)
-	turned := e.now().Unix()
 	if e.push(t, e.annReader(), doc, xEarlier, 0.41) {
 		t.Fatal("a page behind the phone's unseen place was stored")
 	}
-	if p := e.pull(t, e.annReader(), doc); p == nil || p.Progress != xParis || p.Timestamp > turned {
-		t.Fatalf("pull = %+v, want a time before the page turn at %d", p, turned)
+	if p := e.pull(t, e.annReader(), doc); p == nil || p.Progress != xParis || p.Timestamp != pushed+1 {
+		t.Fatalf("pull = %+v, want just after the kept push at %d, before the page turned since", p, pushed)
 	}
 }
 
 // The push a place is dated after is one of the same token and the same copy:
 // another reader's, another copy's, and another person's count for nothing, and a
 // push they had refused leaves the first one's row as it was.
-func TestPullTimeIsPerCopyAndToken(t *testing.T) {
+func TestPullTimeIsPerToken(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
-	res, err := e.db.ExecContext(t.Context(),
-		`INSERT INTO tokens(user_id, token_hash, kind, device_name, created_at) VALUES(?, 'h3', 'reader', 'Boox', 't')`, e.ann)
-	if err != nil {
-		t.Fatal(err)
-	}
-	token, _ := res.LastInsertId()
-	second := e.reader(e.ann, token)
+	second := e.reader(e.ann, e.readerToken(t, e.ann, "h3", "Boox"))
 	bob := Reader{Caller: catalog.Caller{ID: e.bob, Admin: true}, TokenID: e.bobReader, TokenName: "Boox"}
 	if !e.push(t, e.annReader(), doc, xEvils, 0.4) {
 		t.Fatal("setup push not stored")
@@ -404,13 +410,16 @@ func TestPullTimeIsPerCopyAndToken(t *testing.T) {
 	if p := e.pull(t, e.annReader(), doc); p == nil || p.Progress != xParis || p.Timestamp != pushed+1 {
 		t.Fatalf("the first token pulled %+v, want just after its push at %d", p, pushed)
 	}
+}
 
-	// The old copy's kept push, then the current copy on the same token.
-	e = newEnv(t)
+// A kept push of the old copy does not date the place a current copy pulls.
+func TestPullTimeIsPerCopy(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
 	if !e.push(t, e.annReader(), otherDoc, xEvils, 0.4) {
 		t.Fatal("setup: the old copy's push was not stored")
 	}
-	slow = e.now().Add(-10 * time.Minute)
+	slow := e.now().Add(-10 * time.Minute)
 	e.phoneSave(t, slow, 0.52, 1)
 	if e.push(t, e.annReader(), doc, xEvils, 0.4) {
 		t.Fatal("the current copy replaced a place it never saw")
