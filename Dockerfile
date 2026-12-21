@@ -23,8 +23,7 @@ ARG WEB_PLATFORM=linux/amd64
 FROM --platform=$BUILDPLATFORM node:24-alpine AS admin
 WORKDIR /src/admin-ui
 COPY admin-ui/package.json admin-ui/package-lock.json ./
-# The npm cache is a cache mount (local rebuilds); node_modules stays in the
-# layer, so image.yml's gha cache restores it.
+# The npm cache is a cache mount: it speeds up local rebuilds, never part of the image.
 RUN --mount=type=cache,target=/root/.npm npm ci
 COPY admin-ui/ ./
 # vite.config.ts writes to ../internal/web/adminui/dist (embedded by the Go build).
@@ -50,9 +49,8 @@ WORKDIR /src
 # Modules first, before the stage's ARGs: a RUN sees every ARG the stage declares
 # above it, so a per-arch or per-run value there would bust this layer, which
 # both legs share.
-# No cache mount: image.yml's gha cache stores layers, not mounts. Pin a tagged
-# audiosilo-meta (see Community metadata lookup in CONVENTIONS.md), or Go
-# git-clones that 4 GiB repo.
+# Pin a tagged audiosilo-meta (see Community metadata lookup in
+# CONVENTIONS.md), or Go git-clones that 4 GiB repo.
 COPY go.mod go.sum ./
 RUN go mod download
 ARG SQLITE_ENGINE=native
@@ -74,8 +72,7 @@ COPY --from=admin /src/internal/web/adminui/dist ./internal/web/adminui/dist
 # dev-<short sha> otherwise (:edge, dispatch); defaults to dev. Declared last:
 # it changes every run.
 ARG VERSION=dev
-# The Go build cache mount speeds up local rebuilds; a fresh CI runner starts
-# it empty (the gha cache does not carry mounts).
+# The Go build cache mount speeds up local rebuilds; a CI runner starts it empty.
 RUN --mount=type=cache,target=/root/.cache/go-build set -e; \
     ldflags="-s -w -X github.com/kodestar/audiosilo-server/internal/api.Version=${VERSION}"; \
     if [ "$SQLITE_ENGINE" = native ]; then \
@@ -96,9 +93,9 @@ RUN --mount=type=cache,target=/root/.cache/go-build set -e; \
 FROM --platform=$WEB_PLATFORM ${WEB_IMAGE} AS web
 
 # --- final image ---------------------------------------------------------------
-# Track the current stable Alpine (3.20 went EOL in April 2026). Named for
-# image.yml's no-cache-filters: CI runs this stage's apk add on every build, so
-# ffmpeg and ca-certificates carry Alpine's latest fixes, never a cached layer's.
+# Track the current stable Alpine (3.20 went EOL in April 2026). CI keeps no
+# layer cache, so this apk add takes Alpine's latest ffmpeg and ca-certificates
+# fixes on every build.
 FROM alpine:3.25 AS runtime
 RUN apk add --no-cache ca-certificates ffmpeg su-exec
 COPY --from=build /out/audiosilo /usr/local/bin/audiosilo
