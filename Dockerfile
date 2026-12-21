@@ -99,7 +99,7 @@ FROM --platform=$WEB_PLATFORM ${WEB_IMAGE} AS web
 # Track the current stable Alpine (3.20 went EOL in April 2026). Named for
 # image.yml's no-cache-filters: CI runs this stage's apk add on every build, so
 # ffmpeg and ca-certificates carry Alpine's latest fixes, never a cached layer's.
-FROM alpine:3.24 AS runtime
+FROM alpine:3.25 AS runtime
 RUN apk add --no-cache ca-certificates ffmpeg su-exec
 COPY --from=build /out/audiosilo /usr/local/bin/audiosilo
 COPY --from=web   /web           /app/web
