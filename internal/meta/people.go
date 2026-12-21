@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/url"
 	"strings"
-	"time"
 
 	"github.com/kodestar/audiosilo-meta/pkg/model"
 
@@ -115,13 +114,11 @@ func PortraitVersion(rawURL, style string) (version string, ok bool) {
 	return version, true
 }
 
-// portraitTimeout bounds one portrait fetch, redirects included.
-const portraitTimeout = 15 * time.Second
-
 // newPortraitFetcher is the portrait fetcher: public addresses only (checked at
-// dial time), and https on PortraitHost alone, redirects included.
+// dial time), and https on PortraitHost alone, redirects included, within a
+// community cover's time budget (coverTimeout).
 func newPortraitFetcher() *media.ArtFetcher {
-	return media.NewHostArtFetcher(coverTransport(netguard.PublicAddrPort), portraitTimeout, "", PortraitHost)
+	return media.NewHostArtFetcher(coverTransport(netguard.PublicAddrPort), coverTimeout, "", PortraitHost)
 }
 
 // FetchPortrait GETs a portrait image of at most limit bytes: ErrCoverURL for

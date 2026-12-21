@@ -106,7 +106,7 @@ func TestFetchPortraitAllowlist(t *testing.T) {
 			return &http.Response{StatusCode: http.StatusFound, Header: h, Body: http.NoBody, Request: r}, nil
 		}
 		return &http.Response{StatusCode: http.StatusOK, Header: h, Body: http.NoBody, Request: r}, nil
-	}), portraitTimeout, "", PortraitHost)
+	}), coverTimeout, "", PortraitHost)
 	ctx := context.Background()
 	for _, c := range [][2]string{
 		{"https://evil.example/people/flat/andy-weir.webp?v=0123abcd", "flat"},
