@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -135,6 +136,10 @@ func TestPersonPortraitsETag(t *testing.T) {
 	etag := resp.Header.Get("ETag")
 	if !strings.HasPrefix(etag, `"people-`) {
 		t.Fatalf("ETag = %q", etag)
+	}
+	// The server-wide content generation is hashed in, never spelled out.
+	if gen, _ := e.cat.ContentGeneration(); strings.Contains(etag, "-"+strconv.FormatUint(gen, 10)+"-") {
+		t.Fatalf("ETag %q spells out the content generation %d", etag, gen)
 	}
 	match := map[string]string{"If-None-Match": etag}
 	if resp, _ := e.doHeaders(t, "GET", "/api/v1/people/portraits", e.adminTok, "", match); resp.StatusCode != http.StatusNotModified {

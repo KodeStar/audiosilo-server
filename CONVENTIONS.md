@@ -1113,8 +1113,9 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   credit, `"narrator"` for a Narrator credit), to a person with a portrait; a player looks a person up by name and
   role, never by name alone; each style's value is the URL's 8-hex content
   version, never the URL (the player only ever asks the server). Answered through the list cache, with an ETag
-  of this process (the generation starts again at every start), the content generation and the caller's scopes
-  (`listCacheKey`), the gzip answer's its own `-gz` one (`peopleETag`), `private, no-cache`. **`GET
+  hashed from this process (the generation starts again at every start), the content generation and the caller's
+  scopes (`listCacheKey`; hashed, so no caller reads the server-wide write count off it), the gzip answer's its own
+  `-gz` one (`peopleETag`), `private, no-cache`. **`GET
   /meta/portrait?person=&style=&size=96|160|320|640[&v=]`** (media auth: `?token=` works; `v` is the player's
   cache key, not read): serves only the URL `meta_person_portraits` holds for a *linked* person and that style,
   and only while `meta.PortraitVersion` passes it (`model.ParsePortraitURL`: https, host exactly

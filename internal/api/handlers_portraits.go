@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"net/http"
 	"strconv"
@@ -76,9 +77,11 @@ var peopleETagEpoch = strconv.FormatInt(time.Now().UnixNano(), 36)
 // peopleETag is GET /people/portraits' ETag at content generation gen for the
 // caller's list cache key: this process's, and the gzip answer's its own ("-gz",
 // as readalongETag's), so a cache never pairs one coding's ETag with the
-// other's bytes.
+// other's bytes. The three are hashed rather than spelled out, so the ETag
+// doesn't hand every signed-in caller the server-wide count of content writes.
 func peopleETag(gen uint64, key [32]byte, gzip bool) string {
-	etag := `"people-` + peopleETagEpoch + "-" + strconv.FormatUint(gen, 10) + "-" + hex.EncodeToString(key[:8])
+	sum := sha256.Sum256([]byte(peopleETagEpoch + "-" + strconv.FormatUint(gen, 10) + "-" + hex.EncodeToString(key[:])))
+	etag := `"people-` + hex.EncodeToString(sum[:12])
 	if gzip {
 		etag += "-gz"
 	}
