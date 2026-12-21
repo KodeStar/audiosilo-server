@@ -1098,15 +1098,18 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   `people/{id}?limit=1` is read weekly through the run's `Pacer` (`meta.Service.Person`, each URL kept only when
   `meta.PortraitVersion` holds it to its style; `meta_person_portraits`, an all-empty row for a person with none or
   an artifact older than 15, for its clock); unlinked people's rows are pruned. Ten failed reads in a row end a run.
-  Content generation: `person_links` is written (`WithTx`) only when a link changed, `meta_person_portraits` through
-  the user-state path with `fetched_at` free, `meta_work_people` user state, both in transactions of up to
-  `flushEvery` (250) reads, so an unchanged run leaves the caches warm, a changed link or URL moves the generation,
-  and a first run over a large library moves it once a batch rather than once a person. **`GET /people/portraits`** (session auth, 404 while
+  Content generation: `person_links` is written only when a link changed, through the user-state path with `books`
+  free (no answer reads a link's book count), `meta_person_portraits` through the user-state path with `fetched_at`
+  free, `meta_work_people` user state, both in transactions of up to `flushEvery` (250) reads (a run cut short,
+  metadata switched off or the server stopping, still writes the batch it held: `flushLeft`), so an unchanged run
+  leaves the caches warm, a changed link or URL moves the generation, and a first run over a large library moves it
+  once a batch rather than once a person. **`GET /people/portraits`** (session auth, 404 while
   metadata is off): `{"people":[{name, person_id, portraits:{flat?,painted?,engraved?}}]}`, the names in the
   Author and Narrator credits of the books the caller's scopes grant (`catalog.ScopedPersonPortraits`, each
   spelling once, by name) that link to a person with a portrait; each style's value is the URL's 8-hex content
   version, never the URL (the player only ever asks the server). Answered through the list cache, with an ETag
-  of the content generation and the caller's scopes (`listCacheKey`), `private, no-cache`. **`GET
+  of this process (the generation starts again at every start), the content generation and the caller's scopes
+  (`listCacheKey`), the gzip answer's its own `-gz` one (`peopleETag`), `private, no-cache`. **`GET
   /meta/portrait?person=&style=&size=96|160|320|640[&v=]`** (media auth: `?token=` works; `v` is the player's
   cache key, not read): serves only the URL `meta_person_portraits` holds for a *linked* person and that style,
   and only while `meta.PortraitVersion` passes it (`model.ParsePortraitURL`: https, host exactly
@@ -1115,7 +1118,8 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   400 without `person`, with one past 200 bytes or carrying control characters (`validWorkID`), or a size outside
   `thumbSizes`. **Outbound allowlist** (security-critical): the fetch is `meta.Service.FetchPortrait` on its own
   `media.NewHostArtFetcher`, which refuses a URL off that host or not https before asking and ends a redirect
-  anywhere else (another host, a subdomain, a port, http) with `ErrArtURL`, on the covers' guarded transport
+  anywhere else (another host, a subdomain, a port, http) with `ErrArtURL` (a redirect's path on the host is not
+  held to the portrait shape), on the covers' guarded transport
   (public addresses only) and their fetch slots. The thumbnail, single flight, failure memory and cache are
   the community covers' (`serveRemoteThumbnail`, `remoteThumbnail` under the key space `p`, apart from the
   covers' `r`), ETag `thumbETag("portrait", size, v)`, `private, max-age=86400`; tests: both routes' allowed and

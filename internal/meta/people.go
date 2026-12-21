@@ -21,9 +21,11 @@ import (
 //
 // The portraits themselves are fanart.tv's images, which the server fetches
 // (FetchPortrait) so a listener's device never contacts a third party. That
-// fetch is held to one host and one URL shape (model.ParsePortraitURL), its
-// redirects included: unlike a community cover, whose host is whatever the
-// candidate names, a portrait comes from assets.fanart.tv or not at all.
+// fetch asks only a URL of one shape (model.ParsePortraitURL), and is held to
+// https on one host, its redirects included (a redirect may name another path
+// on that host, never another host, port or scheme): unlike a community cover,
+// whose host is whatever the candidate names, a portrait comes from
+// assets.fanart.tv or not at all.
 
 // PortraitHost is the one host a portrait is fetched from
 // (model.PortraitURLPattern's).
