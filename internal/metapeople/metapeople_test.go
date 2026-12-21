@@ -51,19 +51,30 @@ func TestLinkMatchesExactNamesByRole(t *testing.T) {
 		{WorkID: "hail-mary", Author: "Andy Weir & A. Weir", Narrator: "R. Porter", Books: 1},
 		// A work the job has no people for.
 		{WorkID: "unknown", Author: "Andy Weir", Books: 5},
+		// A narrator two people answer to has no narrator link, and that leaves
+		// the name's author link alone.
+		{WorkID: "read-one", Author: "Andy Weir", Narrator: "Ann Lee", Books: 1},
+	}
+	people["read-one"] = &meta.WorkPeople{Authors: []meta.MetaPersonRef{ref("andy-weir", "Andy Weir")},
+		Narrators: []meta.MetaPersonRef{ref("ann-lee-3", "Ann Lee"), ref("ann-lee-4", "Ann Lee")}}
+	key := func(name, role string) catalog.LinkKey {
+		return catalog.LinkKey{Name: names.MatchKey(name), Role: role}
 	}
 	got := Link(credits, people)
-	want := map[string]catalog.PersonLink{
-		names.MatchKey("Andy Weir"):  {PersonID: "andy-weir", Books: 3},
-		names.MatchKey("Ray Porter"): {PersonID: "ray-porter", Books: 2},
-		names.MatchKey("Zoe Doe"):    {PersonID: "zoe-doe", Books: 1},
+	// Each name links only in the role it was matched in: Ray Porter as a
+	// narrator, never as an author, and Zoe Doe in both, each counted apart.
+	want := map[catalog.LinkKey]catalog.PersonLink{
+		key("Andy Weir", catalog.RoleAuthor):    {PersonID: "andy-weir", Books: 4},
+		key("Ray Porter", catalog.RoleNarrator): {PersonID: "ray-porter", Books: 2},
+		key("Zoe Doe", catalog.RoleAuthor):      {PersonID: "zoe-doe", Books: 1},
+		key("Zoe Doe", catalog.RoleNarrator):    {PersonID: "zoe-doe", Books: 1},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("Link = %v, want %v", got, want)
 	}
 	for k, l := range want {
 		if got[k] != l {
-			t.Errorf("Link[%q] = %+v, want %+v", k, got[k], l)
+			t.Errorf("Link[%v] = %+v, want %+v", k, got[k], l)
 		}
 	}
 }
@@ -162,7 +173,7 @@ func newEnv(t *testing.T) *env {
 	return e
 }
 
-// listed is the names every scope sees with a portrait, by name.
+// listed is the names every scope sees with a portrait, by "name/role".
 func (e *env) listed(t *testing.T) map[string]catalog.NamedPortraits {
 	t.Helper()
 	libs, err := e.cat.ListLibraries(context.Background())
@@ -179,7 +190,7 @@ func (e *env) listed(t *testing.T) map[string]catalog.NamedPortraits {
 	}
 	out := map[string]catalog.NamedPortraits{}
 	for _, r := range rows {
-		out[r.Name] = r
+		out[r.Name+"/"+r.Role] = r
 	}
 	return out
 }
@@ -192,11 +203,12 @@ func TestRunLinksAndKeepsPortraits(t *testing.T) {
 		t.Fatal(err)
 	}
 	links, _ := e.cat.PersonLinks(ctx)
-	if links[names.MatchKey("Andy Weir")].PersonID != "andy-weir" || links[names.MatchKey("Ray Porter")].PersonID != "ray-porter" || len(links) != 2 {
+	if links[catalog.LinkKey{Name: names.MatchKey("Andy Weir"), Role: catalog.RoleAuthor}].PersonID != "andy-weir" ||
+		links[catalog.LinkKey{Name: names.MatchKey("Ray Porter"), Role: catalog.RoleNarrator}].PersonID != "ray-porter" || len(links) != 2 {
 		t.Fatalf("links = %v", links)
 	}
 	got := e.listed(t)
-	if len(got) != 1 || got["Andy Weir"].Flat != flat("andy-weir", "0123abcd") {
+	if len(got) != 1 || got["Andy Weir/author"].Flat != flat("andy-weir", "0123abcd") {
 		t.Fatalf("listed = %+v, want Andy Weir alone (Ray Porter has no portrait)", got)
 	}
 	if e.md.total() != 4 { // two works, two people
@@ -238,7 +250,7 @@ func TestRunLinksAndKeepsPortraits(t *testing.T) {
 	if g, _ := e.cat.ContentGeneration(); g == gen {
 		t.Fatal("a new portrait left the content generation")
 	}
-	if got := e.listed(t); got["Ray Porter"].Flat == "" {
+	if got := e.listed(t); got["Ray Porter/narrator"].Flat == "" {
 		t.Fatalf("listed = %+v, want Ray Porter's new portrait", got)
 	}
 }
@@ -281,6 +293,38 @@ func TestRunWritesPortraitsTogether(t *testing.T) {
 	}
 }
 
+// A name is listed only in the role it was linked in: an author credited with a
+// narrator's name, on a book with no community work, never shows the narrator's
+// face.
+func TestRunListsANameOnlyInItsRole(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := context.Background()
+	e.md.persons["ray-porter"] = model.PersonPortraits{Flat: flat("ray-porter", "89abcdef")}
+	libs, err := e.cat.ListLibraries(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Another Ray Porter, an author, and an Andy Weir who narrates, on books
+	// with no work.
+	for _, b := range []struct{ path, author, narrator string }{
+		{"Ray Porter/Memoir", "Ray Porter", ""},
+		{"Other/Read", "Other", "Andy Weir"},
+	} {
+		if _, err := e.cat.UpsertBook(ctx, &catalog.Book{LibraryID: libs[0].ID, RelPath: b.path, Title: b.path,
+			Author: b.author, Narrator: b.narrator, AddedAt: "2020-01-01"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := e.r.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got := e.listed(t)
+	if len(got) != 2 || got["Andy Weir/author"].PersonID != "andy-weir" || got["Ray Porter/narrator"].PersonID != "ray-porter" {
+		t.Fatalf("listed = %+v, want Andy Weir as an author and Ray Porter as a narrator alone", got)
+	}
+}
+
 // A failed read keeps what was stored; a person no name links to any more loses
 // its portraits.
 func TestRunKeepsStoredOnFailureAndPrunes(t *testing.T) {
@@ -295,7 +339,7 @@ func TestRunKeepsStoredOnFailureAndPrunes(t *testing.T) {
 	if err := e.r.RunOnce(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if got := e.listed(t); got["Andy Weir"].Flat == "" {
+	if got := e.listed(t); got["Andy Weir/author"].Flat == "" {
 		t.Fatalf("a failed refresh lost the stored portrait: %+v", got)
 	}
 

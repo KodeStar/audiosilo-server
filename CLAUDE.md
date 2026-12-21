@@ -394,7 +394,7 @@ stays in `shared_with` and may be sent back; capabilities `queue`, `collections`
 
 `0104` (server#678) adds `upcoming_held` (the works a book holds by title or position in a local series, beyond its own work key, as the upcoming job last classified it; derived, path-keyed, no FK to `books`, cascaded with the library, user-state writes); see Upcoming releases in CONVENTIONS.md.
 
-`0107` adds `person_links` (a credited name's `names.MatchKey` and the one community person it is), `meta_person_portraits` (a linked person's fanart.tv portrait URLs by style and when they were read) and `meta_work_people` (a work's authors and narrators as the job last read them): all derived and rebuilt by `internal/metapeople`; see Person portraits in CONVENTIONS.md.
+`0107` adds `person_links` (a credited name's `names.MatchKey`, the role it was matched in, `author` or `narrator`, and the one community person it is in that role), `meta_person_portraits` (a linked person's fanart.tv portrait URLs by style and when they were read) and `meta_work_people` (a work's authors and narrators as the job last read them): all derived and rebuilt by `internal/metapeople`; see Person portraits in CONVENTIONS.md.
 
 `0106` (server#736) adds `tokens.client_accepts` (the gated content kinds the token's app last listed in `X-AudioSilo-Accepts`) and `client_accepts_build` (the app/version that listed them, the only one they hold for); see Old-client gates in CONVENTIONS.md.
 
@@ -560,8 +560,8 @@ the other `?path=` content endpoints; 404 when metadata is disabled), plus
 404 when metadata is disabled or the work id is unknown). The player's community
 covers come through `GET /libraries/{id}/meta/cover?path=&url=&size=` (`meta_covers`;
 see Community covers).
-Person portraits (`person_portraits`, Preview): `GET /people/portraits` (the caller's credited names linked
-to a community person with a portrait, each style's content version) and `GET
+Person portraits (`person_portraits`, Preview): `GET /people/portraits` (the caller's credited names linked,
+per role, to a community person with a portrait: one entry per name and `role`, each style's content version) and `GET
 /meta/portrait?person=&style=&size=` (media auth; only a stored portrait on `assets.fanart.tv`); see Person
 portraits in CONVENTIONS.md.
 The player's browse lists are `GET /libraries/{id}/authors` (`{authors, unknown, total_books}`),

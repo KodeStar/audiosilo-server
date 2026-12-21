@@ -9,7 +9,8 @@
           "engraved": "string",
           "flat": "string",
           "painted": "string"
-        }
+        },
+        "role": "string"
       }
     ]
   }

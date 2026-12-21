@@ -21,10 +21,12 @@ func portraitURL(style, slug, v string) string {
 	return "https://" + meta.PortraitHost + "/people/" + style + "/" + slug + ".webp?v=" + v
 }
 
-// portraitEnv is a metadata-on env with two books in one library, "Andy
-// Weir/Project Hail Mary" (Andy Weir, read by Ray Porter) and "Hidden/Secret"
-// (Secret Person), each name linked to its person with a flat portrait (Andy
-// Weir's painted too), and a user granted the Andy Weir folder alone.
+// portraitEnv is a metadata-on env with three books in one library, "Andy
+// Weir/Project Hail Mary" (Andy Weir, read by Ray Porter), "Hidden/Secret"
+// (Secret Person) and "Ray Porter/Memoir" (by another Ray Porter, an author, read
+// by nobody), each name linked in its role to its person with a flat portrait
+// (Andy Weir's painted too; Ray Porter as a narrator alone), and a user granted
+// the Andy Weir folder alone.
 // fetches counts the portrait fetches (served locally as a small JPEG).
 type portraitEnv struct {
 	*testEnv
@@ -47,17 +49,22 @@ func newPortraitEnv(t *testing.T, enabled bool) *portraitEnv {
 	for _, b := range []catalog.Book{
 		{RelPath: "Andy Weir/Project Hail Mary", Title: "Project Hail Mary", Author: "Andy Weir", Narrator: "Ray Porter"},
 		{RelPath: "Hidden/Secret", Title: "Secret", Author: "Secret Person"},
+		{RelPath: "Ray Porter/Memoir", Title: "Memoir", Author: "Ray Porter"},
 	} {
 		b.LibraryID, b.AddedAt = lib.ID, "2020-01-01"
 		if _, err := e.cat.UpsertBook(ctx, &b); err != nil {
 			t.Fatal(err)
 		}
 	}
-	links := map[string]catalog.PersonLink{}
+	links := map[catalog.LinkKey]catalog.PersonLink{}
 	portraits := map[string]model.PersonPortraits{}
-	for name, id := range map[string]string{"Andy Weir": "andy-weir", "Ray Porter": "ray-porter", "Secret Person": "secret-person"} {
-		links[names.MatchKey(name)] = catalog.PersonLink{PersonID: id, Books: 1}
-		portraits[id] = model.PersonPortraits{Flat: portraitURL("flat", id, "0000000a")}
+	for _, l := range []struct{ name, role, id string }{
+		{"Andy Weir", catalog.RoleAuthor, "andy-weir"},
+		{"Ray Porter", catalog.RoleNarrator, "ray-porter"},
+		{"Secret Person", catalog.RoleAuthor, "secret-person"},
+	} {
+		links[catalog.LinkKey{Name: names.MatchKey(l.name), Role: l.role}] = catalog.PersonLink{PersonID: l.id, Books: 1}
+		portraits[l.id] = model.PersonPortraits{Flat: portraitURL("flat", l.id, "0000000a")}
 	}
 	portraits["andy-weir"] = model.PersonPortraits{Flat: portraitURL("flat", "andy-weir", "0000000a"),
 		Painted: portraitURL("painted", "andy-weir", "0000000b")}
@@ -99,11 +106,16 @@ func TestPersonPortraitsListsTheCallersNames(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("portraits = %d %s", resp.StatusCode, body)
 	}
-	for _, want := range []string{`"name":"Andy Weir","person_id":"andy-weir","portraits":{"flat":"0000000a","painted":"0000000b"}`,
-		`"name":"Ray Porter"`, `"name":"Secret Person"`} {
+	for _, want := range []string{`"name":"Andy Weir","role":"author","person_id":"andy-weir","portraits":{"flat":"0000000a","painted":"0000000b"}`,
+		`"name":"Ray Porter","role":"narrator"`, `"name":"Secret Person","role":"author"`} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("portraits missing %s: %s", want, body)
 		}
+	}
+	// A name has a portrait only in the role it was linked in: the narrator's
+	// face is not the author Ray Porter's.
+	if n := strings.Count(body, `"name":"Ray Porter"`); n != 1 || strings.Contains(body, `"name":"Ray Porter","role":"author"`) {
+		t.Fatalf("Ray Porter is listed as an author: %s", body)
 	}
 	if strings.Contains(body, "fanart") || strings.Contains(body, "https:") {
 		t.Fatalf("a portrait URL reached the client: %s", body)
@@ -219,7 +231,7 @@ func TestMetaPortraitRefusesWithoutFetching(t *testing.T) {
 	}
 	links, _ := e.cat.PersonLinks(ctx)
 	for _, id := range []string{"off-host", "other-style", "no-version"} {
-		links[names.MatchKey(id)] = catalog.PersonLink{PersonID: id, Books: 1}
+		links[catalog.LinkKey{Name: names.MatchKey(id), Role: catalog.RoleAuthor}] = catalog.PersonLink{PersonID: id, Books: 1}
 	}
 	if _, err := e.cat.SetPersonLinks(ctx, links); err != nil {
 		t.Fatal(err)

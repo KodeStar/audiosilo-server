@@ -598,7 +598,8 @@ func seedWirePortraits(t *testing.T, e *testEnv) {
 	if err := e.cat.PutPersonPortraits(ctx, map[string]model.PersonPortraits{"andy-weir": p}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.cat.SetPersonLinks(ctx, map[string]catalog.PersonLink{names.MatchKey("Andy Weir"): {PersonID: "andy-weir", Books: 1}}); err != nil {
+	key := catalog.LinkKey{Name: names.MatchKey("Andy Weir"), Role: catalog.RoleAuthor}
+	if _, err := e.cat.SetPersonLinks(ctx, map[catalog.LinkKey]catalog.PersonLink{key: {PersonID: "andy-weir", Books: 1}}); err != nil {
 		t.Fatal(err)
 	}
 }

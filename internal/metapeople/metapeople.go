@@ -11,9 +11,11 @@
 //  2. each book's credits are split (names.Split) and each name matched, by
 //     names.MatchKey alone (exact equality, no fuzzy match), to its work's
 //     authors (an Author credit) or narrators (a Narrator credit);
-//  3. a name links to a person only when every match, across every book, is
-//     the same person: a name two people answer to links to neither, since a
-//     wrong face is worse than a monogram (person_links);
+//  3. a name links to a person, in the role it was matched in, only when every
+//     match in that role, across every book, is the same person: a name two
+//     people answer to links to neither, and a name matched only as a narrator
+//     has no author link (nor the other way round), since a wrong face is worse
+//     than a monogram (person_links);
 //  4. each linked person's portraits are read (people/{id}?limit=1), again
 //     weekly (meta_person_portraits).
 //
@@ -329,7 +331,7 @@ func decodePeople(s string) *meta.WorkPeople {
 // portraits reads the portraits of each linked person not read within
 // refreshAge. A person the catalogue doesn't have keeps an empty row (for its
 // clock); a failed read keeps what was stored.
-func (r *Runner) portraits(ctx context.Context, links map[string]catalog.PersonLink) (err error) {
+func (r *Runner) portraits(ctx context.Context, links map[catalog.LinkKey]catalog.PersonLink) (err error) {
 	fetched, err := r.cat.PortraitsFetched(ctx)
 	if err != nil {
 		return err
@@ -368,15 +370,16 @@ func (r *Runner) portraits(ctx context.Context, links map[string]catalog.PersonL
 }
 
 // Link matches the names in credits to the people of their works (people, by
-// work id) and returns each name that links to exactly one person, by
-// names.MatchKey: an Author credit's names to the work's authors, a Narrator
-// credit's to its narrators, only exact key equality counting. A name matched to
-// two people anywhere (two people of one work, or one in one work and another in
-// the next) links to neither. Books counts each book once per name, however many
-// of its credits name it.
-func Link(credits []catalog.PersonCredit, people map[string]*meta.WorkPeople) map[string]catalog.PersonLink {
-	ids := map[string]map[string]bool{} // name key -> the people it matched
-	books := map[string]int{}
+// work id) and returns each name that links to exactly one person in a role, by
+// names.MatchKey and role: an Author credit's names to the work's authors
+// (catalog.RoleAuthor), a Narrator credit's to its narrators
+// (catalog.RoleNarrator), only exact key equality counting. A name matched in a
+// role to two people anywhere (two people of one work, or one in one work and
+// another in the next) links to neither in that role. Books counts each book
+// once per name and role, however many of its credits name it.
+func Link(credits []catalog.PersonCredit, people map[string]*meta.WorkPeople) map[catalog.LinkKey]catalog.PersonLink {
+	ids := map[catalog.LinkKey]map[string]bool{} // name key and role -> the people it matched
+	books := map[catalog.LinkKey]int{}
 	type keyedPeople struct{ authors, narrators map[string][]string } // ids by name key
 	keyed := map[string]keyedPeople{}                                 // by work id
 	for _, c := range credits {
@@ -389,32 +392,33 @@ func Link(credits []catalog.PersonCredit, people map[string]*meta.WorkPeople) ma
 			work = keyedPeople{refsByKey(p.Authors), refsByKey(p.Narrators)}
 			keyed[c.WorkID] = work
 		}
-		matched := map[string]bool{} // this credit pair's keys, so a book counts once
-		match := func(credit string, byKey map[string][]string) {
+		matched := map[catalog.LinkKey]bool{} // this credit pair's keys, so a book counts once
+		match := func(credit, role string, byKey map[string][]string) {
 			if credit == "" || len(byKey) == 0 {
 				return
 			}
 			for _, name := range names.Split(credit) {
-				k := names.MatchKey(name)
-				if k == "" || len(byKey[k]) == 0 {
+				nk := names.MatchKey(name)
+				if nk == "" || len(byKey[nk]) == 0 {
 					continue
 				}
+				k := catalog.LinkKey{Name: nk, Role: role}
 				if ids[k] == nil {
 					ids[k] = map[string]bool{}
 				}
-				for _, id := range byKey[k] {
+				for _, id := range byKey[nk] {
 					ids[k][id] = true
 				}
 				matched[k] = true
 			}
 		}
-		match(c.Author, work.authors)
-		match(c.Narrator, work.narrators)
+		match(c.Author, catalog.RoleAuthor, work.authors)
+		match(c.Narrator, catalog.RoleNarrator, work.narrators)
 		for k := range matched {
 			books[k] += c.Books
 		}
 	}
-	out := map[string]catalog.PersonLink{}
+	out := map[catalog.LinkKey]catalog.PersonLink{}
 	for k, set := range ids {
 		if len(set) == 1 {
 			for id := range set {

@@ -20,11 +20,16 @@ import (
 // fetches an image: the player is handed a person id and a content version per
 // style, never a fanart.tv URL, and asks GET /meta/portrait for the thumbnail.
 
-// personPortraits is one entry of GET /people/portraits.
+// personPortraits is one entry of GET /people/portraits: one per name and role.
 type personPortraits struct {
 	// Name is the name as the caller's books spell it (one of a credit's names,
-	// names.Split), the key a player looks a person up by.
-	Name     string `json:"name"`
+	// names.Split), with Role the key a player looks a person up by.
+	Name string `json:"name"`
+	// Role is the credit the name was matched in, "author" (an Author credit)
+	// or "narrator" (a Narrator credit): a name has a portrait only in the role
+	// it was matched in, and a name in both credits has an entry for each it
+	// links in, so a narrator's face never shows on an author of the same name.
+	Role     string `json:"role"`
 	PersonID string `json:"person_id"`
 	// Portraits is each style's content version (the portrait URL's 8-hex v),
 	// a style with none omitted: the player's &v= on GET /meta/portrait, so a
@@ -80,10 +85,11 @@ func peopleETag(gen uint64, key [32]byte, gzip bool) string {
 	return etag + `"`
 }
 
-// handlePersonPortraits serves GET /people/portraits: {"people": [{name,
+// handlePersonPortraits serves GET /people/portraits: {"people": [{name, role,
 // person_id, portraits: {flat?, painted?, engraved?}}]}, the names in the Author
-// and Narrator credits of the books the caller can see that link to a community
-// person with a portrait, by name (catalog.ScopedPersonPortraits). An ETag of
+// and Narrator credits of the books the caller can see that link, in that
+// credit's role, to a community person with a portrait, by name and then role
+// (catalog.ScopedPersonPortraits). An ETag of
 // the content generation (this process's) and the caller's scopes makes a repeat
 // a 304 until a link, a portrait or a book changes (peopleETag). 404 while
 // metadata is off (the capability is false then).
@@ -117,7 +123,7 @@ func (a *API) handlePersonPortraits(w http.ResponseWriter, r *http.Request) {
 	out := make([]personPortraits, 0, len(rows))
 	for _, row := range rows {
 		if v, ok := versionsOf(row.PersonPortraits); ok {
-			out = append(out, personPortraits{Name: row.Name, PersonID: row.PersonID, Portraits: v})
+			out = append(out, personPortraits{Name: row.Name, Role: row.Role, PersonID: row.PersonID, Portraits: v})
 		}
 	}
 	write(map[string]any{"people": out})

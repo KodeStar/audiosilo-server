@@ -168,8 +168,8 @@ func TestUserStateWritesLeaveTheContentGeneration(t *testing.T) {
 	moved("person's portrait changed", exec(portraitSave, "u2", 3))
 	moved("person's portraits dropped", exec(`DELETE FROM meta_person_portraits WHERE person_id = 'p1'`))
 	// A name's link is GET /people/portraits' too, but not its book count.
-	linkSave := `INSERT INTO person_links(name_key, person_id, books) VALUES('annlee', ?, ?)
-		ON CONFLICT(name_key) DO UPDATE SET person_id = excluded.person_id, books = excluded.books`
+	linkSave := `INSERT INTO person_links(name_key, role, person_id, books) VALUES('annlee', 'author', ?, ?)
+		ON CONFLICT(name_key, role) DO UPDATE SET person_id = excluded.person_id, books = excluded.books`
 	moved("name linked", exec(linkSave, "ann-lee", 1))
 	still("linked name's book count changed", exec(linkSave, "ann-lee", 2))
 	moved("name linked to another person", exec(linkSave, "ann-lee-2", 2))

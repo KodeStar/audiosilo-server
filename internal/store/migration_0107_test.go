@@ -22,7 +22,7 @@ func TestMigration0107PersonPortraits(t *testing.T) {
 			t.Fatalf("%s after the migration = %v, want empty", table, got)
 		}
 	}
-	if _, err := db.ExecContext(t.Context(), `INSERT INTO person_links(name_key, person_id, books) VALUES('andyweir', 'andy-weir', 2)`); err != nil {
+	if _, err := db.ExecContext(t.Context(), `INSERT INTO person_links(name_key, role, person_id, books) VALUES('andyweir', 'author', 'andy-weir', 2)`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.ExecContext(t.Context(), `INSERT INTO meta_person_portraits(person_id, flat, fetched_at) VALUES('andy-weir', 'u', 1)`); err != nil {
@@ -33,8 +33,14 @@ func TestMigration0107PersonPortraits(t *testing.T) {
 	if want := []string{"andyweir:u::"}; !slices.Equal(got, want) {
 		t.Fatalf("rows = %v, want %v", got, want)
 	}
-	// One link per name.
-	if _, err := db.ExecContext(t.Context(), `INSERT INTO person_links(name_key, person_id, books) VALUES('andyweir', 'other', 1)`); err == nil {
-		t.Fatal("a second link for one name was accepted")
+	// One link per name and role, and a role is an author or a narrator.
+	if _, err := db.ExecContext(t.Context(), `INSERT INTO person_links(name_key, role, person_id, books) VALUES('andyweir', 'author', 'other', 1)`); err == nil {
+		t.Fatal("a second author link for one name was accepted")
+	}
+	if _, err := db.ExecContext(t.Context(), `INSERT INTO person_links(name_key, role, person_id, books) VALUES('andyweir', 'narrator', 'other', 1)`); err != nil {
+		t.Fatalf("a narrator link beside the name's author link: %v", err)
+	}
+	if _, err := db.ExecContext(t.Context(), `INSERT INTO person_links(name_key, role, person_id, books) VALUES('andyweir', 'editor', 'other', 1)`); err == nil {
+		t.Fatal("a link in a role other than author or narrator was accepted")
 	}
 }

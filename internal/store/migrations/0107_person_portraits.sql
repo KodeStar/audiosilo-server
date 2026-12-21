@@ -10,13 +10,18 @@
 -- nothing moves it with a book or purges it with a user.
 --
 -- person_links: a credited name (names.MatchKey: NFKD without accents, case,
--- spacing and punctuation) and the one community person every book's work names
--- it as; a name two people answer to has no row. books is how many books' credits
--- named it.
+-- spacing and punctuation) in a role (an Author credit's name matched to a
+-- work's authors, a Narrator credit's to its narrators) and the one community
+-- person every book's work names it as in that role; a name two people answer to
+-- in a role has no row for it. A name has a portrait only in the role it was
+-- matched in, so a narrator's face never shows on an author of the same name.
+-- books is how many books' credits named it in the role.
 CREATE TABLE person_links (
-    name_key  TEXT PRIMARY KEY,
+    name_key  TEXT NOT NULL,
+    role      TEXT NOT NULL CHECK (role IN ('author', 'narrator')),
     person_id TEXT NOT NULL,
-    books     INTEGER NOT NULL
+    books     INTEGER NOT NULL,
+    PRIMARY KEY (name_key, role)
 ) WITHOUT ROWID;
 CREATE INDEX idx_person_links_person ON person_links(person_id);
 

@@ -13,7 +13,8 @@ import (
 )
 
 // Person portraits (internal/metapeople, migration 0107): which community person
-// each name in the books' credits is (person_links), the fanart.tv portraits the
+// each name in the books' credits is in the role it is credited in
+// (person_links), the fanart.tv portraits the
 // community catalogue lists for those people (meta_person_portraits), and the
 // people of each community work the books are, as the job last read them
 // (meta_work_people). All derived: the job rebuilds them from the books and the
@@ -107,27 +108,43 @@ func (c *Catalog) DeleteWorkPeople(ctx context.Context, ids []string) error {
 	})
 }
 
-// PersonLink is the community person a credited name is, and how many books'
-// credits name it.
+// The roles a credited name is linked in (person_links.role): an Author
+// credit's name, matched to its work's authors, or a Narrator credit's, matched
+// to its narrators.
+const (
+	RoleAuthor   = "author"
+	RoleNarrator = "narrator"
+)
+
+// LinkKey is what a link is keyed by: a credited name's names.MatchKey and the
+// role it was matched in. A name links per role, so a narrator's portrait never
+// shows on an author of the same name (a wrong face is worse than a monogram).
+type LinkKey struct {
+	Name string
+	Role string
+}
+
+// PersonLink is the community person a credited name is in a role, and how many
+// books' credits name it in that role.
 type PersonLink struct {
 	PersonID string
 	Books    int
 }
 
-// PersonLinks is every name's link, by names.MatchKey.
-func (c *Catalog) PersonLinks(ctx context.Context) (map[string]PersonLink, error) {
-	rows, err := c.db.QueryContext(ctx, `SELECT name_key, person_id, books FROM person_links`)
+// PersonLinks is every name's link, by LinkKey.
+func (c *Catalog) PersonLinks(ctx context.Context) (map[LinkKey]PersonLink, error) {
+	rows, err := c.db.QueryContext(ctx, `SELECT name_key, role, person_id, books FROM person_links`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := map[string]PersonLink{}
+	out := map[LinkKey]PersonLink{}
 	for rows.Next() {
 		var (
-			key string
+			key LinkKey
 			l   PersonLink
 		)
-		if err := rows.Scan(&key, &l.PersonID, &l.Books); err != nil {
+		if err := rows.Scan(&key.Name, &key.Role, &l.PersonID, &l.Books); err != nil {
 			return nil, err
 		}
 		out[key] = l
@@ -135,7 +152,16 @@ func (c *Catalog) PersonLinks(ctx context.Context) (map[string]PersonLink, error
 	return out, rows.Err()
 }
 
-// SetPersonLinks makes the links exactly links (by names.MatchKey) and reports
+// compareLinkKeys orders link keys by name, then role, so a write's order is
+// stable.
+func compareLinkKeys(a, b LinkKey) int {
+	if c := strings.Compare(a.Name, b.Name); c != 0 {
+		return c
+	}
+	return strings.Compare(a.Role, b.Role)
+}
+
+// SetPersonLinks makes the links exactly links (by LinkKey) and reports
 // whether any changed. Nothing is written when none did, so an unchanged run
 // leaves the content caches warm. The write goes through the user-state path
 // (store's userStateTables): a name linked, unlinked or linked to another person
@@ -143,18 +169,18 @@ func (c *Catalog) PersonLinks(ctx context.Context) (map[string]PersonLink, error
 // change to a link's book count alone, which no answer reads, does not. The job
 // is the table's one writer, so the read the difference is taken against is
 // still the table's when it is written.
-func (c *Catalog) SetPersonLinks(ctx context.Context, links map[string]PersonLink) (bool, error) {
+func (c *Catalog) SetPersonLinks(ctx context.Context, links map[LinkKey]PersonLink) (bool, error) {
 	old, err := c.PersonLinks(ctx)
 	if err != nil {
 		return false, err
 	}
-	var gone []string
+	var gone []LinkKey
 	for key := range old {
 		if _, ok := links[key]; !ok {
 			gone = append(gone, key)
 		}
 	}
-	var put []string
+	var put []LinkKey
 	for key, l := range links {
 		if o, ok := old[key]; !ok || o != l {
 			put = append(put, key)
@@ -163,19 +189,19 @@ func (c *Catalog) SetPersonLinks(ctx context.Context, links map[string]PersonLin
 	if len(gone) == 0 && len(put) == 0 {
 		return false, nil
 	}
-	slices.Sort(gone)
-	slices.Sort(put)
+	slices.SortFunc(gone, compareLinkKeys)
+	slices.SortFunc(put, compareLinkKeys)
 	return true, c.db.WithUserStateTx(ctx, "SetPersonLinks", func(tx *sql.Tx) error {
 		for _, key := range gone {
-			if _, err := tx.ExecContext(ctx, `DELETE FROM person_links WHERE name_key = ?`, key); err != nil {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM person_links WHERE name_key = ? AND role = ?`, key.Name, key.Role); err != nil {
 				return err
 			}
 		}
 		for _, key := range put {
 			l := links[key]
-			if _, err := tx.ExecContext(ctx, `INSERT INTO person_links(name_key, person_id, books) VALUES(?,?,?)
-				ON CONFLICT(name_key) DO UPDATE SET person_id = excluded.person_id, books = excluded.books`,
-				key, l.PersonID, l.Books); err != nil {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO person_links(name_key, role, person_id, books) VALUES(?,?,?,?)
+				ON CONFLICT(name_key, role) DO UPDATE SET person_id = excluded.person_id, books = excluded.books`,
+				key.Name, key.Role, l.PersonID, l.Books); err != nil {
 				return err
 			}
 		}
@@ -249,56 +275,62 @@ func (c *Catalog) PersonPortraitURL(ctx context.Context, id, style string) (stri
 	return p.Get(style), nil
 }
 
-// NamedPortraits is a name as the caller's books spell it, the community person
-// it links to, and that person's stored portrait URLs.
+// NamedPortraits is a name as the caller's books spell it, the role its credit
+// gives it (RoleAuthor or RoleNarrator), the community person it links to in
+// that role, and that person's stored portrait URLs.
 type NamedPortraits struct {
 	Name     string
+	Role     string
 	PersonID string
 	model.PersonPortraits
 }
 
 // ScopedPersonPortraits lists the names in the Author and Narrator credits of
-// the books scopes grant (names.Split: each name of a co-credit) that link to a
-// person with at least one portrait, each spelling once, by name. A name in no
-// book the caller can see is never listed, so the answer says nothing about
-// another part of the server.
+// the books scopes grant (names.Split: each name of a co-credit) that link, in
+// that credit's role, to a person with at least one portrait: each spelling once
+// per role, by name and then role. A name credited only as a narrator is never
+// listed as an author, however an author of that name is linked, and the other
+// way round. A name in no book the caller can see is never listed, so the answer
+// says nothing about another part of the server.
 func (c *Catalog) ScopedPersonPortraits(ctx context.Context, scopes []Scope) ([]NamedPortraits, error) {
 	type linked struct {
-		key string
+		key LinkKey
 		NamedPortraits
 	}
+	type credit struct{ role, names string }
 	var out []NamedPortraits
 	err := c.db.WithReadTx(ctx, func(tx *sql.Tx) error {
 		links, err := queryRows(ctx, tx, func(r *sql.Rows, l *linked) error {
-			return r.Scan(&l.key, &l.PersonID, &l.Flat, &l.Painted, &l.Engraved)
-		}, `SELECT l.name_key, l.person_id, m.flat, m.painted, m.engraved
+			return r.Scan(&l.key.Name, &l.key.Role, &l.PersonID, &l.Flat, &l.Painted, &l.Engraved)
+		}, `SELECT l.name_key, l.role, l.person_id, m.flat, m.painted, m.engraved
 			FROM person_links l JOIN meta_person_portraits m ON m.person_id = l.person_id
 			WHERE m.flat <> '' OR m.painted <> '' OR m.engraved <> ''`)
 		if err != nil || len(links) == 0 {
 			return err
 		}
-		byKey := make(map[string]NamedPortraits, len(links))
+		byKey := make(map[LinkKey]NamedPortraits, len(links))
 		for _, l := range links {
+			l.Role = l.key.Role
 			byKey[l.key] = l.NamedPortraits
 		}
 		filter, args := scopesFilterSQL("library_id", "rel_path", scopes)
 		where := bookLibraryIDs + ` AND ` + filter
 		// The > '' terms (no empty credit names anyone) let each arm read its
 		// covering index (idx_books_author; idx_books_narrator, a partial one).
-		credits, err := queryRows(ctx, tx, func(r *sql.Rows, credit *string) error { return r.Scan(credit) },
-			`SELECT author FROM books WHERE author > '' AND `+where+
-				` UNION SELECT narrator FROM books WHERE narrator > '' AND `+where, slices.Concat(args, args)...)
+		credits, err := queryRows(ctx, tx, func(r *sql.Rows, c *credit) error { return r.Scan(&c.role, &c.names) },
+			`SELECT '`+RoleAuthor+`', author FROM books WHERE author > '' AND `+where+
+				` UNION SELECT '`+RoleNarrator+`', narrator FROM books WHERE narrator > '' AND `+where, slices.Concat(args, args)...)
 		if err != nil {
 			return err
 		}
-		seen := map[string]bool{}
-		for _, credit := range credits {
-			for _, name := range creditNames(credit) {
-				if seen[name] {
+		seen := map[[2]string]bool{}
+		for _, cr := range credits {
+			for _, name := range creditNames(cr.names) {
+				if seen[[2]string{name, cr.role}] {
 					continue
 				}
-				seen[name] = true
-				if n, ok := byKey[nameMatchKey(name)]; ok {
+				seen[[2]string{name, cr.role}] = true
+				if n, ok := byKey[LinkKey{Name: nameMatchKey(name), Role: cr.role}]; ok {
 					n.Name = name
 					out = append(out, n)
 				}
@@ -309,6 +341,8 @@ func (c *Catalog) ScopedPersonPortraits(ctx context.Context, scopes []Scope) ([]
 	if err != nil {
 		return nil, err
 	}
-	slices.SortFunc(out, func(a, b NamedPortraits) int { return strings.Compare(a.Name, b.Name) })
+	slices.SortFunc(out, func(a, b NamedPortraits) int {
+		return compareLinkKeys(LinkKey{a.Name, a.Role}, LinkKey{b.Name, b.Role})
+	})
 	return out, nil
 }

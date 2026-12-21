@@ -1093,8 +1093,10 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   authors and every recording's narrators, kept a week in `meta_work_people`, a failed read keeping the stored one);
   each credit is split (`names.Split`) and matched by `names.MatchKey` alone (`match.SeriesKey`: NFKD, letters and numbers, lowercase; no
   "Surname, Given" turn, no fuzzy match), an Author credit to the work's authors and a Narrator credit to its
-  narrators (`metapeople.Link`); a name links only when every match on every book is one person (`person_links`),
-  so a name two people answer to gets no portrait and an unmatched name no fallback search. Each linked person's
+  narrators (`metapeople.Link`); a name links per role (`catalog.LinkKey`: the name's key and `author` or
+  `narrator`), and only when every match in that role on every book is one person (`person_links`), so a name two
+  people answer to gets no portrait, an unmatched name no fallback search, and a name matched only as a narrator
+  has no author portrait (nor the other way round): a narrator's face never shows on an author of the same name. Each linked person's
   `people/{id}?limit=1` is read weekly through the run's `Pacer` (`meta.Service.Person`, each URL kept only when
   `meta.PortraitVersion` holds it to its style; `meta_person_portraits`, an all-empty row for a person with none or
   an artifact older than 15, for its clock); unlinked people's rows are pruned. Ten failed reads in a row end a run.
@@ -1104,9 +1106,11 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   metadata switched off or the server stopping, still writes the batch it held: `flushLeft`), so an unchanged run
   leaves the caches warm, a changed link or URL moves the generation, and a first run over a large library moves it
   once a batch rather than once a person. **`GET /people/portraits`** (session auth, 404 while
-  metadata is off): `{"people":[{name, person_id, portraits:{flat?,painted?,engraved?}}]}`, the names in the
+  metadata is off): `{"people":[{name, role, person_id, portraits:{flat?,painted?,engraved?}}]}`, the names in the
   Author and Narrator credits of the books the caller's scopes grant (`catalog.ScopedPersonPortraits`, each
-  spelling once, by name) that link to a person with a portrait; each style's value is the URL's 8-hex content
+  spelling once per role, by name and then role) that link, in their credit's role (`"author"` for an Author
+  credit, `"narrator"` for a Narrator credit), to a person with a portrait; a player looks a person up by name and
+  role, never by name alone; each style's value is the URL's 8-hex content
   version, never the URL (the player only ever asks the server). Answered through the list cache, with an ETag
   of this process (the generation starts again at every start), the content generation and the caller's scopes
   (`listCacheKey`), the gzip answer's its own `-gz` one (`peopleETag`), `private, no-cache`. **`GET
