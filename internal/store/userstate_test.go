@@ -156,6 +156,17 @@ func TestUserStateWritesLeaveTheContentGeneration(t *testing.T) {
 	moved("owned work's identifiers re-keyed", exec(ownedSave, "i:9780000000000", "w1", "c"))
 	moved("owned work changed", exec(ownedSave, "a:B0ABCDEFGH", "w2", "d"))
 	moved("owned work forgotten", exec(`DELETE FROM upcoming_owned WHERE library_id = 1 AND path = 'Book'`))
+	// Person portraits (0107): a work's people are the job's memory; a person's
+	// portraits are GET /people/portraits', except when they were read.
+	still("work people read", exec(`INSERT INTO meta_work_people(work_id, people, fetched_at) VALUES('w1', '{}', 1)
+		ON CONFLICT(work_id) DO UPDATE SET people = excluded.people, fetched_at = excluded.fetched_at`))
+	still("work people dropped", exec(`DELETE FROM meta_work_people WHERE work_id = 'w1'`))
+	portraitSave := `INSERT INTO meta_person_portraits(person_id, flat, painted, engraved, fetched_at) VALUES('p1', ?, '', '', ?)
+		ON CONFLICT(person_id) DO UPDATE SET flat = excluded.flat, fetched_at = excluded.fetched_at`
+	moved("person's portraits read", exec(portraitSave, "u1", 1))
+	still("person's portraits read again", exec(portraitSave, "u1", 2))
+	moved("person's portrait changed", exec(portraitSave, "u2", 3))
+	moved("person's portraits dropped", exec(`DELETE FROM meta_person_portraits WHERE person_id = 'p1'`))
 	// A default write moves it whatever it writes.
 	moved("default progress update", func() error {
 		_, err := db.ExecContext(ctx, saveProgress, 4.0)

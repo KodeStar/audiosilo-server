@@ -17,11 +17,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kodestar/audiosilo-meta/pkg/model"
+
 	"github.com/kodestar/audiosilo-server/internal/auth"
 	"github.com/kodestar/audiosilo-server/internal/catalog"
 	"github.com/kodestar/audiosilo-server/internal/library"
 	"github.com/kodestar/audiosilo-server/internal/meta"
 	"github.com/kodestar/audiosilo-server/internal/metadata"
+	"github.com/kodestar/audiosilo-server/internal/names"
 	"github.com/kodestar/audiosilo-server/internal/upcoming"
 )
 
@@ -534,6 +537,14 @@ func wireCases(t *testing.T) []wireCase {
 			body:  get(bookURL(m.metaLib, "meta", metaBook), m.adminTok),
 			types: wireAt[meta.Enrichment]("$"),
 		},
+		{name: "people-portraits", route: "GET /api/v1/people/portraits (a person with a portrait in every style)",
+			body: func(t *testing.T) string {
+				seedWirePortraits(t, m.testEnv)
+				return wireOK(t, m.testEnv, "GET", "/api/v1/people/portraits", m.adminTok, "")
+			},
+			keys:  []string{"handlePersonPortraits"},
+			types: wireAt[personPortraits]("$.people[]"),
+		},
 		{name: "upcoming", route: "GET /api/v1/me/upcoming", body: wireCall(u.testEnv, "GET", upcomingPath, adminSession(t, u.testEnv), ""),
 			types: wireAt[upcoming.Answer]("$"),
 		},
@@ -573,6 +584,23 @@ func wireCases(t *testing.T) []wireCase {
 	// The variants (wire_variants_test.go) go before auth-password, which stays last.
 	last := len(cases) - 1
 	return slices.Concat(cases[:last], wireVariantCases(t, m), cases[last:])
+}
+
+// seedWirePortraits links metaBook's author to a person with a portrait in every
+// style, as the person portraits job would.
+func seedWirePortraits(t *testing.T, e *testEnv) {
+	t.Helper()
+	ctx := context.Background()
+	p := model.PersonPortraits{}
+	for _, style := range model.PortraitStyles() {
+		p.Set(style, "https://assets.fanart.tv/people/"+style+"/andy-weir.webp?v=0123abcd")
+	}
+	if err := e.cat.PutPersonPortraits(ctx, "andy-weir", p, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.cat.SetPersonLinks(ctx, map[string]catalog.PersonLink{names.MatchKey("Andy Weir"): {PersonID: "andy-weir", Books: 1}}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // The types and keys several cases share.

@@ -168,3 +168,33 @@ func TestPersonKey(t *testing.T) {
 		t.Error("a name with no letter or digit has no key (never grouped)")
 	}
 }
+
+func TestMatchKey(t *testing.T) {
+	t.Parallel()
+	same := [][]string{
+		{"Zoë Kravitz", "ZOE  KRAVITZ", "Zoe Kravitz", "Zoë Kravitz"},
+		{"J.R.R. Tolkien", "J. R. R. Tolkien", "j r r tolkien"},
+		{"Ｒａｙ Ｐｏｒｔｅｒ", "Ray Porter"}, // fullwidth (NFKD's compatibility forms)
+		{"Ursula K. Le Guin", "Ursula K Le-Guin"},
+	}
+	for _, group := range same {
+		for _, n := range group[1:] {
+			if MatchKey(n) != MatchKey(group[0]) {
+				t.Errorf("MatchKey(%q) = %q, want %q's %q", n, MatchKey(n), group[0], MatchKey(group[0]))
+			}
+		}
+	}
+	differ := [][2]string{
+		{"Le Guin, Ursula K.", "Ursula K. Le Guin"}, // not turned round
+		{"Ray Porter", "Ray Porter Jr"},
+		{"Иван Петров", "Ivan Petrov"},
+	}
+	for _, d := range differ {
+		if MatchKey(d[0]) == MatchKey(d[1]) {
+			t.Errorf("MatchKey(%q) = MatchKey(%q)", d[0], d[1])
+		}
+	}
+	if k := MatchKey(" ., "); k != "" {
+		t.Errorf("MatchKey of punctuation = %q, want empty", k)
+	}
+}

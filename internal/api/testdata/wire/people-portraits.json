@@ -1,0 +1,16 @@
+{
+  "route": "GET /api/v1/people/portraits (a person with a portrait in every style)",
+  "shape": {
+    "people": [
+      {
+        "name": "string",
+        "person_id": "string",
+        "portraits": {
+          "engraved": "string",
+          "flat": "string",
+          "painted": "string"
+        }
+      }
+    ]
+  }
+}

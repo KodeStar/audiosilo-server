@@ -1,7 +1,8 @@
 // Package names reads the people in the catalogue's single Author and Narrator
 // strings: which names a credit holds (Split), whether a name is written
 // "Surname, Given" (Reversed), the key two spellings of one name share
-// (PersonKey), and the key a credit sorts by surname first (SortKey). Tag data
+// (PersonKey), the key a name is matched to a community person's by (MatchKey),
+// and the key a credit sorts by surname first (SortKey). Tag data
 // is messy, so every rule here is deliberately shy: a wrong split invents a
 // person, a wrong surname misfiles one.
 package names
@@ -10,6 +11,8 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
+
+	"golang.org/x/text/unicode/norm"
 
 	"github.com/kodestar/audiosilo-server/pkg/match"
 )
@@ -99,6 +102,21 @@ func PersonKey(name string) string {
 		name = given + " " + surname
 	}
 	return match.Fold(name)
+}
+
+// MatchKey is the key a name is matched to a community person's by: compatibility
+// forms and accents dropped (NFKD without its combining marks), then case,
+// spacing and punctuation (match.Fold), so "Zoë  Kravitz", "ZOE KRAVITZ" and
+// "Zoe Kravitz" share one and "J.R.R." matches "J. R. R.". Unlike PersonKey it
+// does not turn "Surname, Given" round: only names written alike match. "" when
+// no letter or digit is left.
+func MatchKey(name string) string {
+	return match.Fold(strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.Mn, r) {
+			return -1
+		}
+		return r
+	}, norm.NFKD.String(name)))
 }
 
 // suffixes trail a name without being its surname ("Martin Luther King Jr").
