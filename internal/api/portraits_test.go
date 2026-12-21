@@ -1,10 +1,7 @@
 package api
 
 import (
-	"bytes"
 	"context"
-	"image"
-	"image/jpeg"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -13,15 +10,15 @@ import (
 
 	"github.com/kodestar/audiosilo-meta/pkg/model"
 
-	"github.com/kodestar/audiosilo-server/internal/auth"
 	"github.com/kodestar/audiosilo-server/internal/catalog"
+	"github.com/kodestar/audiosilo-server/internal/meta"
 	"github.com/kodestar/audiosilo-server/internal/names"
 )
 
 // portraitURL is a portrait URL of style for slug at version v, as the catalogue
 // states one.
 func portraitURL(style, slug, v string) string {
-	return "https://" + "assets.fanart.tv/people/" + style + "/" + slug + ".webp?v=" + v
+	return "https://" + meta.PortraitHost + "/people/" + style + "/" + slug + ".webp?v=" + v
 }
 
 // portraitEnv is a metadata-on env with two books in one library, "Andy
@@ -57,38 +54,38 @@ func newPortraitEnv(t *testing.T, enabled bool) *portraitEnv {
 		}
 	}
 	links := map[string]catalog.PersonLink{}
+	portraits := map[string]model.PersonPortraits{}
 	for name, id := range map[string]string{"Andy Weir": "andy-weir", "Ray Porter": "ray-porter", "Secret Person": "secret-person"} {
 		links[names.MatchKey(name)] = catalog.PersonLink{PersonID: id, Books: 1}
-		p := model.PersonPortraits{Flat: portraitURL("flat", id, "0000000a")}
-		if id == "andy-weir" {
-			p.Painted = portraitURL("painted", id, "0000000b")
-		}
-		if err := e.cat.PutPersonPortraits(ctx, id, p, time.Now()); err != nil {
-			t.Fatal(err)
-		}
+		portraits[id] = model.PersonPortraits{Flat: portraitURL("flat", id, "0000000a")}
+	}
+	portraits["andy-weir"] = model.PersonPortraits{Flat: portraitURL("flat", "andy-weir", "0000000a"),
+		Painted: portraitURL("painted", "andy-weir", "0000000b")}
+	if err := e.cat.PutPersonPortraits(ctx, portraits, time.Now()); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := e.cat.SetPersonLinks(ctx, links); err != nil {
 		t.Fatal(err)
 	}
-	e.adminTok, _ = e.auth.IssueToken(ctx, e.adminID, auth.KindSession, "t", 0)
-	kid, _ := e.auth.CreateUser(ctx, "kid", "kid-password", auth.RoleUser)
-	share, _ := e.cat.CreateShare(ctx, catalog.Share{Name: "Weir only"})
+	e.adminTok = adminSession(t, e.testEnv)
+	kidID, kidTok := newUserWithSession(t, e.testEnv, "kid", false)
+	share, err := e.cat.CreateShare(ctx, catalog.Share{Name: "Weir only"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := e.cat.AddSharePath(ctx, share.ID, catalog.PathRule{LibraryID: lib.ID, Path: "Andy Weir"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.cat.GrantShare(ctx, kid.ID, share.ID); err != nil {
+	if err := e.cat.GrantShare(ctx, kidID, share.ID); err != nil {
 		t.Fatal(err)
 	}
-	e.kidTok, _ = e.auth.IssueToken(ctx, kid.ID, auth.KindSession, "t", 0)
+	e.kidTok = kidTok
 
-	var small bytes.Buffer
-	if err := jpeg.Encode(&small, image.NewRGBA(image.Rect(0, 0, 40, 40)), nil); err != nil {
-		t.Fatal(err)
-	}
+	small := testImage(t, 40, 40, false)
 	e.api.fetchPortrait = func(_ context.Context, url, _ string, _ int64) ([]byte, error) {
 		e.fetches.Add(1)
 		e.fetched.Store(url)
-		return small.Bytes(), nil
+		return small, nil
 	}
 	return e
 }
@@ -136,8 +133,8 @@ func TestPersonPortraitsETag(t *testing.T) {
 		t.Fatalf("another caller with the admin's ETag = %d, want 200", resp.StatusCode)
 	}
 	// A changed portrait moves it.
-	if err := e.cat.PutPersonPortraits(context.Background(), "ray-porter",
-		model.PersonPortraits{Flat: portraitURL("flat", "ray-porter", "0000000c")}, time.Now()); err != nil {
+	if err := e.cat.PutPersonPortraits(context.Background(), map[string]model.PersonPortraits{
+		"ray-porter": {Flat: portraitURL("flat", "ray-porter", "0000000c")}}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	resp, body := e.doHeaders(t, "GET", "/api/v1/people/portraits", e.adminTok, "", match)
@@ -206,15 +203,13 @@ func TestMetaPortraitRefusesWithoutFetching(t *testing.T) {
 	// A stored row the job would never write: off the host, another style's
 	// URL under flat, a URL that isn't a portrait's shape; and a person whose
 	// row no name links to.
-	for id, p := range map[string]model.PersonPortraits{
+	if err := e.cat.PutPersonPortraits(ctx, map[string]model.PersonPortraits{
 		"off-host":    {Flat: "https://evil.example/people/flat/off-host.webp?v=0000000a"},
 		"other-style": {Flat: portraitURL("painted", "other-style", "0000000a")},
 		"no-version":  {Flat: "https://assets.fanart.tv/people/flat/no-version.webp"},
 		"unlinked":    {Flat: portraitURL("flat", "unlinked", "0000000a")},
-	} {
-		if err := e.cat.PutPersonPortraits(ctx, id, p, time.Now()); err != nil {
-			t.Fatal(err)
-		}
+	}, time.Now()); err != nil {
+		t.Fatal(err)
 	}
 	links, _ := e.cat.PersonLinks(ctx)
 	for _, id := range []string{"off-host", "other-style", "no-version"} {

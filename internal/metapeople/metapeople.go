@@ -79,6 +79,10 @@ const (
 	// maxFailStreak consecutive failed reads end the run (the service is down):
 	// what was read is kept, and the next run asks again.
 	maxFailStreak = 10
+	// flushEvery reads are written in one transaction (and the rest at the
+	// read's end), so a first run over a large library is a few commits that
+	// move the content generation a few times, not once a person.
+	flushEvery = 250
 )
 
 // errSwitchedOff ends a run metadata was switched off during.
@@ -92,7 +96,6 @@ type Runner struct {
 	cat *catalog.Catalog
 	md  Metadata
 	opt Options
-	log *slog.Logger
 	*pool.PassRunner
 
 	// mu guards lastRun (when the last run started) and dirty (a book changed
@@ -110,7 +113,7 @@ func New(cat *catalog.Catalog, md Metadata, opt Options) *Runner {
 	if opt.Log == nil {
 		opt.Log = slog.Default()
 	}
-	r := &Runner{cat: cat, md: md, opt: opt, log: opt.Log}
+	r := &Runner{cat: cat, md: md, opt: opt}
 	r.PassRunner = pool.NewPassRunner(pool.PassOptions{Interval: tick, Quiet: settleKicks, MaxSettle: maxSettle,
 		SettleOnTick: true, Enabled: opt.On, WaitReady: r.waitReady}, r.pass)
 	return r
@@ -133,7 +136,7 @@ func (r *Runner) waitReady(ctx context.Context) bool {
 	}
 	isReady, live := pool.WaitReady(ctx, r.opt.Loaded(), readyWait)
 	if live && !isReady {
-		r.log.Info("person portraits: the local copy of the metadata is not ready; running anyway", "waited", readyWait)
+		r.opt.Log.Info("person portraits: the local copy of the metadata is not ready; running anyway", "waited", readyWait)
 	}
 	return live
 }
@@ -174,14 +177,14 @@ func (r *Runner) pass(ctx context.Context) bool {
 	r.dirty = true
 	r.mu.Unlock()
 	if run.Err() == nil {
-		r.log.Warn("person portraits: run failed", "err", err)
+		r.opt.Log.Warn("person portraits: run failed", "err", err)
 	}
 	return true
 }
 
 // RunOnce is one run, whatever the schedule.
 func (r *Runner) RunOnce(ctx context.Context) error {
-	ctx = meta.WithPacer(ctx, meta.NewPacer(perSecond, r.log))
+	ctx = meta.WithPacer(ctx, meta.NewPacer(perSecond, r.opt.Log))
 	credits, err := r.cat.PersonCredits(ctx)
 	if err != nil {
 		return err
@@ -196,12 +199,40 @@ func (r *Runner) RunOnce(ctx context.Context) error {
 		return err
 	}
 	if changed {
-		r.log.Info("person portraits: names linked", "names", len(links))
+		r.opt.Log.Info("person portraits: names linked", "names", len(links))
 	}
 	if err := r.portraits(ctx, links); err != nil {
 		return err
 	}
-	_, err = r.cat.PruneUnlinkedPortraits(ctx)
+	return r.cat.PruneUnlinkedPortraits(ctx)
+}
+
+// batch holds a read's rows until flushEvery of them are written at once by put
+// (at the time of writing), and flush writes the rest.
+type batch[V any] struct {
+	rows map[string]V
+	put  func(context.Context, map[string]V, time.Time) error
+	now  func() time.Time
+}
+
+func newBatch[V any](put func(context.Context, map[string]V, time.Time) error, now func() time.Time) *batch[V] {
+	return &batch[V]{rows: map[string]V{}, put: put, now: now}
+}
+
+func (b *batch[V]) add(ctx context.Context, id string, v V) error {
+	b.rows[id] = v
+	if len(b.rows) < flushEvery {
+		return nil
+	}
+	return b.flush(ctx)
+}
+
+func (b *batch[V]) flush(ctx context.Context) error {
+	if len(b.rows) == 0 {
+		return nil
+	}
+	err := b.put(ctx, b.rows, b.now())
+	clear(b.rows)
 	return err
 }
 
@@ -209,7 +240,7 @@ func (r *Runner) RunOnce(ctx context.Context) error {
 // is under refreshAge, else a new one (kept), else on a failed read the stored
 // one however old. A work the catalogue doesn't have has none. The stored people
 // of a work no book is any more are dropped.
-func (r *Runner) workPeople(ctx context.Context, credits []catalog.PersonCredit) (map[string]*meta.WorkPeople, error) {
+func (r *Runner) workPeople(ctx context.Context, credits []catalog.PersonCredit) (_ map[string]*meta.WorkPeople, err error) {
 	stored, err := r.cat.WorkPeople(ctx)
 	if err != nil {
 		return nil, err
@@ -219,7 +250,9 @@ func (r *Runner) workPeople(ctx context.Context, credits []catalog.PersonCredit)
 		works[c.WorkID] = true
 	}
 	out := map[string]*meta.WorkPeople{}
-	streak := 0
+	streak := pool.NewFailureStreak(maxFailStreak)
+	put := newBatch(r.cat.PutWorkPeople, r.opt.Now)
+	defer func() { err = errors.Join(err, put.flush(ctx)) }() // what was read is kept, a failed run's too
 	for _, id := range slices.Sorted(maps.Keys(works)) {
 		s, held := stored[id]
 		if held && r.opt.Now().Sub(s.FetchedAt) < refreshAge {
@@ -237,15 +270,15 @@ func (r *Runner) workPeople(ctx context.Context, credits []catalog.PersonCredit)
 			if held {
 				out[id] = decodePeople(s.People)
 			}
-			if streak++; streak >= maxFailStreak {
+			if streak.Failed(); streak.AtLimit() {
 				return nil, errOutage
 			}
-			r.log.Debug("person portraits: read a work's people failed", "work", id, "err", err)
+			r.opt.Log.Debug("person portraits: read a work's people failed", "work", id, "err", err)
 			continue
 		}
-		streak = 0
+		streak.Succeeded()
 		out[id] = p
-		if err := r.cat.PutWorkPeople(ctx, id, encodePeople(p), r.opt.Now()); err != nil {
+		if err := put.add(ctx, id, encodePeople(p)); err != nil {
 			return nil, err
 		}
 	}
@@ -285,7 +318,7 @@ func decodePeople(s string) *meta.WorkPeople {
 // portraits reads the portraits of each linked person not read within
 // refreshAge. A person the catalogue doesn't have keeps an empty row (for its
 // clock); a failed read keeps what was stored.
-func (r *Runner) portraits(ctx context.Context, links map[string]catalog.PersonLink) error {
+func (r *Runner) portraits(ctx context.Context, links map[string]catalog.PersonLink) (err error) {
 	fetched, err := r.cat.PortraitsFetched(ctx)
 	if err != nil {
 		return err
@@ -294,7 +327,9 @@ func (r *Runner) portraits(ctx context.Context, links map[string]catalog.PersonL
 	for _, l := range links {
 		ids[l.PersonID] = true
 	}
-	streak := 0
+	streak := pool.NewFailureStreak(maxFailStreak)
+	put := newBatch(r.cat.PutPersonPortraits, r.opt.Now)
+	defer func() { err = errors.Join(err, put.flush(ctx)) }() // what was read is kept, a failed run's too
 	for _, id := range slices.Sorted(maps.Keys(ids)) {
 		if at, ok := fetched[id]; ok && r.opt.Now().Sub(at) < refreshAge {
 			continue
@@ -307,14 +342,14 @@ func (r *Runner) portraits(ctx context.Context, links map[string]catalog.PersonL
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			if streak++; streak >= maxFailStreak {
+			if streak.Failed(); streak.AtLimit() {
 				return errOutage
 			}
-			r.log.Debug("person portraits: read a person failed", "person", id, "err", err)
+			r.opt.Log.Debug("person portraits: read a person failed", "person", id, "err", err)
 			continue
 		}
-		streak = 0
-		if err := r.cat.PutPersonPortraits(ctx, id, p, r.opt.Now()); err != nil {
+		streak.Succeeded()
+		if err := put.add(ctx, id, p); err != nil {
 			return err
 		}
 	}
@@ -331,21 +366,22 @@ func (r *Runner) portraits(ctx context.Context, links map[string]catalog.PersonL
 func Link(credits []catalog.PersonCredit, people map[string]*meta.WorkPeople) map[string]catalog.PersonLink {
 	ids := map[string]map[string]bool{} // name key -> the people it matched
 	books := map[string]int{}
+	type keyedPeople struct{ authors, narrators map[string][]string } // ids by name key
+	keyed := map[string]keyedPeople{}                                 // by work id
 	for _, c := range credits {
 		p := people[c.WorkID]
 		if p == nil {
 			continue
 		}
+		work, ok := keyed[c.WorkID]
+		if !ok {
+			work = keyedPeople{refsByKey(p.Authors), refsByKey(p.Narrators)}
+			keyed[c.WorkID] = work
+		}
 		matched := map[string]bool{} // this credit pair's keys, so a book counts once
-		match := func(credit string, refs []meta.MetaPersonRef) {
-			if credit == "" || len(refs) == 0 {
+		match := func(credit string, byKey map[string][]string) {
+			if credit == "" || len(byKey) == 0 {
 				return
-			}
-			byKey := map[string][]string{}
-			for _, ref := range refs {
-				if k := names.MatchKey(ref.Name); k != "" && !slices.Contains(byKey[k], ref.ID) {
-					byKey[k] = append(byKey[k], ref.ID)
-				}
 			}
 			for _, name := range names.Split(credit) {
 				k := names.MatchKey(name)
@@ -361,8 +397,8 @@ func Link(credits []catalog.PersonCredit, people map[string]*meta.WorkPeople) ma
 				matched[k] = true
 			}
 		}
-		match(c.Author, p.Authors)
-		match(c.Narrator, p.Narrators)
+		match(c.Author, work.authors)
+		match(c.Narrator, work.narrators)
 		for k := range matched {
 			books[k] += c.Books
 		}
@@ -373,6 +409,17 @@ func Link(credits []catalog.PersonCredit, people map[string]*meta.WorkPeople) ma
 			for id := range set {
 				out[k] = catalog.PersonLink{PersonID: id, Books: books[k]}
 			}
+		}
+	}
+	return out
+}
+
+// refsByKey is refs' ids by names.MatchKey (a ref with no key left out).
+func refsByKey(refs []meta.MetaPersonRef) map[string][]string {
+	out := map[string][]string{}
+	for _, ref := range refs {
+		if k := names.MatchKey(ref.Name); k != "" {
+			out[k] = append(out[k], ref.ID)
 		}
 	}
 	return out

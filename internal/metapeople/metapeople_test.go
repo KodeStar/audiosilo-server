@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"sync"
 	"sync/atomic"
@@ -159,7 +158,7 @@ func newEnv(t *testing.T) *env {
 			Narrators: []meta.MetaPersonRef{ref("ray-porter", "Ray Porter")}}},
 		persons: map[string]model.PersonPortraits{"andy-weir": {Flat: flat("andy-weir", "0123abcd")}, "ray-porter": {}},
 	}
-	e.r = New(e.cat, e.md, Options{Now: func() time.Time { return e.now }, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	e.r = New(e.cat, e.md, Options{Now: func() time.Time { return e.now }, Log: slog.New(slog.DiscardHandler)})
 	return e
 }
 
@@ -241,6 +240,44 @@ func TestRunLinksAndKeepsPortraits(t *testing.T) {
 	}
 	if got := e.listed(t); got["Ray Porter"].Flat == "" {
 		t.Fatalf("listed = %+v, want Ray Porter's new portrait", got)
+	}
+}
+
+// A first run's new people are written together: the content generation moves
+// once for the links and once for the portraits, however many people there are,
+// not once a person.
+func TestRunWritesPortraitsTogether(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := context.Background()
+	libs, err := e.cat.ListLibraries(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	work := e.md.works["hail-mary"]
+	for i := range 5 {
+		id, name := fmt.Sprintf("reader-%d", i), fmt.Sprintf("Reader %c", 'A'+i)
+		work.Narrators = append(work.Narrators, ref(id, name))
+		e.md.persons[id] = model.PersonPortraits{Flat: flat(id, "0123abcd")}
+		path := "Andy Weir/" + name
+		if _, err := e.cat.UpsertBook(ctx, &catalog.Book{LibraryID: libs[0].ID, RelPath: path, Title: name,
+			Author: "Andy Weir", Narrator: name, AddedAt: "2020-01-01"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.db.ExecContext(ctx, `INSERT INTO book_matches(library_id, path, work_id, how, set_at) VALUES(?,?,?,'accepted','t')`,
+			libs[0].ID, path, "hail-mary"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gen, _ := e.cat.ContentGeneration()
+	if err := e.r.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.listed(t); len(got) != 6 {
+		t.Fatalf("listed %d names, want Andy Weir and the five readers: %+v", len(got), got)
+	}
+	if g, _ := e.cat.ContentGeneration(); g-gen != 2 {
+		t.Fatalf("the run moved the content generation %d times, want 2 (the links, then the portraits)", g-gen)
 	}
 }
 
@@ -360,7 +397,7 @@ func TestRunStopsWhenMetadataGoesOff(t *testing.T) {
 	on.Store(true)
 	md := &blockingMeta{on: &on}
 	r := New(e.cat, md, Options{On: on.Load, Now: func() time.Time { return e.now },
-		Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+		Log: slog.New(slog.DiscardHandler)})
 	done := make(chan bool)
 	go func() { done <- r.pass(context.Background()) }()
 	select {

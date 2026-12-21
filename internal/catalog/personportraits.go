@@ -4,13 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/kodestar/audiosilo-meta/pkg/model"
-
-	"github.com/kodestar/audiosilo-server/internal/names"
 )
 
 // Person portraits (internal/metapeople, migration 0107): which community person
@@ -33,24 +32,18 @@ type PersonCredit struct {
 }
 
 // PersonCredits lists the books' credits by work (PersonCredit), for the job's
-// name matching.
+// name matching. Grouped by column number, so workIDExpr's lookups run once a
+// book; the books with no work are dropped here rather than by a WHERE that
+// would run them again.
 func (c *Catalog) PersonCredits(ctx context.Context) ([]PersonCredit, error) {
-	rows, err := c.db.QueryContext(ctx, `SELECT work, author, narrator, COUNT(*) FROM
-		(SELECT `+workIDExpr("b")+` AS work, b.author, b.narrator FROM books b WHERE b.`+bookLibraryIDs+`)
-		WHERE work <> '' GROUP BY work, author, narrator`)
+	out, err := queryRows(ctx, c.db, func(r *sql.Rows, p *PersonCredit) error {
+		return r.Scan(&p.WorkID, &p.Author, &p.Narrator, &p.Books)
+	}, `SELECT `+workIDExpr("b")+`, b.author, b.narrator, COUNT(*) FROM books b WHERE b.`+bookLibraryIDs+`
+		GROUP BY 1, 2, 3`)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var out []PersonCredit
-	for rows.Next() {
-		var p PersonCredit
-		if err := rows.Scan(&p.WorkID, &p.Author, &p.Narrator, &p.Books); err != nil {
-			return nil, err
-		}
-		out = append(out, p)
-	}
-	return out, rows.Err()
+	return slices.DeleteFunc(out, func(p PersonCredit) bool { return p.WorkID == "" }), nil
 }
 
 // StoredWorkPeople is a work's people as the job last read them: the JSON it
@@ -83,13 +76,19 @@ func (c *Catalog) WorkPeople(ctx context.Context) (map[string]StoredWorkPeople, 
 	return out, rows.Err()
 }
 
-// PutWorkPeople stores work id's people (the job's JSON, "" for none), read at
-// at. User state: no content cache reads them.
-func (c *Catalog) PutWorkPeople(ctx context.Context, id, people string, at time.Time) error {
-	_, err := c.db.ExecUserState(ctx, `INSERT INTO meta_work_people(work_id, people, fetched_at) VALUES(?,?,?)
-		ON CONFLICT(work_id) DO UPDATE SET people = excluded.people, fetched_at = excluded.fetched_at`,
-		id, people, at.UnixMilli())
-	return err
+// PutWorkPeople stores works' people (by work id: the job's JSON, "" for none),
+// read at at, in one transaction. User state: no content cache reads them.
+func (c *Catalog) PutWorkPeople(ctx context.Context, people map[string]string, at time.Time) error {
+	return c.db.WithUserStateTx(ctx, "PutWorkPeople", func(tx *sql.Tx) error {
+		for _, id := range slices.Sorted(maps.Keys(people)) {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO meta_work_people(work_id, people, fetched_at) VALUES(?,?,?)
+				ON CONFLICT(work_id) DO UPDATE SET people = excluded.people, fetched_at = excluded.fetched_at`,
+				id, people[id], at.UnixMilli()); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // DeleteWorkPeople removes the stored people of the works ids (no book is them
@@ -203,28 +202,32 @@ func (c *Catalog) PortraitsFetched(ctx context.Context) (map[string]time.Time, e
 	return out, rows.Err()
 }
 
-// PutPersonPortraits stores person id's portraits as read at at. Through the
-// user-state path: a read that finds the URLs it already held moves only
-// fetched_at and leaves the content caches warm, while a new person or a changed
-// URL moves the content generation (store's userStateTables).
-func (c *Catalog) PutPersonPortraits(ctx context.Context, id string, p model.PersonPortraits, at time.Time) error {
-	_, err := c.db.ExecUserState(ctx, `INSERT INTO meta_person_portraits(person_id, flat, painted, engraved, fetched_at)
-		VALUES(?,?,?,?,?) ON CONFLICT(person_id) DO UPDATE SET flat = excluded.flat, painted = excluded.painted,
-		engraved = excluded.engraved, fetched_at = excluded.fetched_at`,
-		id, p.Flat, p.Painted, p.Engraved, at.UnixMilli())
-	return err
+// PutPersonPortraits stores people's portraits (by person id) as read at at, in
+// one transaction. Through the user-state path: a read that finds the URLs it
+// already held moves only fetched_at and leaves the content caches warm, while a
+// new person or a changed URL moves the content generation (store's
+// userStateTables), once for the whole transaction.
+func (c *Catalog) PutPersonPortraits(ctx context.Context, portraits map[string]model.PersonPortraits, at time.Time) error {
+	return c.db.WithUserStateTx(ctx, "PutPersonPortraits", func(tx *sql.Tx) error {
+		for _, id := range slices.Sorted(maps.Keys(portraits)) {
+			p := portraits[id]
+			if _, err := tx.ExecContext(ctx, `INSERT INTO meta_person_portraits(person_id, flat, painted, engraved, fetched_at)
+				VALUES(?,?,?,?,?) ON CONFLICT(person_id) DO UPDATE SET flat = excluded.flat, painted = excluded.painted,
+				engraved = excluded.engraved, fetched_at = excluded.fetched_at`,
+				id, p.Flat, p.Painted, p.Engraved, at.UnixMilli()); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // PruneUnlinkedPortraits removes the portraits of people no name links to any
-// more, returning how many went (a removal moves the content generation, none
-// leaves it).
-func (c *Catalog) PruneUnlinkedPortraits(ctx context.Context) (int64, error) {
-	res, err := c.db.ExecUserState(ctx, `DELETE FROM meta_person_portraits
+// more (a removal moves the content generation, none leaves it).
+func (c *Catalog) PruneUnlinkedPortraits(ctx context.Context) error {
+	_, err := c.db.ExecUserState(ctx, `DELETE FROM meta_person_portraits
 		WHERE person_id NOT IN (SELECT person_id FROM person_links)`)
-	if err != nil {
-		return 0, err
-	}
-	return res.RowsAffected()
+	return err
 }
 
 // PersonPortraitURL is the URL stored for linked person id's style, "" when
@@ -277,8 +280,11 @@ func (c *Catalog) ScopedPersonPortraits(ctx context.Context, scopes []Scope) ([]
 		}
 		filter, args := scopesFilterSQL("library_id", "rel_path", scopes)
 		where := bookLibraryIDs + ` AND ` + filter
+		// The > '' terms (no empty credit names anyone) let each arm read its
+		// partial covering index (idx_books_author, idx_books_narrator).
 		credits, err := queryRows(ctx, tx, func(r *sql.Rows, credit *string) error { return r.Scan(credit) },
-			`SELECT author FROM books WHERE `+where+` UNION SELECT narrator FROM books WHERE `+where, slices.Concat(args, args)...)
+			`SELECT author FROM books WHERE author > '' AND `+where+
+				` UNION SELECT narrator FROM books WHERE narrator > '' AND `+where, slices.Concat(args, args)...)
 		if err != nil {
 			return err
 		}
@@ -289,7 +295,7 @@ func (c *Catalog) ScopedPersonPortraits(ctx context.Context, scopes []Scope) ([]
 					continue
 				}
 				seen[name] = true
-				if n, ok := byKey[names.MatchKey(name)]; ok {
+				if n, ok := byKey[nameMatchKey(name)]; ok {
 					n.Name = name
 					out = append(out, n)
 				}

@@ -1091,7 +1091,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   (`minGap`); a failed run is due again at the next tick; its first run waits for a mirror's copy): each work the
   books are (`catalog.workIDExpr`, `catalog.PersonCredits`) has its people read (`meta.Service.WorkPeople`: works/{id}'s
   authors and every recording's narrators, kept a week in `meta_work_people`, a failed read keeping the stored one);
-  each credit is split (`names.Split`) and matched by `names.MatchKey` alone (NFKD without accents, `match.Fold`; no
+  each credit is split (`names.Split`) and matched by `names.MatchKey` alone (`match.SeriesKey`: NFKD, letters and numbers, lowercase; no
   "Surname, Given" turn, no fuzzy match), an Author credit to the work's authors and a Narrator credit to its
   narrators (`metapeople.Link`); a name links only when every match on every book is one person (`person_links`),
   so a name two people answer to gets no portrait and an unmatched name no fallback search. Each linked person's
@@ -1099,8 +1099,9 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   `meta.PortraitVersion` holds it to its style; `meta_person_portraits`, an all-empty row for a person with none or
   an artifact older than 15, for its clock); unlinked people's rows are pruned. Ten failed reads in a row end a run.
   Content generation: `person_links` is written (`WithTx`) only when a link changed, `meta_person_portraits` through
-  the user-state path with `fetched_at` free, `meta_work_people` user state, so an unchanged run leaves the caches
-  warm and a changed link or URL moves the generation. **`GET /people/portraits`** (session auth, 404 while
+  the user-state path with `fetched_at` free, `meta_work_people` user state, both in transactions of up to
+  `flushEvery` (250) reads, so an unchanged run leaves the caches warm, a changed link or URL moves the generation,
+  and a first run over a large library moves it once a batch rather than once a person. **`GET /people/portraits`** (session auth, 404 while
   metadata is off): `{"people":[{name, person_id, portraits:{flat?,painted?,engraved?}}]}`, the names in the
   Author and Narrator credits of the books the caller's scopes grant (`catalog.ScopedPersonPortraits`, each
   spelling once, by name) that link to a person with a portrait; each style's value is the URL's 8-hex content

@@ -595,7 +595,7 @@ func seedWirePortraits(t *testing.T, e *testEnv) {
 	for _, style := range model.PortraitStyles() {
 		p.Set(style, "https://assets.fanart.tv/people/"+style+"/andy-weir.webp?v=0123abcd")
 	}
-	if err := e.cat.PutPersonPortraits(ctx, "andy-weir", p, time.Now()); err != nil {
+	if err := e.cat.PutPersonPortraits(ctx, map[string]model.PersonPortraits{"andy-weir": p}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.cat.SetPersonLinks(ctx, map[string]catalog.PersonLink{names.MatchKey("Andy Weir"): {PersonID: "andy-weir", Books: 1}}); err != nil {

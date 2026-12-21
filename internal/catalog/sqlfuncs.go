@@ -89,6 +89,7 @@ func (c *memo[V]) get(credit string) V {
 var (
 	sortKeys    = &memo[string]{f: names.SortKey}
 	creditSplit = &memo[[]string]{f: splitOnce}
+	matchKeys   = &memo[string]{f: names.MatchKey}
 )
 
 // splitOnce is names.Split with each name once: a credit naming someone twice
@@ -110,6 +111,10 @@ func nameSortKey(credit string) string { return sortKeys.get(credit) }
 // creditNames is the people a credit names (splitOnce), memoized (callers must
 // not modify the slice).
 func creditNames(credit string) []string { return creditSplit.get(credit) }
+
+// nameMatchKey is names.MatchKey, memoized (GET /people/portraits keys every
+// name in the caller's credits on each cache miss).
+func nameMatchKey(name string) string { return matchKeys.get(name) }
 
 // sqlBool is a SQL function's boolean answer, as SQLite has none: 1 or 0.
 func sqlBool(b bool) int64 {
