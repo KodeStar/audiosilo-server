@@ -683,7 +683,11 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   `github.com/kodestar/audiosilo-meta` is a dependency: `pkg/release` (the ONE implementation of
   the release asset contract: newest non-draft release carrying the asset, allowlisted GitHub hosts,
   stall watchdog, gz digest verified while streaming, temp file + rename) and `pkg/query` (`Open`,
-  `MaxSchemaVersion`, and `NewHandler`: metaserve's JSON API handler, byte for byte). **Parity by
+  `MaxSchemaVersion`, and `NewHandler`: metaserve's JSON API handler, byte for byte). **Pin a
+  tagged audiosilo-meta in go.mod** (`go get github.com/kodestar/audiosilo-meta@vX.Y.Z`; tag meta
+  first if the commit you need has none): the module proxy can't serve an untagged pseudo-version
+  of that 4 GiB repo, so `go mod download` falls back to a git clone, minutes on every build
+  without a module cache (the image build, a fresh CI cache). **Parity by
   construction**: `meta.Service.SetMirror` swaps the client's transport for `fallbackTransport`
   (`internal/meta/mirror.go`), which serves each request the client already builds through the local
   handler (`meta.Mirror.Handler()`; an in-memory ResponseWriter, `localTimeout` 15 s,

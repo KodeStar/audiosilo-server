@@ -428,7 +428,7 @@ keep this index in step (one line per topic).
   - Single sign-on, Sign in with OpenID Connect (server#235, `internal/oidc`, `auth/identities.go`, `0077`: config `auth.oidc` and settings `signin`, the secret, public_url, Decide, pending sign-ins, the flow and its cookies, finish, role sync, the admin routes)
   - Web player at `/web`
   - Admin console (`admin-ui/` + `internal/web/adminui`)
-  - Community metadata lookup (Phase 1.5, `internal/meta`)
+  - Community metadata lookup (Phase 1.5, `internal/meta`; audiosilo-meta pinned at a tag in go.mod)
   - Automatic match on add (server#649, `internal/automatch`, `0099`)
   - Upcoming releases (Track U1, `internal/upcoming`: the job, silent baseline, `upcoming_announced`, `book_released`; U3: the `feed` token, `releases.ics`, the Upcoming cover)
   - Person portraits (`internal/metapeople`, `0107`, capability `person_portraits`: the job's name links, `GET /people/portraits`, `GET /meta/portrait` and its one-host fetch allowlist)

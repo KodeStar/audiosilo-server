@@ -23,7 +23,9 @@ ARG WEB_PLATFORM=linux/amd64
 FROM --platform=$BUILDPLATFORM node:24-alpine AS admin
 WORKDIR /src/admin-ui
 COPY admin-ui/package.json admin-ui/package-lock.json ./
-RUN npm ci
+# The npm cache is a cache mount (local rebuilds); node_modules stays in the
+# layer, so image.yml's gha cache restores it.
+RUN --mount=type=cache,target=/root/.npm npm ci
 COPY admin-ui/ ./
 # vite.config.ts writes to ../internal/web/adminui/dist (embedded by the Go build).
 RUN npm run build
@@ -45,13 +47,17 @@ RUN npm run build
 # step with .goreleaser.yml's audiosilo-linux build (the native tarballs).
 FROM --platform=$BUILDPLATFORM golang:1.26 AS build
 WORKDIR /src
-# Release version stamped into the binary (reported by GET /server, the admin
-# console and the web player). image.yml passes the release tag on a v* tag and
-# dev-<short sha> otherwise (:edge, dispatch); defaults to dev.
-ARG VERSION=dev
+# Modules first, before the stage's ARGs: a RUN sees every ARG the stage declares
+# above it, so a per-arch or per-run value there would bust this layer, which
+# both legs share.
+# No cache mount: image.yml's gha cache stores layers, not mounts. Pin a tagged
+# audiosilo-meta (see Community metadata lookup in CONVENTIONS.md), or Go
+# git-clones that 4 GiB repo.
+COPY go.mod go.sum ./
+RUN go mod download
 ARG SQLITE_ENGINE=native
-# Target platform for the cross-compile, provided by BuildKit per leg (empty on
-# a legacy single-platform build, where the host defaults apply).
+# Target platform for the cross-compile, set by BuildKit per leg (the cache
+# mounts need BuildKit, so the legacy builder no longer builds this file).
 ARG TARGETOS TARGETARCH BUILDARCH
 RUN if [ "$SQLITE_ENGINE" = native ] && [ -n "$TARGETARCH" ] && [ "$TARGETARCH" != "$BUILDARCH" ]; then \
       case "$TARGETARCH" in \
@@ -61,11 +67,16 @@ RUN if [ "$SQLITE_ENGINE" = native ] && [ -n "$TARGETARCH" ] && [ "$TARGETARCH" 
       esac; \
       apt-get update && apt-get install -y --no-install-recommends $pkgs && rm -rf /var/lib/apt/lists/*; \
     fi
-COPY go.mod go.sum ./
-RUN go mod download
 COPY . .
 COPY --from=admin /src/internal/web/adminui/dist ./internal/web/adminui/dist
-RUN set -e; \
+# Release version stamped into the binary (reported by GET /server, the admin
+# console and the web player). image.yml passes the release tag on a v* tag and
+# dev-<short sha> otherwise (:edge, dispatch); defaults to dev. Declared last:
+# it changes every run.
+ARG VERSION=dev
+# The Go build cache mount speeds up local rebuilds; a fresh CI runner starts
+# it empty (the gha cache does not carry mounts).
+RUN --mount=type=cache,target=/root/.cache/go-build set -e; \
     ldflags="-s -w -X github.com/kodestar/audiosilo-server/internal/api.Version=${VERSION}"; \
     if [ "$SQLITE_ENGINE" = native ]; then \
       cc=gcc; \
@@ -85,8 +96,10 @@ RUN set -e; \
 FROM --platform=$WEB_PLATFORM ${WEB_IMAGE} AS web
 
 # --- final image ---------------------------------------------------------------
-# Track the current stable Alpine (3.20 went EOL in April 2026).
-FROM alpine:3.24
+# Track the current stable Alpine (3.20 went EOL in April 2026). Named for
+# image.yml's no-cache-filters: CI runs this stage's apk add on every build, so
+# ffmpeg and ca-certificates carry Alpine's latest fixes, never a cached layer's.
+FROM alpine:3.24 AS runtime
 RUN apk add --no-cache ca-certificates ffmpeg su-exec
 COPY --from=build /out/audiosilo /usr/local/bin/audiosilo
 COPY --from=web   /web           /app/web
