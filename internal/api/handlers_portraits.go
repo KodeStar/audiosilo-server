@@ -106,16 +106,17 @@ func (a *API) handlePersonPortraits(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	write := func(v any) { writeJSON(w, http.StatusOK, v) }
 	if cacheable {
-		cond := conditional{etag: peopleETag(gen, listCacheKey(r, scopes), gzipAccepted(r)), cacheControl: "private, no-cache"}
+		key := listCacheKey(r, scopes) // the ETag's and the list cache's, hashed once
+		cond := conditional{etag: peopleETag(gen, key, gzipAccepted(r)), cacheControl: "private, no-cache"}
 		if cond.notModified(w, r) {
 			return
 		}
 		cond.setHeaders(w)
-	}
-	write := a.cachedList(w, r, gen, cacheable, scopes)
-	if write == nil {
-		return
+		if write = a.cachedListAt(w, r, gen, key); write == nil {
+			return
+		}
 	}
 	rows, err := a.cat.ScopedPersonPortraits(r.Context(), scopes)
 	if err != nil {

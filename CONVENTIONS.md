@@ -1294,7 +1294,8 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   level (BestSpeed per request, the default for a file), nil when gzip saves nothing.
 - **List cache** (`api/listcache.go`, server#243): `GET /libraries/{id}/books` (a
   books library), `/books/recent`, `/search` and a books library's browse lists
-  (`/libraries/{id}/authors`, `/narrators`, `/series`) keep their encoded answer
+  (`/libraries/{id}/authors`, `/narrators`, `/series`), and `GET /people/portraits` (across
+  libraries, under its own ETag: see Person portraits), keep their encoded answer
   (8 MiB LRU counting each answer's buffers, its JSON and its gzip, and entry, 1 MiB an
   answer) keyed on the path,
   raw query string and the caller's scopes (spelled with `%q`/`%#v`: JSON would

@@ -153,7 +153,12 @@ func (a *API) cachedList(w http.ResponseWriter, r *http.Request, gen uint64, cac
 	if !cacheable {
 		return func(v any) { writeJSON(w, http.StatusOK, v) }
 	}
-	key := listCacheKey(r, scopes, extra...)
+	return a.cachedListAt(w, r, gen, listCacheKey(r, scopes, extra...))
+}
+
+// cachedListAt is cachedList for a cacheable answer whose listCacheKey the
+// handler already holds (GET /people/portraits keys its ETag on it too).
+func (a *API) cachedListAt(w http.ResponseWriter, r *http.Request, gen uint64, key [sha256.Size]byte) (write func(v any)) {
 	if body, gz, hit := a.lists.get(gen, key); hit {
 		writeCachedJSON(w, r, body, gz)
 		return nil
