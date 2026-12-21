@@ -47,16 +47,17 @@ RUN npm run build
 # step with .goreleaser.yml's audiosilo-linux build (the native tarballs).
 FROM --platform=$BUILDPLATFORM golang:1.26 AS build
 WORKDIR /src
-# Modules first, before any ARG: a RUN sees every ARG declared above it, so a
-# per-arch or per-run value there would bust this layer, which both legs share.
+# Modules first, before the stage's ARGs: a RUN sees every ARG the stage declares
+# above it, so a per-arch or per-run value there would bust this layer, which
+# both legs share.
 # No cache mount: image.yml's gha cache stores layers, not mounts. Pin a tagged
 # audiosilo-meta (see Community metadata lookup in CONVENTIONS.md), or Go
 # git-clones that 4 GiB repo.
 COPY go.mod go.sum ./
 RUN go mod download
 ARG SQLITE_ENGINE=native
-# Target platform for the cross-compile, provided by BuildKit per leg (empty on
-# a legacy single-platform build, where the host defaults apply).
+# Target platform for the cross-compile, set by BuildKit per leg (the cache
+# mounts need BuildKit, so the legacy builder no longer builds this file).
 ARG TARGETOS TARGETARCH BUILDARCH
 RUN if [ "$SQLITE_ENGINE" = native ] && [ -n "$TARGETARCH" ] && [ "$TARGETARCH" != "$BUILDARCH" ]; then \
       case "$TARGETARCH" in \
@@ -95,8 +96,10 @@ RUN --mount=type=cache,target=/root/.cache/go-build set -e; \
 FROM --platform=$WEB_PLATFORM ${WEB_IMAGE} AS web
 
 # --- final image ---------------------------------------------------------------
-# Track the current stable Alpine (3.20 went EOL in April 2026).
-FROM alpine:3.24
+# Track the current stable Alpine (3.20 went EOL in April 2026). Named for
+# image.yml's no-cache-filters: CI runs this stage's apk add on every build, so
+# ffmpeg and ca-certificates carry Alpine's latest fixes, never a cached layer's.
+FROM alpine:3.24 AS runtime
 RUN apk add --no-cache ca-certificates ffmpeg su-exec
 COPY --from=build /out/audiosilo /usr/local/bin/audiosilo
 COPY --from=web   /web           /app/web
