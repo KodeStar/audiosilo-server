@@ -1,4 +1,4 @@
-import type { ThumbSize } from '@/api/client';
+import { THUMB_SIZES, type ThumbSize } from '@/api/client';
 import type {
   PersonField,
   PersonPortraits,
@@ -11,10 +11,7 @@ import type {
 // default first (painted), and the console has no setting of its own.
 
 /** The order a person's portrait styles are tried in. */
-export const PORTRAIT_ORDER: readonly PortraitStyle[] = ['painted', 'engraved', 'flat'];
-
-/** The thumbnail sizes GET /meta/portrait makes (handlers thumbSizes), smallest first. */
-const PORTRAIT_SIZES: readonly ThumbSize[] = [96, 160, 320, 640];
+const PORTRAIT_ORDER: readonly PortraitStyle[] = ['painted', 'engraved', 'flat'];
 
 /** GET /people/portraits by name and role (portraitKey). */
 export type PortraitIndex = ReadonlyMap<string, PersonPortraits>;
@@ -27,7 +24,7 @@ export type PortraitIndex = ReadonlyMap<string, PersonPortraits>;
 const portraitKey = (name: string, role: PersonField) => `${role}\0${name}`;
 
 export function indexPortraits(res: PersonPortraitsResponse): PortraitIndex {
-  return new Map((res.people ?? []).map((p) => [portraitKey(p.name, p.role), p]));
+  return new Map(res.people.map((p) => [portraitKey(p.name, p.role), p]));
 }
 
 export function findPortraits(
@@ -45,17 +42,16 @@ export interface PortraitChoice {
 }
 
 /** The styles a person has a portrait in, in PORTRAIT_ORDER. */
-export function portraitChoices(p: PersonPortraits | undefined): PortraitChoice[] {
-  if (!p) return [];
+export function portraitChoices(p: PersonPortraits): PortraitChoice[] {
   return PORTRAIT_ORDER.flatMap((style) => {
-    const v = p.portraits?.[style];
+    const v = p.portraits[style];
     return v ? [{ style, v }] : [];
   });
 }
 
 /** One string of a person's versions in every style: a new portrait is a new key. */
 export function portraitVersions(p: PersonPortraits): string {
-  return PORTRAIT_ORDER.map((s) => p.portraits?.[s] ?? '').join('/');
+  return PORTRAIT_ORDER.map((s) => p.portraits[s] ?? '').join('/');
 }
 
 /**
@@ -64,7 +60,7 @@ export function portraitVersions(p: PersonPortraits): string {
  */
 export function portraitSize(rendered: number, dpr: number): ThumbSize {
   const want = rendered * (dpr > 0 ? dpr : 1);
-  return PORTRAIT_SIZES.find((s) => s >= want) ?? PORTRAIT_SIZES[PORTRAIT_SIZES.length - 1];
+  return THUMB_SIZES.find((s) => s >= want) ?? THUMB_SIZES[THUMB_SIZES.length - 1];
 }
 
 /** A loaded portrait: its image and which of the choices it is. */

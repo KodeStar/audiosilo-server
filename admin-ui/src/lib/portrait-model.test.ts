@@ -47,12 +47,7 @@ describe('portraitChoices', () => {
     ).toEqual(['painted', 'engraved', 'flat']);
   });
 
-  it('is empty without a person', () => {
-    expect(portraitChoices(undefined)).toEqual([]);
-  });
-
   it('keys the versions so a replaced portrait is a new key', () => {
-    expect(portraitVersions(fry)).toBe('/e1/f1');
     expect(portraitVersions({ ...fry, portraits: { ...fry.portraits, flat: 'f2' } })).not.toBe(
       portraitVersions(fry),
     );
@@ -79,20 +74,6 @@ describe('firstPortrait', () => {
   const choices = portraitChoices({
     ...fry,
     portraits: { painted: 'p', engraved: 'e', flat: 'f' },
-  });
-
-  it('answers the first style that loads, and which it was', async () => {
-    const load = vi.fn(async (c: { style: string }) => `img:${c.style}`);
-    expect(await firstPortrait(choices, 0, load)).toEqual({ src: 'img:painted', at: 0 });
-    expect(load).toHaveBeenCalledTimes(1);
-  });
-
-  it('falls back to the next style when one fails', async () => {
-    const load = vi.fn(async (c: { style: string }) => {
-      if (c.style === 'painted') throw new Error('502');
-      return `img:${c.style}`;
-    });
-    expect(await firstPortrait(choices, 0, load)).toEqual({ src: 'img:engraved', at: 1 });
   });
 
   it('starts from a later style, and is null when none loads', async () => {

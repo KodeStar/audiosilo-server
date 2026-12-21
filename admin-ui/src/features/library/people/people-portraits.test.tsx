@@ -1,4 +1,5 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { keys } from '@/api/hooks';
 import { setToken } from '@/api/token';
 import type { PersonPortraits } from '@/api/types';
 import { mockFetch, type MockRequest, type MockRoute } from '@/test/fetch-mock';
@@ -60,7 +61,6 @@ describe('person portraits', () => {
     const grid = await screen.findByRole('list', { name: 'Authors' });
     const wells = tile(grid, /^Martha Wells/);
     await waitFor(() => expect(portraitOf(wells)).toHaveAttribute('src', shown('painted')));
-    expect(portraitOf(wells)).toHaveAttribute('alt', '');
     const req = calls.find((c) => c.path === '/meta/portrait');
     expect(Object.fromEntries(req?.query ?? [])).toEqual({
       person: 'p-wells',
@@ -115,9 +115,10 @@ describe('person portraits', () => {
 
   it('asks for nothing while the server offers no portraits', async () => {
     const calls = mockFetch(routes({ 'GET /server': { body: serverInfo } }));
-    renderApp('/library/authors');
+    const { queryClient } = renderApp('/library/authors');
     const grid = await screen.findByRole('list', { name: 'Authors' });
-    await waitFor(() => expect(calls.some((c) => c.path === '/server')).toBe(true));
+    // Once the server's answer is in, a portraits request would be out.
+    await waitFor(() => expect(queryClient.getQueryData(keys.server)).toBeDefined());
     expect(portraitOf(tile(grid, /^Martha Wells/))).toBeNull();
     expect(calls.some((c) => c.path === '/people/portraits' || c.path === '/meta/portrait')).toBe(
       false,

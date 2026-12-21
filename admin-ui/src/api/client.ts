@@ -437,8 +437,9 @@ export interface LogQuery {
 /** What GET .../book/match searches by ({} = the book's own facts). */
 export type MatchBy = { q?: string; asin?: string; isbn?: string };
 
-/** The cover thumbnail sizes POST /admin/covers renders (handlers_covers.go); 96 for table rows. */
-export type ThumbSize = 96 | 160 | 320 | 640;
+/** The thumbnail sizes the server renders (handlers_covers.go thumbSizes), smallest first; 96 for table rows. */
+export const THUMB_SIZES = [96, 160, 320, 640] as const;
+export type ThumbSize = (typeof THUMB_SIZES)[number];
 
 /** The server's cap on one POST /admin/meta/covers (handlers_community_covers.go). */
 export const COMMUNITY_COVERS_LIMIT = 12;
