@@ -27,8 +27,12 @@ func NewArtFetcher(transport http.RoundTripper, timeout time.Duration, userAgent
 
 // NewHostArtFetcher is NewArtFetcher held to https URLs on host alone (exactly,
 // no subdomain and no port): any other is ErrArtURL before anything is asked,
-// and a redirect anywhere else ends the fetch with ErrArtURL.
+// and a redirect anywhere else ends the fetch with ErrArtURL. An empty host is a
+// programming error, not "any host": it panics rather than fetch unrestricted.
 func NewHostArtFetcher(transport http.RoundTripper, timeout time.Duration, userAgent, host string) *ArtFetcher {
+	if host == "" {
+		panic("media: NewHostArtFetcher without a host")
+	}
 	f := &ArtFetcher{userAgent: userAgent, host: host}
 	f.client = http.Client{Transport: transport, Timeout: timeout, CheckRedirect: func(req *http.Request, via []*http.Request) error {
 		if !f.allowed(req.URL) {

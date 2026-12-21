@@ -84,3 +84,15 @@ func TestHostArtFetcherStaysOnItsHost(t *testing.T) {
 		t.Fatalf("asked %v, want the redirect followed on the host", asked)
 	}
 }
+
+// A host fetcher without a host is a programming error, never an unrestricted
+// fetcher.
+func TestHostArtFetcherNeedsAHost(t *testing.T) {
+	t.Parallel()
+	defer func() {
+		if recover() == nil {
+			t.Fatal("NewHostArtFetcher with no host did not panic")
+		}
+	}()
+	NewHostArtFetcher(artRoundTrip(func(*http.Request) (*http.Response, error) { return nil, errors.New("asked") }), time.Second, "", "")
+}
