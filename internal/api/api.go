@@ -31,6 +31,7 @@ import (
 	"github.com/kodestar/audiosilo-server/internal/meta"
 	"github.com/kodestar/audiosilo-server/internal/metadata"
 	"github.com/kodestar/audiosilo-server/internal/metamirror"
+	"github.com/kodestar/audiosilo-server/internal/metapeople"
 	"github.com/kodestar/audiosilo-server/internal/modules"
 	"github.com/kodestar/audiosilo-server/internal/podcast"
 	"github.com/kodestar/audiosilo-server/internal/podcast/discovery"
@@ -92,6 +93,9 @@ type API struct {
 	// coverage is the daily report of unknown Audible ASINs (LibraForge C3),
 	// nil without a metadata service and on a demo server (StartCoverage).
 	coverage *coverage.Runner
+	// portraits is the person portraits job (internal/metapeople), nil without
+	// a metadata service (StartPersonPortraits).
+	portraits *metapeople.Runner
 	// coverColors reads books' cover colours in the background
 	// (StartCoverColors), so a book has one before anyone looks at its cover.
 	coverColors *covercolors.Runner
@@ -141,6 +145,11 @@ type API struct {
 	// connects to public addresses only), a field so tests can serve covers from
 	// loopback. nil with meta; the handlers that use it check metadataOn first.
 	fetchCover func(ctx context.Context, url string, limit int64) ([]byte, error)
+	// fetchPortrait fetches a person's portrait image (meta.Service.FetchPortrait:
+	// meta.PortraitHost alone, public addresses only), a field so tests can serve
+	// portraits from loopback and count the fetches. nil with meta; GET
+	// /meta/portrait checks metadataOn first.
+	fetchPortrait func(ctx context.Context, url, style string, limit int64) ([]byte, error)
 
 	// timeoutDur bounds non-streaming requests (see the timeout middleware).
 	// Defaults to requestTimeout; a field so tests can shorten it.
@@ -398,6 +407,7 @@ func New(cfg *config.Config, authSvc *auth.Service, cat *catalog.Catalog, scanne
 	var matcher matchrun.Matcher
 	if metaSvc != nil {
 		a.fetchCover = metaSvc.FetchCover
+		a.fetchPortrait = metaSvc.FetchPortrait
 		matcher = metaSvc
 		// Its first pass waits for a mirror's local copy (server#282), so a
 		// start sends no lookups to the service while the copy loads.
@@ -424,6 +434,10 @@ func New(cfg *config.Config, authSvc *auth.Service, cat *catalog.Catalog, scanne
 		})
 		a.kickUpcoming = a.upcoming.Kick
 		cat.OnBookChange(a.upcoming.Kick)
+		// Person portraits: daily, and after book changes (a match applied: a
+		// work's people) at most hourly.
+		a.portraits = metapeople.New(cat, metaSvc, metapeople.Options{On: a.metadataOn, Loaded: a.mirrorLoaded, Log: log})
+		cat.OnBookChange(a.portraits.Kick)
 		// The unknown-ASIN report: opt-in, daily, never on a demo server (its
 		// books are the demo's, not anyone's library).
 		if !cfg.Demo.Enabled {
@@ -637,6 +651,20 @@ func (a *API) StartUpcoming(ctx context.Context) {
 	}
 }
 
+// StartPersonPortraits starts the person portraits job (metapeople.Runner.Run)
+// for ctx's lifetime; nothing without metadata. The channel closes once the job
+// has ended, its last batch of reads written (flushLeft): the launcher waits for
+// it before closing the catalog, so that write never meets a closed database.
+func (a *API) StartPersonPortraits(ctx context.Context) <-chan struct{} {
+	done := make(chan struct{})
+	if a.portraits == nil {
+		close(done)
+		return done
+	}
+	go func() { defer close(done); a.portraits.Run(ctx) }()
+	return done
+}
+
 // StartAutoMatch runs automatic matches under the server lifetime. The launcher
 // joins the scheduler before closing the catalog.
 func (a *API) StartAutoMatch(ctx context.Context) <-chan struct{} {
@@ -758,6 +786,11 @@ func (a *API) Handler() http.Handler {
 	// A community cover the book's /meta envelope hands out, as a thumbnail from
 	// this server (the web player's CSP takes images only from it).
 	mux.Handle("GET /api/v1/libraries/{id}/meta/cover", a.requireMediaAuth(http.HandlerFunc(a.handleMetaCover)))
+	// Person portraits (capability person_portraits): the names in the caller's
+	// books that link to a community person with a portrait, and a portrait as a
+	// thumbnail from this server (?token= works: the player draws it as an image).
+	mux.Handle("GET /api/v1/people/portraits", a.requireAuth(compressJSON(a.handlePersonPortraits)))
+	mux.Handle("GET /api/v1/meta/portrait", a.requireMediaAuth(http.HandlerFunc(a.handleMetaPortrait)))
 	// The reader (Bridge Phase 3b, capability ebooks): a book's ebook, header auth
 	// only (requireAuth: never ?token=, no URL token), and the reader's place in it.
 	mux.Handle("GET /api/v1/libraries/{id}/ebook", a.requireAuth(http.HandlerFunc(a.handleEbook)))

@@ -1084,6 +1084,52 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   thumbnail cache, 502 `cover_unavailable`, 404 `no cover`). **Flags**: `upcoming_calendar` and
   `upcoming_covers` are exactly `upcoming` (false, never absent, while off); kids and demo accounts are
   refused by the routes, not the flags.
+- **Person portraits (`internal/metapeople`, `catalog/personportraits.go`, `meta/people.go`, `0107`, capability
+  `person_portraits`, Preview)**: the fanart.tv illustrations the community catalogue lists for a person
+  (audiosilo-meta schema 15, `model.PersonPortraits`), shown over an author's or narrator's monogram. **The job**
+  (`metapeople.Runner`, a `pool.PassRunner` on an hourly tick: daily, and after `OnBookChange` kicks at most hourly
+  (`minGap`); a failed run is due again at the next tick; its first run waits for a mirror's copy; it runs under the
+  server's lifetime and the launcher joins it before the database closes, so `flushLeft` at a stop is written): each work the
+  books are (`catalog.workIDExpr`, `catalog.PersonCredits`) has its people read (`meta.Service.WorkPeople`: works/{id}'s
+  authors and every recording's narrators, kept a week in `meta_work_people`, a failed read keeping the stored one);
+  each credit is split (`names.Split`) and matched by `names.MatchKey` alone (`match.SeriesKey`: NFKD, letters and numbers, lowercase; no
+  "Surname, Given" turn, no fuzzy match), an Author credit to the work's authors and a Narrator credit to its
+  narrators (`metapeople.Link`); a name links per role (`catalog.LinkKey`: the name's key and `author` or
+  `narrator`), and only when every match in that role on every book is one person (`person_links`), so a name two
+  people answer to gets no portrait, an unmatched name no fallback search, and a name matched only as a narrator
+  has no author portrait (nor the other way round): a narrator's face never shows on an author of the same name. Each linked person's
+  `people/{id}?limit=1` is read weekly through the run's `Pacer` (`meta.Service.Person`, each URL kept only when
+  `meta.PortraitVersion` holds it to its style; `meta_person_portraits`, an all-empty row for a person with none or
+  an artifact older than 15, for its clock); unlinked people's rows are pruned. Ten failed reads in a row end a run.
+  Content generation: `person_links` is written only when a link changed, through the user-state path with `books`
+  free (no answer reads a link's book count), `meta_person_portraits` through the user-state path with `fetched_at`
+  free, `meta_work_people` user state, both in transactions of up to `flushEvery` (250) reads (a run cut short,
+  metadata switched off or the server stopping, still writes the batch it held: `flushLeft`), so an unchanged run
+  leaves the caches warm, a changed link or URL moves the generation, and a first run over a large library moves it
+  once a batch rather than once a person. **`GET /people/portraits`** (session auth, 404 while
+  metadata is off): `{"people":[{name, role, person_id, portraits:{flat?,painted?,engraved?}}]}`, the names in the
+  Author and Narrator credits of the books the caller's scopes grant (`catalog.ScopedPersonPortraits`, each
+  spelling once per role, by name and then role) that link, in their credit's role (`"author"` for an Author
+  credit, `"narrator"` for a Narrator credit), to a person with a portrait; a player looks a person up by name and
+  role, never by name alone; each style's value is the URL's 8-hex content
+  version, never the URL (the player only ever asks the server). Answered through the list cache, with an ETag
+  hashed from this process (the generation starts again at every start), the content generation and the caller's
+  scopes (`listCacheKey`; hashed, so no caller reads the server-wide write count off it), the gzip answer's its own
+  `-gz` one (`peopleETag`), `private, no-cache`. **`GET
+  /meta/portrait?person=&style=&size=96|160|320|640[&v=]`** (media auth: `?token=` works; `v` is the player's
+  cache key, not read): serves only the URL `meta_person_portraits` holds for a *linked* person and that style,
+  and only while `meta.PortraitVersion` passes it (`model.ParsePortraitURL`: https, host exactly
+  `meta.PortraitHost` `assets.fanart.tv`, `/people/<style>/<slug>.webp?v=<8 hex>`, its style the one asked):
+  anything else (an unknown person or style, a row off the host or of another style) is a 404 before any fetch;
+  400 without `person`, with one past 200 bytes or carrying control characters (`validWorkID`), or a size outside
+  `thumbSizes`. **Outbound allowlist** (security-critical): the fetch is `meta.Service.FetchPortrait` on its own
+  `media.NewHostArtFetcher`, which refuses a URL off that host or not https before asking and ends a redirect
+  anywhere else (another host, a subdomain, a port, http) with `ErrArtURL` (a redirect's path on the host is not
+  held to the portrait shape), on the covers' guarded transport
+  (public addresses only) and their fetch slots. The thumbnail, single flight, failure memory and cache are
+  the community covers' (`serveRemoteThumbnail`, `remoteThumbnail` under the key space `p`, apart from the
+  covers' `r`), ETag `thumbETag("portrait", size, v)`, `private, max-age=86400`; tests: both routes' allowed and
+  denied cases in `api/portraits_test.go`, the fetcher's in `media/remoteart_test.go` and `meta/people_test.go`.
 - **Unknown ASIN report (LibraForge C3, `internal/coverage`, `catalog/coverage.go`, `meta/report.go`, `0068`)**:
   an opt-in daily job sends the metadata service the Audible ASINs of this server's books the community
   database doesn't know, so its lane can import them. **Setting** `metadata.report_unknown` (default false,
@@ -1248,7 +1294,8 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   level (BestSpeed per request, the default for a file), nil when gzip saves nothing.
 - **List cache** (`api/listcache.go`, server#243): `GET /libraries/{id}/books` (a
   books library), `/books/recent`, `/search` and a books library's browse lists
-  (`/libraries/{id}/authors`, `/narrators`, `/series`) keep their encoded answer
+  (`/libraries/{id}/authors`, `/narrators`, `/series`), and `GET /people/portraits` (across
+  libraries, under its own ETag: see Person portraits), keep their encoded answer
   (8 MiB LRU counting each answer's buffers, its JSON and its gzip, and entry, 1 MiB an
   answer) keyed on the path,
   raw query string and the caller's scopes (spelled with `%q`/`%#v`: JSON would

@@ -193,7 +193,7 @@ func TestCompressLeavesOtherAnswers(t *testing.T) {
 // with compressJSON is compressed, and only its GET (or HEAD) without a Range:
 // never a write (every credential is minted by one), a credential read
 // (/auth/tokens, /me/reader-tokens, a member's e-reader tokens), the media (stream, cover, ebook,
-// /meta/cover, a backup's download, the Upcoming covers and the calendar feed),
+// /meta/cover, /meta/portrait, a backup's download, the Upcoming covers and the calendar feed),
 // the Bridge's routes (the long-poll claim), KOReader's /kosync routes and the
 // OPDS catalog (an e-reader token's own, never opted in; OPDS is XML and the
 // EPUB) or a path no route opted in for (an
@@ -218,6 +218,7 @@ func TestCompressExclusions(t *testing.T) {
 		{"GET", "/api/v1/server", nil, true},
 		{"GET", "/api/v1/libraries/1/meta", nil, true},
 		{"GET", "/api/v1/me/upcoming", nil, true},
+		{"GET", "/api/v1/people/portraits", nil, true},
 		// The console's big reads compressed before the opt-in, and hold no credential.
 		{"GET", "/api/v1/admin/libraries/1/export", nil, true},
 		{"GET", "/api/v1/admin/logs", nil, true},
@@ -256,6 +257,7 @@ func TestCompressExclusions(t *testing.T) {
 		{"HEAD", "/api/v1/me/upcoming/calendar", nil, false},
 		{"HEAD", "/api/v1/libraries/1/cover", nil, false},
 		{"HEAD", "/api/v1/libraries/1/meta/cover", nil, false},
+		{"HEAD", "/api/v1/meta/portrait", nil, false},
 		{"HEAD", "/api/v1/podcasts/discovery/artwork", nil, false},
 		{"HEAD", "/api/v1/podcasts/opml/export", nil, false},
 		{"HEAD", "/api/v1/bridge/libraries/1/book", nil, false},
@@ -264,6 +266,7 @@ func TestCompressExclusions(t *testing.T) {
 		{"GET", "/api/v1/libraries/1/cover", nil, false},
 		{"GET", "/api/v1/libraries/1/ebook", nil, false},
 		{"GET", "/api/v1/libraries/1/meta/cover", nil, false},
+		{"GET", "/api/v1/meta/portrait", nil, false},
 		{"GET", "/api/v1/me/upcoming/releases.ics", nil, false},
 		{"GET", "/api/v1/me/upcoming/cover", nil, false},
 		{"GET", "/api/v1/me/upcoming/calendar", nil, false},

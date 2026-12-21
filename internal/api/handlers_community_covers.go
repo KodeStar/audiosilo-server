@@ -91,16 +91,26 @@ func (a *API) handleCommunityCovers(w http.ResponseWriter, r *http.Request) {
 // holds a communityReads slot each time. The asks for the same thumbnail at once
 // share one fetch (communityFlights).
 func (a *API) communityThumbnail(ctx context.Context, rawURL string, size int, retryFailed bool) ([]byte, error) {
-	key := "r\x00" + rawURL + "\x00" + strconv.Itoa(size)
+	return a.remoteThumbnail(ctx, "r", rawURL, size, retryFailed, a.fetchCover)
+}
+
+// remoteThumbnail is communityThumbnail with the image fetched by fetch, its
+// thumbnails cached under kind (a key space of their own: a person's portrait,
+// "p", is fetched by its own allowlisted fetcher, and never shares a cached
+// thumbnail with a URL some other route fetched).
+func (a *API) remoteThumbnail(ctx context.Context, kind, rawURL string, size int, retryFailed bool,
+	fetch func(ctx context.Context, url string, limit int64) ([]byte, error)) ([]byte, error) {
+	key := kind + "\x00" + rawURL + "\x00" + strconv.Itoa(size)
 	return a.community.do(ctx, key, rawURL, retryFailed, a.thumbs.Get, func() ([]byte, error) {
-		return a.fetchCommunityThumbnail(ctx, key, rawURL, size)
+		return a.fetchCommunityThumbnail(ctx, key, rawURL, size, fetch)
 	})
 }
 
-// fetchCommunityThumbnail fetches and decodes one community cover for
-// communityThumbnail, holding a communityReads slot, and caches what isn't a
+// fetchCommunityThumbnail fetches (fetch) and decodes one community image for
+// remoteThumbnail, holding a communityReads slot, and caches what isn't a
 // failed fetch.
-func (a *API) fetchCommunityThumbnail(ctx context.Context, key, rawURL string, size int) ([]byte, error) {
+func (a *API) fetchCommunityThumbnail(ctx context.Context, key, rawURL string, size int,
+	fetch func(ctx context.Context, url string, limit int64) ([]byte, error)) ([]byte, error) {
 	if jpg, ok := a.thumbs.Get(key); ok { // cached by a fetch that just finished
 		return jpg, nil
 	}
@@ -110,7 +120,7 @@ func (a *API) fetchCommunityThumbnail(ctx context.Context, key, rawURL string, s
 		return nil, ctx.Err()
 	}
 	defer func() { <-a.communityReads }()
-	raw, err := a.fetchCover(ctx, rawURL, maxCommunityCoverBytes)
+	raw, err := fetch(ctx, rawURL, maxCommunityCoverBytes)
 	var jpg []byte
 	switch {
 	case errors.Is(err, meta.ErrCoverURL) || errors.Is(err, media.ErrImageTooLarge):
@@ -440,10 +450,19 @@ func (a *API) handleMetaCover(w http.ResponseWriter, r *http.Request) {
 // image/jpeg.
 func (a *API) serveCommunityCover(w http.ResponseWriter, r *http.Request, rawURL string, size int, cacheControl string) {
 	cond := conditional{etag: thumbETag("community", size, catalog.CoverVersion(rawURL)), cacheControl: cacheControl}
+	a.serveRemoteThumbnail(w, r, cond, rawURL, func(ctx context.Context) ([]byte, error) {
+		return a.communityThumbnail(ctx, rawURL, size, false)
+	})
+}
+
+// serveRemoteThumbnail answers r with thumb's thumbnail of the image at rawURL
+// under cond, as serveCommunityCover says (a person's portrait too).
+func (a *API) serveRemoteThumbnail(w http.ResponseWriter, r *http.Request, cond conditional, rawURL string,
+	thumb func(context.Context) ([]byte, error)) {
 	if cond.notModified(w, r) {
 		return
 	}
-	jpg, err := a.communityThumbnail(r.Context(), rawURL, size, false)
+	jpg, err := thumb(r.Context())
 	switch {
 	case err != nil:
 		// Logged once per failure: the asks that follow within communityRetryAfter
