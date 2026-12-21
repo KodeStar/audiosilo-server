@@ -50,19 +50,26 @@ func (s *Service) FetchCover(ctx context.Context, rawURL string, limit int64) ([
 	if u == nil || len(rawURL) > maxCoverURLLen {
 		return nil, ErrCoverURL
 	}
+	return s.fetchArt(ctx, s.covers, u.String(), limit, u.Host+u.EscapedPath())
+}
+
+// fetchArt GETs rawURL through f holding a coverSem slot (the community covers'
+// and portraits' fetch slots): ErrCoverURL for a URL f refuses (media.ErrArtURL),
+// a statusError naming path for a non-200 answer, else as f.Fetch.
+func (s *Service) fetchArt(ctx context.Context, f *media.ArtFetcher, rawURL string, limit int64, path string) ([]byte, error) {
 	select {
 	case s.coverSem <- struct{}{}:
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
 	defer func() { <-s.coverSem }()
-	data, err := s.covers.Fetch(ctx, u.String(), limit)
+	data, err := f.Fetch(ctx, rawURL, limit)
 	if errors.Is(err, media.ErrArtURL) {
 		return nil, ErrCoverURL
 	}
 	var status media.ArtStatusError
 	if errors.As(err, &status) {
-		return nil, &statusError{code: int(status), path: u.Host + u.EscapedPath()}
+		return nil, &statusError{code: int(status), path: path}
 	}
 	return data, err
 }

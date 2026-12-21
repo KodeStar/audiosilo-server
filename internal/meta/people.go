@@ -2,7 +2,6 @@ package meta
 
 import (
 	"context"
-	"errors"
 	"net/url"
 	"strings"
 	"time"
@@ -49,17 +48,11 @@ func (s *Service) WorkPeople(ctx context.Context, id string) (*WorkPeople, error
 	if err != nil {
 		return nil, err
 	}
-	out := &WorkPeople{Authors: personRefs(detail.Authors), Narrators: []MetaPersonRef{}}
-	seen := map[string]bool{}
+	var narrators []upstreamPersonRef
 	for _, rec := range detail.Recordings {
-		for _, n := range personRefs(rec.Narrators) {
-			if !seen[n.ID] {
-				seen[n.ID] = true
-				out.Narrators = append(out.Narrators, n)
-			}
-		}
+		narrators = append(narrators, rec.Narrators...)
 	}
-	return out, nil
+	return &WorkPeople{Authors: personRefs(detail.Authors), Narrators: personRefs(narrators)}, nil
 }
 
 // personRefs is in's refs that name a person (an id and a name), each id once.
@@ -140,19 +133,5 @@ func (s *Service) FetchPortrait(ctx context.Context, rawURL, style string, limit
 	if _, ok := PortraitVersion(rawURL, style); !ok {
 		return nil, ErrCoverURL
 	}
-	select {
-	case s.coverSem <- struct{}{}:
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
-	defer func() { <-s.coverSem }()
-	data, err := s.portraits.Fetch(ctx, rawURL, limit)
-	if errors.Is(err, media.ErrArtURL) {
-		return nil, ErrCoverURL
-	}
-	var status media.ArtStatusError
-	if errors.As(err, &status) {
-		return nil, &statusError{code: int(status), path: PortraitHost + " " + style + " portrait"}
-	}
-	return data, err
+	return s.fetchArt(ctx, s.portraits, rawURL, limit, PortraitHost+" "+style+" portrait")
 }
