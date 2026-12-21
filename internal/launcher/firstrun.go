@@ -17,6 +17,7 @@ import (
 
 	"github.com/kodestar/audiosilo-server/internal/auth"
 	"github.com/kodestar/audiosilo-server/internal/backup"
+	"github.com/kodestar/audiosilo-server/internal/catalog"
 	"github.com/kodestar/audiosilo-server/internal/config"
 	"github.com/kodestar/audiosilo-server/internal/fsaccess"
 	"github.com/kodestar/audiosilo-server/internal/store"
@@ -177,7 +178,7 @@ func (e *UsageError) Error() string { return e.msg }
 // admin account of the server whose data folder is dataDir and writes it to w.
 // username picks the admin; "" picks the only one (a UsageError, listing them,
 // when there are several). The password is set as the console sets one
-// (auth.SetPassword, nothing kept): the account's sessions, open pairing codes
+// (auth.ChangePassword, nothing kept): the account's sessions, open pairing codes
 // and recovery code end and its browsers are forgotten, and the start's sign-in
 // hint ends with them; for the first-run admin the auth code printed beside the
 // password ends first (auth.RevokeInitialAdminCode). It runs beside a running server (SQLite in WAL mode
@@ -185,7 +186,9 @@ func (e *UsageError) Error() string { return e.msg }
 // sign-in reads the database, but its token cache can't see this process's
 // write, so a session it already checked is refused only once its row is read
 // again: at the server's next content write, or a minute after it last read
-// the row (auth's maxCachedTokenAge). It touches
+// the row (auth's maxCachedTokenAge). It records the reset in the audit log
+// (auditPasswordResetCLI; auditAuthCodeRevokedCLI when the code went but the
+// password could not be set) and touches
 // nothing else: no config.yaml written, no folder made, a file that isn't an
 // AudioSilo database (an empty one included) refused before it is opened for
 // writing, and a database an older release left (migrations pending) refused
@@ -241,6 +244,7 @@ func ResetAdmin(ctx context.Context, dataDir, username string, w io.Writer) erro
 	defer func() { _ = db.Close() }()
 
 	authSvc := auth.New(db, time.Now)
+	cat := catalog.New(db, time.Now)
 	u, err := pickAdmin(ctx, authSvc, username)
 	if err != nil {
 		return err
@@ -258,14 +262,27 @@ func ResetAdmin(ctx context.Context, dataDir, username string, w io.Writer) erro
 	// when this is the first-run admin the console's account step stops saying
 	// the password came from the log (auth.UpdateUser, in the same write).
 	password := randomSecret(18)
-	if err := authSvc.SetPassword(ctx, u.ID, password, 0); err != nil {
+	ended, err := authSvc.ChangePassword(ctx, u.ID, password, 0)
+	if err != nil {
 		if revoked {
 			// The code is gone and the password unchanged: say so, and that
-			// running it again is the way back in.
-			return fmt.Errorf("the auth code printed at first start is revoked, but setting the new password failed (run reset-admin again): %w", err)
+			// running it again is the way back in. The Audit log records the
+			// revoke (server#681), so the run leaves a trace even when nobody
+			// runs it again; a failed write is added to the answer.
+			auditErr := cat.RecordAudit(ctx, catalog.AuditEvent{
+				Via: catalog.ViaSystem, Action: auditAuthCodeRevokedCLI, Target: u.Username,
+			})
+			err = fmt.Errorf("the auth code printed at first start is revoked, but setting the new password failed (run reset-admin again): %w", err)
+			if auditErr != nil {
+				return fmt.Errorf("%w (recording the revoke in the console's Audit log failed too: %v)", err, auditErr)
+			}
+			return err
 		}
 		return err
 	}
+	// The password is printed before anything else is written: it is set, and
+	// the person holding it needs it even if the audit write below waits out a
+	// busy database (5 s) and the run is stopped meanwhile.
 	p := func(format string, a ...any) { _, _ = fmt.Fprintf(w, format, a...) }
 	p("New password for the admin account %q:\n\n  %s\n\n", u.Username, password)
 	p("Sign in to the admin console with it. Every session that used the old password\n")
@@ -275,8 +292,27 @@ func ResetAdmin(ctx context.Context, dataDir, username string, w io.Writer) erro
 		p("\nThe auth code printed at first start no longer works either: invite a device\n")
 		p("from People in the console.\n")
 	}
+	// The console's Audit log shows the reset (server#674): whoever has the
+	// server's terminal can take over an admin account, and the other admins
+	// should see that it happened. A failed write is a warning, the reset stands.
+	auditErr := cat.RecordAudit(ctx, catalog.AuditEvent{
+		Via: catalog.ViaSystem, Action: auditPasswordResetCLI, Target: u.Username,
+		Details: map[string]any{"sessions_ended": ended, "auth_code_revoked": revoked},
+	})
+	if auditErr != nil {
+		p("\nWarning: recording this reset in the console's Audit log failed: %v\n", auditErr)
+	} else {
+		p("\nThis reset is recorded in the console's Audit log.\n")
+	}
 	return nil
 }
+
+// auditPasswordResetCLI is reset-admin's audit action (server#674).
+const auditPasswordResetCLI = "user.password_reset_cli"
+
+// auditAuthCodeRevokedCLI is reset-admin's audit action when it ended the
+// printed auth code but setting the password then failed (server#681).
+const auditAuthCodeRevokedCLI = "user.auth_code_revoked_cli"
 
 // pickAdmin is the admin reset-admin resets: the one named, else the only one
 // enabled (a disabled admin can't sign in with a new password, so it neither

@@ -1,11 +1,21 @@
-import { act, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { keys, REPORT_STATUS_POLL_MS } from '@/api/hooks';
+import { keys, REPORT_STATUS_POLL_MS, UPCOMING_CHECK_POLL_MS } from '@/api/hooks';
 import { setToken } from '@/api/token';
+import { formatHourMinute } from '@/lib/format';
 import { mockFetch, type MockRoute } from '@/test/fetch-mock';
-import { mirrorStatus, mirrorSystem, settingsWith, systemStatus } from '@/test/fixtures';
+import {
+  matchRun,
+  mirrorStatus,
+  mixedAutoBatch,
+  mirrorSystem,
+  settingsWith,
+  settingsWithMetadata,
+  systemStatus,
+} from '@/test/fixtures';
 import { renderApp } from '@/test/render-app';
 import { patchEcho, signedInRoutes } from '@/test/routes';
+import { RUN_WATCH_MS, type SettingsPage } from './settings-model';
 
 // Server > Settings: topics, forms that send only what changed, refusals on
 // their field, locked and restart settings, and the switches that save at once.
@@ -593,6 +603,9 @@ describe('settings', () => {
     expect(toggle).toBeChecked();
     expect(await screen.findByText('Responding · 84 ms')).toBeInTheDocument();
     // An older server sends no upcoming switch: none is shown.
+    expect(
+      screen.queryByRole('switch', { name: 'Match new books when they are added' }),
+    ).toBeNull();
     expect(screen.queryByRole('switch', { name: 'Check for upcoming releases' })).toBeNull();
     expect(
       screen.queryByRole('switch', { name: 'Help complete the community database' }),
@@ -602,6 +615,99 @@ describe('settings', () => {
     expect(calls.find((c) => c.method === 'PATCH')?.body).toEqual({ metadata: { enabled: false } });
     expect(toggle).not.toBeChecked();
   });
+
+  it('saves matching on add in either direction and links the newest automatic result to Health', async () => {
+    const state = settingsWithMetadata({ auto_match: false });
+    const auto = matchRun({
+      id: 8,
+      auto: true,
+      applied_at: new Date(Date.now() - 7_200_000).toISOString(),
+    });
+    auto.counts = { ...auto.counts, auto: 12, pending: 0, applied: 12, review: 3 };
+    const calls = mockFetch(
+      routes({
+        'GET /admin/settings': { body: state },
+        'PATCH /admin/settings': patchEcho(state),
+        'GET /admin/match-runs': {
+          body: { runs: [matchRun({ id: 9 }), auto, matchRun({ id: 7, auto: true })], region: '' },
+        },
+      }),
+    );
+    renderApp('/server?topic=metadata');
+    const toggle = await screen.findByRole('switch', {
+      name: 'Match new books when they are added',
+    });
+    expect(toggle).not.toBeChecked();
+    const user = userEvent.setup();
+    await user.click(toggle);
+    expect(
+      await screen.findByText(
+        'New books are matched from now on. To match the books already here, use Match automatically in Health.',
+      ),
+    ).toBeVisible();
+    expect(toggle).toBeChecked();
+    expect(toggle).toHaveAccessibleDescription(/12 filled in, 3 for you to review, 2 hr. ago/);
+    expect(screen.getByRole('link', { name: 'Not matched to community metadata' })).toHaveAttribute(
+      'href',
+      '/admin/health?issue=unmatched',
+    );
+    await user.click(toggle);
+    expect(await screen.findByText('Matching new books is off')).toBeVisible();
+    expect(toggle).not.toBeChecked();
+    expect(calls.filter((c) => c.method === 'PATCH').map((c) => c.body)).toEqual([
+      { metadata: { auto_match: true } },
+      { metadata: { auto_match: false } },
+    ]);
+  });
+
+  it('counts what Health shows after a mixed batch, and says when an outage lets matching go on', async () => {
+    const list = mixedAutoBatch();
+    mockFetch(
+      routes({
+        'GET /admin/settings': { body: settingsWithMetadata({ auto_match: true }) },
+        'GET /admin/match-runs': { body: list },
+      }),
+    );
+    renderApp('/server?topic=metadata');
+    const toggle = await screen.findByRole('switch', {
+      name: 'Match new books when they are added',
+    });
+    // The newer refresh held nothing; the match run Health shows holds one.
+    await waitFor(() =>
+      expect(toggle).toHaveAccessibleDescription(/1 filled in, 1 for you to review/),
+    );
+    const time = formatHourMinute(list.auto_match!.retry_at!, 'en');
+    expect(toggle).toHaveAccessibleDescription(
+      new RegExp(
+        `The community metadata service didn't answer\\. New books will be matched again at ${time}\\.`,
+      ),
+    );
+  });
+
+  it.each([true, false])(
+    'explains why automatic matching cannot be changed (metadata enabled: %s)',
+    async (enabled) => {
+      const settings = settingsWithMetadata(
+        { enabled, auto_match: true },
+        enabled ? { 'metadata.auto_match': 'AUDIOSILO_METADATA_AUTO_MATCH' } : {},
+      );
+      const calls = mockFetch(routes({ 'GET /admin/settings': { body: settings } }));
+      renderApp('/server?topic=metadata');
+      const toggle = await screen.findByRole('switch', {
+        name: 'Match new books when they are added',
+      });
+      expect(toggle).toHaveAttribute('aria-disabled', 'true');
+      if (enabled) {
+        expect(toggle).toBeChecked();
+        expect(screen.getByText('Set by AUDIOSILO_METADATA_AUTO_MATCH')).toBeVisible();
+      } else {
+        expect(toggle).not.toBeChecked();
+        expect(toggle).toHaveAccessibleDescription(/Needs community metadata on/);
+      }
+      await userEvent.setup().click(toggle);
+      expect(calls.some((c) => c.method === 'PATCH')).toBe(false);
+    },
+  );
 
   it('switches the upcoming releases check, and says how its last run went', async () => {
     const base = settingsWith();
@@ -669,6 +775,164 @@ describe('settings', () => {
     await waitFor(() => expect(screen.getByTestId('upcoming-run')).toHaveTextContent('8 books'));
     expect(requested).toBe(true);
     expect(calls.some((c) => c.method === 'PATCH')).toBe(false);
+  });
+
+  describe('Check now, until its result lands (server#653)', () => {
+    const RAN = new Date(Date.now() - 2 * 3_600_000).toISOString();
+    const ran = (at: string, items: number) => ({
+      last_run_at: at,
+      last_success_at: at,
+      series: 3,
+      items,
+    });
+
+    /** A server that takes the check and records nothing until `state` is changed. */
+    function checkServer(over: Record<string, MockRoute> = {}) {
+      const state = settingsWith();
+      state.metadata.upcoming = true;
+      state.metadata.upcoming_status = ran(RAN, 5);
+      const calls = mockFetch(
+        routes({
+          'GET /admin/settings': () => ({ body: structuredClone(state) }),
+          'PATCH /admin/settings': (req) => {
+            Object.assign(state.metadata, (req.body as { metadata: object }).metadata);
+            return { body: structuredClone(state) };
+          },
+          'POST /admin/upcoming/check': { status: 202 },
+          ...over,
+        }),
+      );
+      const reads = () => calls.filter((c) => c.path === '/admin/settings').length;
+      return { state, calls, reads };
+    }
+    const run = () => screen.getByTestId('upcoming-run');
+    const button = () => screen.getByRole('button', { name: 'Check now' });
+    const held = () => expect(button()).toHaveAttribute('aria-disabled', 'true');
+    const ready = () => expect(button()).not.toHaveAttribute('aria-disabled', 'true');
+    const press = async () => {
+      await userEvent.setup().click(await screen.findByRole('button', { name: 'Check now' }));
+      await screen.findByText('Upcoming releases check requested');
+    };
+    const poll = (n = 1) => act(() => vi.advanceTimersByTimeAsync(UPCOMING_CHECK_POLL_MS * n + 1));
+
+    it.each([
+      ['a result', (at: string) => ran(at, 8), /^Last checked .+ 8 books coming or missing$/],
+      [
+        'a failure',
+        (at: string) => ({ ...ran(RAN, 5), last_run_at: at, last_error: 'no answer' }),
+        /^Last check failed .+: no answer$/,
+      ],
+    ] as const)('says Checking and holds the button until %s lands', async (_, landed, text) => {
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+      const { state, calls, reads } = checkServer();
+      renderApp('/server?topic=metadata');
+      expect(await screen.findByTestId('upcoming-run')).toHaveTextContent('5 books');
+      await press();
+      expect(run()).toHaveTextContent(/^Checking\.\.\.$/);
+      held();
+      // Still running: the old result stays away, and a second press sends nothing.
+      await poll(2);
+      expect(run()).toHaveTextContent(/^Checking\.\.\.$/);
+      await userEvent.setup().click(button());
+      expect(calls.filter((c) => c.path === '/admin/upcoming/check')).toHaveLength(1);
+
+      state.metadata.upcoming_status = landed(new Date().toISOString());
+      await poll();
+      await waitFor(() => expect(run()).toHaveTextContent(text));
+      ready();
+      // Landed: nothing more is asked.
+      const settled = reads();
+      await poll(4);
+      expect(reads()).toBe(settled);
+    });
+
+    it('takes no earlier run the page had not heard of for the result', async () => {
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+      const { state } = checkServer();
+      renderApp('/server?topic=metadata');
+      expect(await screen.findByTestId('upcoming-run')).toHaveTextContent('5 books');
+      // The daily run, since the page read the settings.
+      state.metadata.upcoming_status = ran(new Date(Date.now() - 60_000).toISOString(), 6);
+      await press();
+      await poll();
+      expect(run()).toHaveTextContent(/^Checking\.\.\.$/);
+      held();
+      state.metadata.upcoming_status = ran(new Date().toISOString(), 8);
+      await poll();
+      await waitFor(() => expect(run()).toHaveTextContent('8 books'));
+    });
+
+    it('goes back to the last result when the request fails', async () => {
+      const { calls } = checkServer({
+        'POST /admin/upcoming/check': { status: 500, body: { error: 'the server tripped' } },
+      });
+      renderApp('/server?topic=metadata');
+      await userEvent.setup().click(await screen.findByRole('button', { name: 'Check now' }));
+      expect(await screen.findByText('the server tripped')).toBeInTheDocument();
+      await waitFor(ready);
+      expect(run()).toHaveTextContent('5 books');
+      expect(calls.some((c) => c.path === '/admin/upcoming/check')).toBe(true);
+    });
+
+    it('gives up after the watch window, with the last result and the button back', async () => {
+      const { reads } = checkServer();
+      renderApp('/server?topic=metadata');
+      await screen.findByTestId('upcoming-run');
+      vi.useFakeTimers({
+        toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout', 'Date'],
+      });
+      fireEvent.click(button());
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+      expect(run()).toHaveTextContent(/^Checking\.\.\.$/);
+      await act(() => vi.advanceTimersByTimeAsync(RUN_WATCH_MS - 5000));
+      expect(run()).toHaveTextContent(/^Checking\.\.\.$/);
+      held();
+      await act(() => vi.advanceTimersByTimeAsync(5000));
+      expect(run()).toHaveTextContent('5 books');
+      ready();
+      const gaveUp = reads();
+      await act(() => vi.advanceTimersByTimeAsync(UPCOMING_CHECK_POLL_MS * 4));
+      expect(reads()).toBe(gaveUp);
+    });
+
+    it('still says Checking on coming back to the topic, until the result lands', async () => {
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+      const { state, reads } = checkServer();
+      const { router } = renderApp('/server?topic=metadata');
+      await screen.findByTestId('upcoming-run');
+      await press();
+      const go = (search: { topic?: SettingsPage }) =>
+        act(() =>
+          router.navigate({ to: '/server/{-$section}', params: { section: undefined }, search }),
+        );
+      await go({});
+      await screen.findByRole('textbox', { name: 'Server name' });
+      const away = reads();
+      await poll(2);
+      expect(reads()).toBe(away);
+      await go({ topic: 'metadata' });
+      expect(await screen.findByTestId('upcoming-run')).toHaveTextContent(/^Checking\.\.\.$/);
+      held();
+      state.metadata.upcoming_status = ran(new Date().toISOString(), 8);
+      await poll();
+      await waitFor(() => expect(run()).toHaveTextContent('8 books'));
+      ready();
+    });
+
+    it('stops waiting when the job is switched off, which ends its run unrecorded', async () => {
+      checkServer();
+      renderApp('/server?topic=metadata');
+      await screen.findByTestId('upcoming-run');
+      await press();
+      held();
+      const toggle = screen.getByRole('switch', { name: 'Check for upcoming releases' });
+      await userEvent.setup().click(toggle);
+      await waitFor(() => expect(screen.queryByTestId('upcoming-run')).toBeNull());
+      await screen.findByText('Upcoming releases check is off');
+      await userEvent.setup().click(toggle);
+      expect(await screen.findByTestId('upcoming-run')).toHaveTextContent('5 books');
+      ready();
+    });
   });
 
   it('explains a refused upcoming check when another admin has switched it off', async () => {

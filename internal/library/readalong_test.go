@@ -197,18 +197,18 @@ func TestEbookDigest(t *testing.T) {
 	root := t.TempDir()
 	epub := epubBytes(t, minimalEpub...)
 	writeFile(t, root, "A/b.epub", epub)
-	sha, sig, err := EbookDigest(context.Background(), root, "A/b.epub", true, time.Minute)
+	sha, sig, err := EbookDigest(context.Background(), catalog.Library{Root: root}, ebookBook("A", "A/b.epub", true), time.Minute)
 	info, _ := os.Stat(filepath.Join(root, "A", "b.epub"))
 	if err != nil || sha != digestOf(epub) || sig != catalog.EbookSig("b.epub", info) {
 		t.Errorf("digest = %q %q %v", sha, sig, err)
 	}
-	if _, _, err := EbookDigest(context.Background(), root, "A/none.epub", true, time.Minute); err == nil {
+	if _, _, err := EbookDigest(context.Background(), catalog.Library{Root: root}, ebookBook("A", "A/none.epub", true), time.Minute); err == nil {
 		t.Error("no file: no error")
 	}
 	// A request that has given up (its deadline, a cancelled scan) stops the hash.
 	done, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, _, err := EbookDigest(done, root, "A/b.epub", true, time.Minute); !errors.Is(err, context.Canceled) {
+	if _, _, err := EbookDigest(done, catalog.Library{Root: root}, ebookBook("A", "A/b.epub", true), time.Minute); !errors.Is(err, context.Canceled) {
 		t.Errorf("cancelled: err = %v, want context.Canceled", err)
 	}
 }
@@ -222,4 +222,44 @@ func digestCurrent(t *testing.T, cat *catalog.Catalog, libID int64, rel string) 
 		t.Fatal(err)
 	}
 	return len(due) == 0
+}
+
+func TestEbookDigestAfterCompetingWrite(t *testing.T) {
+	t.Parallel()
+	cat, s, ctx := newScanEnv(t)
+	root := t.TempDir()
+	const book, file = "A/Book", "A/Book/Book.epub"
+	copyFixtureM4B(t, filepath.Join(root, book, "01.m4b"))
+	epub := epubBytes(t, minimalEpub...)
+	writeFile(t, root, file, epub)
+	lib, err := cat.CreateLibrary(ctx, catalog.Library{Name: "L", Root: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Scan(ctx, *lib); err != nil {
+		t.Fatal(err)
+	}
+	idx, err := cat.BookReadalongAt(ctx, lib.ID, book)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Two requests read idx. The older file's hash finishes first.
+	if _, err := s.EbookDigestNow(ctx, *lib, idx, ebookBook(book, file, true), time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	updated := append(slices.Clone(epub), 1)
+	writeFile(t, root, file, updated)
+	if _, err := s.EbookDigestNow(ctx, *lib, idx, ebookBook(book, file, true), time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	got, err := cat.BookReadalongAt(ctx, lib.ID, book)
+	if err != nil || got.EbookSHA256 != digestOf(updated) {
+		t.Fatalf("stored digest = %s, %v", got.EbookSHA256, err)
+	}
+}
+
+// ebookBook is the book at bookPath with the real ebook at ebookPath, as the
+// digest's callers hand it over.
+func ebookBook(bookPath, ebookPath string, folder bool) *catalog.Book {
+	return &catalog.Book{RelPath: bookPath, IsFolder: folder, Ebook: &catalog.Ebook{Path: ebookPath}}
 }

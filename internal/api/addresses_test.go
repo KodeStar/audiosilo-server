@@ -489,3 +489,79 @@ func TestHomeHTTPPairingOverPlainHTTP(t *testing.T) {
 		t.Fatalf("home HTTP off: base_url = %q (%d)", p.BaseURL, resp.StatusCode)
 	}
 }
+
+// Behind a TLS proxy with no public_url, a trusted_proxies peer that says the
+// client used HTTPS gives the pairing and invite links an https base at the
+// request's Host (never X-Forwarded-Host), and the invite's external_https
+// hint says the same; an untrusted peer's headers, or a proxy that says
+// anything less than one clear https, change nothing, and public_url wins.
+func TestPairingBaseURLBehindTLSProxy(t *testing.T) {
+	t.Parallel()
+	const host = "books.example.com:8443"
+	for _, tc := range []struct {
+		name, peer, header, proto, publicURL, want string
+	}{
+		{"trusted", "10.0.0.2:1234", "X-Forwarded-Proto", " HTTPS ", "", "https://" + host},
+		{"trusted forwarded", "10.0.0.2:1234", "Forwarded", `for=192.0.2.1;proto="https"`, "", "https://" + host},
+		{"untrusted", "192.0.2.2:1234", "X-Forwarded-Proto", "https", "", "http://" + host},
+		{"untrusted forwarded", "192.0.2.2:1234", "Forwarded", "proto=https", "", "http://" + host},
+		{"trusted http", "10.0.0.2:1234", "X-Forwarded-Proto", "http", "", "http://" + host},
+		{"ambiguous", "10.0.0.2:1234", "X-Forwarded-Proto", "https, http", "", "http://" + host},
+		{"ambiguous forwarded", "10.0.0.2:1234", "Forwarded", "for=192.0.2.1;proto=https, for=10.0.0.9;proto=http", "", "http://" + host},
+		{"public URL wins", "10.0.0.2:1234", "X-Forwarded-Proto", "https", "http://configured.example.com/", "http://configured.example.com"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := config.Default(t.TempDir())
+			cfg.TLS.Mode = config.TLSOff
+			cfg.TrustedProxies = []string{"10.0.0.0/24"}
+			cfg.PublicURL = tc.publicURL
+			r := httptest.NewRequest(http.MethodPost, "http://"+host+"/api/v1/auth/pair", nil)
+			r.RemoteAddr = tc.peer
+			r.Header.Set(tc.header, tc.proto)
+			r.Header.Set("X-Forwarded-Host", "upstream.example.com")
+			a := apiWithConfig(cfg)
+			p, err := a.buildPairing(r, "pair-token")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if p.BaseURL != tc.want || !strings.HasPrefix(p.WebURL, tc.want+"/web/connect?") || linkQuery(t, p.URI).Get("server") != tc.want {
+				t.Fatalf("base_url %q, web_url %q, uri %q, want base %q", p.BaseURL, p.WebURL, p.URI, tc.want)
+			}
+			if invite, external := a.inviteURL(r, "code"), a.externalHTTPS(r); invite != tc.want+"/connect#code=code" ||
+				external != strings.HasPrefix(tc.want, "https://") {
+				t.Fatalf("invite_url %q, external_https %t, want base %q", invite, external, tc.want)
+			}
+		})
+	}
+}
+
+// The Bridge's pairing address keeps the request's own scheme behind a trusted
+// TLS proxy (directBaseURL): the Bridge usually reaches the server directly,
+// and a proxy that passes on its upstream Host would otherwise send it to
+// https on a port that only answers http (TestPairingBaseURLBehindTLSProxy has
+// the links that do take the proxy's https). public_url still wins.
+func TestBridgePairServerURLIgnoresTrustedProxyHTTPS(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, publicURL, want string }{
+		{"trusted proxy", "", "http://audiosilo:8080"},
+		{"public URL wins", "https://books.example.com/", "https://books.example.com"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newTestEnvWith(t, func(c *config.Config) {
+				c.TLS.Mode = config.TLSOff
+				c.TrustedProxies = []string{"127.0.0.0/8"}
+				c.PublicURL = tc.publicURL
+			})
+			adminTok, _ := opsTokens(t, e)
+			headers := map[string]string{"Host": "audiosilo:8080", "X-Forwarded-Proto": "https"}
+			resp, body := e.doHeaders(t, "POST", "/api/v1/admin/bridge/pair", adminTok, "", headers)
+			var code struct {
+				ServerURL string `json:"server_url"`
+			}
+			if resp.StatusCode != http.StatusCreated || json.Unmarshal([]byte(body), &code) != nil || code.ServerURL != tc.want {
+				t.Fatalf("bridge pair = %d %s, want server_url %s", resp.StatusCode, body, tc.want)
+			}
+		})
+	}
+}

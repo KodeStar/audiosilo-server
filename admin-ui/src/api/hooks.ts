@@ -13,6 +13,13 @@ import {
 import { refKey, refOf } from '@/lib/book-route';
 import { isBookLibrary } from '@/lib/library-kind';
 import { scanActive } from '@/lib/library-scan';
+import {
+  firstPortrait,
+  indexPortraits,
+  portraitChoices,
+  portraitVersions,
+  type PortraitIndex,
+} from '@/lib/portrait-model';
 import { compact } from '@/lib/utils';
 import {
   api,
@@ -41,6 +48,7 @@ import type {
   MatchRunList,
   MetaMirrorStatus,
   PersonField,
+  PersonPortraits,
   SetupEnvelope,
   SetupPatch,
   ServerEventKind,
@@ -58,6 +66,8 @@ export const keys = {
   server: ['server'] as const,
   stats: ['admin', 'stats'] as const,
   settings: ['admin', 'settings'] as const,
+  /** The upcoming check this console asked for and awaits (useUpcomingCheck): never fetched. */
+  upcomingCheck: ['admin', 'upcoming-check'] as const,
   system: ['admin', 'system'] as const,
   metaMirror: ['admin', 'meta-mirror'] as const,
   update: ['admin', 'update'] as const,
@@ -136,6 +146,11 @@ export const keys = {
   people: (field: PersonField, libraryId?: number) =>
     ['admin', 'books', 'people', field, libraryId ?? 0] as const,
   series: (libraryId?: number) => ['admin', 'books', 'series', libraryId ?? 0] as const,
+  /** GET /people/portraits (under `books`: an edit or a merge changes the names). */
+  personPortraits: ['admin', 'books', 'portraits'] as const,
+  /** A person's first loadable portrait from choice `from` on, at a size and their versions. */
+  portrait: (person: string, size: ThumbSize, versions: string, from: number) =>
+    ['portrait', person, size, versions, from] as const,
   /** Every book page of every library (a prefix). */
   allBookPages: ['admin', 'book'] as const,
   /** Every book page of one library (a prefix: a scan changes them). */
@@ -285,21 +300,25 @@ export function useStats() {
 /** Report status changes asynchronously after a save; only its mounted topic polls, at most twice a minute. */
 export const REPORT_STATUS_POLL_MS = 30_000;
 
+/** How often the settings are read while a Check now is awaited: its run takes seconds. */
+export const UPCOMING_CHECK_POLL_MS = 5_000;
+
 /**
- * The settings. pollReport, the Metadata topic's, says from the settings last
- * read whether to ask again for the report's status (its rule:
- * settings-model's pollsReport); asked after each read, so polling stops once
- * the status settles (server#335).
+ * The settings. poll, the Metadata topic's, says from the settings last read
+ * whether to ask again, every everyMs, for a job's status (the report's rule:
+ * settings-model's pollsReport; a Check now's: useUpcomingCheck); asked after
+ * each read, so polling stops once the status settles (server#335).
  */
-export function useSettings(pollReport?: (settings: AdminSettings) => boolean) {
+export function useSettings(
+  poll?: (settings: AdminSettings) => boolean,
+  everyMs = REPORT_STATUS_POLL_MS,
+) {
   return useQuery({
     queryKey: keys.settings,
     queryFn: api.settings,
     staleTime: 5 * 60_000,
     refetchInterval: (query) =>
-      pollReport && query.state.data && pollReport(query.state.data)
-        ? REPORT_STATUS_POLL_MS
-        : false,
+      poll && query.state.data && poll(query.state.data) ? everyMs : false,
   });
 }
 
@@ -892,12 +911,17 @@ export function useBookFacets(filter: BookFilter) {
   });
 }
 
-/** How many books match a filter, when only the number shows (no facet is counted). */
-export function useBookCount(filter: BookFilter) {
+/**
+ * How many books match a filter, when only the number shows (no facet is
+ * counted). It shows the last filter's count while a new one loads
+ * (`isPlaceholderData`).
+ */
+export function useBookCount(filter: BookFilter, enabled = true) {
   return useQuery({
     queryKey: keys.bookCount(filter),
     queryFn: () => api.bookCount(filter),
     placeholderData: keepPreviousData,
+    enabled,
   });
 }
 
@@ -926,6 +950,51 @@ export function usePeople(
     queryFn: ({ client }) => libraryAggregate(client, libraryId, api.people(field, libraryId)),
     enabled,
     staleTime,
+  });
+}
+
+/**
+ * The community portraits of the people in the admin's books, indexed by name
+ * and role, while the server offers them (capability person_portraits); no
+ * request at all while it doesn't. Fresh for an hour, and revalidated (an ETag)
+ * after a book edit or merge. An index already held is not used once the
+ * capability goes false (metadata switched off): no portrait shows then, and
+ * none is asked for.
+ */
+export function usePortraitIndex(): PortraitIndex | undefined {
+  const on = useServerInfo().data?.capabilities.person_portraits === true;
+  const index = useQuery({
+    queryKey: keys.personPortraits,
+    queryFn: async () => indexPortraits(await api.personPortraits()),
+    enabled: on,
+    staleTime: 60 * 60_000,
+  }).data;
+  return on ? index : undefined;
+}
+
+/**
+ * A person's portrait as a data: URL at `size`: the first of their styles
+ * (painted, engraved, flat) from choice `from` on that loads, or null when none
+ * can be had (firstPortrait: a look that failed only for now is an error, asked
+ * again on the next mount or focus). Only while `enabled` (the circle is near
+ * the viewport). Like covers, fresh for an hour, given up when the last circle
+ * asking unmounts, and out of memory five minutes after; the browser's cache
+ * keeps the image itself.
+ */
+export function usePortrait(p: PersonPortraits, size: ThumbSize, from: number, enabled: boolean) {
+  return useQuery({
+    queryKey: keys.portrait(p.person_id, size, portraitVersions(p), from),
+    queryFn: ({ signal }) =>
+      firstPortrait(
+        portraitChoices(p),
+        from,
+        (c) => api.portrait(p.person_id, c.style, size, c.v, signal),
+        signal,
+      ),
+    enabled,
+    staleTime: 60 * 60_000,
+    gcTime: 5 * 60_000,
+    retry: false,
   });
 }
 
@@ -1035,10 +1104,21 @@ export function useLibraryRoots(): Record<number, string> {
       ...librariesQuery,
       staleTime: 30_000,
       select: (libs) => Object.fromEntries(libs.map((l) => [l.id, l.root])),
-    }).data ?? NO_ROOTS
+    }).data ?? NONE_BY_ID
   );
 }
-const NO_ROOTS: Record<number, string> = {};
+const NONE_BY_ID: Record<number, string> = {};
+
+/** Each library's name by id, stable while the names don't change (as useLibraryRoots). */
+export function useLibraryNames(): Record<number, string> {
+  return (
+    useQuery({
+      ...librariesQuery,
+      staleTime: 30_000,
+      select: (libs) => Object.fromEntries(libs.map((l) => [l.id, l.name])),
+    }).data ?? NONE_BY_ID
+  );
+}
 
 /**
  * The running scan, the queue and the schedules: polled every second while
@@ -1066,19 +1146,45 @@ export const MATCH_RUNS_IDLE_MS = 15_000;
  * time) it alone is asked for each second (GET /admin/match-runs/{id}) and
  * patched into the list; the whole list is read again once it stops (or is
  * gone), and every 15 s while none works, so a run started through the API
- * shows on an open card.
+ * shows on an open card. A server that reports automatic matching status is
+ * also asked for the list every 15 s during a manual run, since new books
+ * can start waiting while that run works.
  */
-export function useMatchRuns() {
+export function useMatchRuns(enabled = true) {
   const qc = useQueryClient();
+  const lastListAt = useRef(0);
   return useQuery({
     queryKey: keys.matchRuns,
+    enabled,
     queryFn: async () => {
       const list = qc.getQueryData<MatchRunList>(keys.matchRuns);
       const working = list?.runs.find(matchRunActive);
-      if (!list || !working) return api.matchRuns();
-      const run = await api.matchRun(working.id).catch(() => undefined);
-      if (!run || !matchRunActive(run)) return api.matchRuns();
-      return { ...list, runs: list.runs.map((r) => (r.id === run.id ? run : r)) };
+      const checkQueue =
+        list?.auto_match && !working?.auto && Date.now() - lastListAt.current >= MATCH_RUNS_IDLE_MS;
+      if (list && working && !checkQueue) {
+        const run = await api.matchRun(working.id).catch(() => undefined);
+        if (run && matchRunActive(run)) {
+          return { ...list, runs: list.runs.map((r) => (r.id === run.id ? run : r)) };
+        }
+      }
+      const next = await api.matchRuns();
+      lastListAt.current = Date.now();
+      // A small apply can finish between polls, including one on an older review.
+      // Refresh the books and issue count even when a different run is on the card.
+      if (
+        list &&
+        next.runs.some((r) => {
+          if (!r.apply_done || matchRunActive(r)) return false;
+          const previous = list.runs.find((p) => p.id === r.id);
+          return (
+            r.status !== previous?.status ||
+            r.apply_done !== previous.apply_done ||
+            r.applied_at !== previous.applied_at
+          );
+        })
+      )
+        invalidateMatches(qc);
+      return next;
     },
     refetchInterval: (q) => (q.state.data?.runs.some(matchRunActive) ? 1000 : MATCH_RUNS_IDLE_MS),
   });
@@ -1087,7 +1193,9 @@ export function useMatchRuns() {
 /**
  * How many books an apply of these picks takes (POST /admin/match-runs/{id}/preview).
  * A new pick keeps the last count on show while it is asked again (the review's
- * Apply waits for the answer: isFetching).
+ * Apply waits for the answer: isFetching). Refused while another run is working
+ * (409 match_run_busy, as the apply would be): asked again every few seconds
+ * until it counts.
  */
 export function useMatchRunPreview(id: number, picks: MatchApplyRequest, enabled: boolean) {
   return useQuery({
@@ -1096,7 +1204,16 @@ export function useMatchRunPreview(id: number, picks: MatchApplyRequest, enabled
     enabled,
     retry: false,
     placeholderData: keepPreviousData,
+    refetchInterval: (q) => (matchRunBusy(q.state.error) ? MATCH_RUN_BUSY_POLL_MS : false),
   });
+}
+
+/** How often a review's count refused as busy is asked again. */
+const MATCH_RUN_BUSY_POLL_MS = 3000;
+
+/** Whether err is the server's refusal while a match run is working (409 match_run_busy). */
+export function matchRunBusy(err: unknown): boolean {
+  return err instanceof ApiError && err.code === 'match_run_busy';
 }
 
 /** One outcome's books of a match run, a page at a time (the review). */
@@ -1198,8 +1315,10 @@ export function useMatchCandidates(libraryId: number, path: string, by: MatchBy,
  * /admin/books/match-proposal): what each field would become, what is ticked to
  * begin with, and the series laid out for either choice of main series. Planned
  * against the book as it is now, so a closed dialog's answer is never kept
- * (gcTime 0): one opened again after an edit asks afresh rather than showing a
- * plan for the book as it was. Fresh as long as the search it comes from.
+ * (gcTime 0) and no answer stays fresh (no staleTime): a dialog opened again, or
+ * its window focused again after an edit in another tab, asks afresh rather than
+ * showing a plan for the book as it was. Its `basis` goes back with Accept, which
+ * the server refuses for a book changed since (server#607).
  */
 export function useMatchProposal(
   libraryId: number,
@@ -1214,7 +1333,6 @@ export function useMatchProposal(
     queryFn: () => api.matchProposal(libraryId, path, work, recording, clean),
     enabled: !!work,
     retry: false,
-    staleTime: 5 * 60_000,
     gcTime: 0,
   });
 }

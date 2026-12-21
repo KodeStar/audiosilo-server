@@ -70,6 +70,8 @@ import type {
   SessionPage,
   NarratorsResponse,
   PeopleResponse,
+  PersonPortraitsResponse,
+  PortraitStyle,
   MergedBook,
   MergeField,
   MergeUndone,
@@ -90,6 +92,7 @@ import type {
   BookPage,
   DirListing,
   ErrorEnvelope,
+  FolderAccess,
   FolderMode,
   FsListing,
   Import,
@@ -132,12 +135,13 @@ export class ApiError extends Error {
   readonly max?: number;
   /** Which rule a refused chapter edit broke (code "chapters_invalid": empty, order, ...). */
   readonly detail?: string;
+  readonly folderAccess?: FolderAccess;
   constructor(
     status: number,
     message: string,
     code?: string,
     field?: string,
-    detail: { reason?: string; max?: number; detail?: string } = {},
+    detail: { reason?: string; max?: number; detail?: string; folderAccess?: FolderAccess } = {},
   ) {
     super(message);
     this.name = 'ApiError';
@@ -147,6 +151,7 @@ export class ApiError extends Error {
     this.reason = detail.reason;
     this.max = detail.max;
     this.detail = detail.detail;
+    this.folderAccess = detail.folderAccess;
   }
 }
 
@@ -196,6 +201,7 @@ async function send(
     body?: unknown;
     raw?: Blob;
     explicitToken?: string;
+    signal?: AbortSignal;
   } = {},
 ): Promise<Response> {
   const headers: Record<string, string> = { 'X-AudioSilo-Client': CLIENT_IDENTITY };
@@ -207,6 +213,7 @@ async function send(
     method: init.method ?? 'GET',
     headers,
     body: init.raw ?? (init.body === undefined ? undefined : JSON.stringify(init.body)),
+    signal: init.signal,
   });
   if (res.ok) return res;
   const err = await apiError(res);
@@ -234,6 +241,8 @@ async function apiError(res: Response): Promise<ApiError> {
       reason: typeof env?.reason === 'string' ? env.reason : undefined,
       max: typeof env?.max === 'number' ? env.max : undefined,
       detail: typeof env?.detail === 'string' ? env.detail : undefined,
+      folderAccess:
+        typeof env?.folder_access?.server_user === 'string' ? env.folder_access : undefined,
     },
   );
 }
@@ -428,8 +437,9 @@ export interface LogQuery {
 /** What GET .../book/match searches by ({} = the book's own facts). */
 export type MatchBy = { q?: string; asin?: string; isbn?: string };
 
-/** The cover thumbnail sizes POST /admin/covers renders (handlers_covers.go); 96 for table rows. */
-export type ThumbSize = 96 | 160 | 320 | 640;
+/** The thumbnail sizes the server renders (handlers_covers.go thumbSizes), smallest first; 96 for table rows. */
+export const THUMB_SIZES = [96, 160, 320, 640] as const;
+export type ThumbSize = (typeof THUMB_SIZES)[number];
 
 /** The server's cap on one POST /admin/meta/covers (handlers_community_covers.go). */
 export const COMMUNITY_COVERS_LIMIT = 12;
@@ -949,7 +959,7 @@ export const api = {
       'GET',
       `/admin/books/match-proposal${bookQuery({ library_id: libraryId, path, work_id: work, recording_id: recording, ...by })}`,
     ),
-  /** Bulk matching: the kept runs, newest first, and the marketplace a new one prefers. */
+  /** Match history, preferred marketplace and automatic matching status. */
   matchRuns: () => request<MatchRunList>('GET', '/admin/match-runs'),
   /** Starts matching every unmatched book (of one library), or a repick, in the background. */
   startMatchRun: (opts: { library_id?: number; mode?: MatchRunMode }) =>
@@ -987,10 +997,34 @@ export const api = {
   /** Thumbnails of community cover images (match candidates' cover_url), as data: URLs or "", in order (at most COMMUNITY_COVERS_LIMIT). */
   communityCovers: (urls: string[], size: ThumbSize = 160) =>
     request<{ covers: string[] }>('POST', '/admin/meta/covers', { urls, size }),
-  /** Fetches a community cover on the server and keeps it as the book's custom cover. */
-  setCommunityCover: (libraryId: number, path: string, url: string) =>
+  /** The people in the admin's books with a community portrait (capability person_portraits). */
+  personPortraits: () => request<PersonPortraitsResponse>('GET', '/people/portraits'),
+  /**
+   * A person's portrait thumbnail (GET /meta/portrait) as a data: URL. It is
+   * fetched with the session header rather than set as an <img> URL: the token
+   * never rides in a URL, and the console's CSP takes images only from 'self'
+   * and data:. `v` is the style's content version, so a replaced portrait is a
+   * new URL and the browser's cache (the route's max-age) never serves an old one.
+   */
+  portrait: async (
+    person: string,
+    style: PortraitStyle,
+    size: ThumbSize,
+    v: string,
+    signal?: AbortSignal,
+  ) => {
+    const q = new URLSearchParams({ person, style, size: String(size), v });
+    return dataURL(await send(`/meta/portrait?${q.toString()}`, { signal }));
+  },
+  /**
+   * Fetches a community cover on the server and keeps it as the book's custom cover.
+   * With coverVersion (the match proposal's cover_version), only while the book's
+   * cover is still that one: 409 book_changed when it changed since.
+   */
+  setCommunityCover: (libraryId: number, path: string, url: string, coverVersion?: string) =>
     request<void>('PUT', `/admin/libraries/${libraryId}/cover/community${pathQuery(path)}`, {
       url,
+      cover_version: coverVersion,
     }),
   deleteCover: (libraryId: number, path: string) =>
     request<void>('DELETE', `/admin/libraries/${libraryId}/cover${pathQuery(path)}`),
@@ -1094,6 +1128,18 @@ export function downloadLibraryExport(
 /** Downloads a backup (GET /admin/backups/{name}). Returns the file name. */
 export function downloadBackup(name: string): Promise<string> {
   return download(`/admin/backups/${encodeURIComponent(name)}`, name);
+}
+
+/** A response's body as a data: URL of its content type. */
+async function dataURL(res: Response): Promise<string> {
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  let bin = '';
+  // In chunks: a spread of the whole image could pass the engine's argument limit.
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  const type = res.headers.get('Content-Type') || 'image/jpeg';
+  return `data:${type};base64,${btoa(bin)}`;
 }
 
 /**

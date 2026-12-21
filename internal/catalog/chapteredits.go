@@ -164,7 +164,7 @@ func snapToFiles(starts, bounds []int64) (fixed []bool, ok bool) {
 		if best < 0 {
 			return nil, false
 		}
-		starts[best], fixed[best] = fs, true
+		starts[best], fixed[best] = fs, true //nolint:gosec // G602 false positive (golangci-lint v2.16): best is an index from ranging over starts
 	}
 	return fixed, true
 }

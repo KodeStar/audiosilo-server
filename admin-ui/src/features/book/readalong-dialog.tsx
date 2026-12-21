@@ -22,13 +22,15 @@ import {
   skipNotes,
   useReadalongEstimate,
 } from '@/features/bridge/use-generate';
-import { formatHours, formatRelative } from '@/lib/format';
+import { formatDate, formatHours, formatRelative } from '@/lib/format';
 import { relBaseName } from '@/lib/paths';
 import { toast } from '@/lib/toast';
 import {
+  isNarrationEbook,
   READALONG_BRIDGE_VERSION,
   readalongDialogView,
   type ReadalongBridge,
+  type ReadalongDialogView,
 } from './readalong-model';
 
 /**
@@ -38,8 +40,13 @@ import {
  * each sentence of the ebook with the narration), the most transcription the
  * Bridge's figures predict ("less if the Bridge still has this book's
  * transcript"), that no agent is used, and that a poor match (another edition
- * or another book) stops the job with nothing saved. Nothing can be queued while
- * the Bridge can't write to the library, the book has no ebook, or the Bridge
+ * or another book) stops the job with nothing saved. For a book with no ebook
+ * whose read-along is made from its narration (Bridge Phase 3d, the estimate's
+ * from_narration) it says the Bridge writes the ebook from the transcript too,
+ * and whether it still keeps that transcript (until when) or transcribes it
+ * (again, for a book made before).
+ * Nothing can be queued while the Bridge can't write to the library, the book
+ * has no ebook and none is made from the narration, or the Bridge
  * is a release too old to make read-alongs (it says which to update to). The
  * Bridge going offline while it is open doesn't close it: it says so, and what
  * is queued waits for the Bridge. It stays open while the job is queued.
@@ -158,7 +165,7 @@ function ReadalongForm({
         ) : !e || !view ? (
           <div className="skel h-40 rounded-lg" role="status" aria-label={t('common.loading')} />
         ) : (
-          <EstimateBody estimate={e} bridge={bridge} lang={lang} notWritable={view.notWritable} />
+          <EstimateBody estimate={e} bridge={bridge} lang={lang} view={view} />
         )}
         <FormError>{error}</FormError>
       </DialogBody>
@@ -172,23 +179,35 @@ function ReadalongForm({
   );
 }
 
+/** The transcription line while no kept transcript is known, up to the whole audio. */
+const TRANSCRIBES = {
+  transcribes: 'book.readalong.transcribes',
+  again: 'book.readalong.again',
+  unknown: 'book.readalong.upTo',
+};
+
 /** The estimate's facts, and what warns or stops. */
 function EstimateBody({
   estimate: e,
   bridge,
   lang,
-  notWritable,
+  view,
 }: {
   estimate: ReadalongEstimate;
   bridge: ReadalongBridge;
   lang: string;
-  notWritable: boolean;
+  view: ReadalongDialogView;
 }) {
   const { t } = useTranslation();
   const hours = e.figures && e.asr_hours > 0 ? e.asr_hours : null;
+  // The ebook is (or will be) written from the narration's transcript: it
+  // can't fail to match it.
+  const narration = e.from_narration === true || isNarrationEbook(e.ebook);
+  const upTo = (key: string) =>
+    hours === null ? <NoEstimate /> : t(key, { what: formatHours(hours * 3600, lang) });
   return (
     <>
-      {notWritable ? <NotWritableNotice /> : null}
+      {view.notWritable ? <NotWritableNotice /> : null}
       {/* An online Bridge too old to make read-alongs isn't offline (S265-DIALOG). */}
       {bridge === 'too_old' ? (
         <Notice tone="warn" icon={Unplug} title={t('book.readalong.tooOldTitle')}>
@@ -197,22 +216,29 @@ function EstimateBody({
       ) : bridge !== 'ready' ? (
         <OfflineNotice />
       ) : null}
-      {!e.ebook ? (
+      {(!e.ebook || isNarrationEbook(e.ebook)) && !e.from_narration ? (
         <p className="text-destructive" role="alert">
           {t('errors.noEbook')}
         </p>
       ) : null}
-      <p>{t('book.readalong.body')}</p>
+      <p>{t(narration ? 'book.readalong.bodyNarration' : 'book.readalong.body')}</p>
       <FactList
         rows={[
-          [t('book.readalong.ebook'), e.ebook ? relBaseName(e.ebook.path) : undefined],
+          [
+            t('book.readalong.ebook'),
+            narration
+              ? t('book.readalong.ebookNarration')
+              : e.ebook
+                ? relBaseName(e.ebook.path)
+                : undefined,
+          ],
           [
             t('bridge.generate.asr'),
-            hours === null ? (
-              <NoEstimate />
-            ) : (
-              t('book.readalong.upTo', { what: formatHours(hours * 3600, lang) })
-            ),
+            view.transcript === 'kept'
+              ? view.keptUntil
+                ? t('book.readalong.keptUntil', { when: formatDate(view.keptUntil, lang) })
+                : t('book.readalong.kept')
+              : upTo(TRANSCRIBES[view.transcript]),
           ],
           [t('bridge.generate.cost'), t('health.detect.noAgent')],
         ]}
@@ -222,7 +248,9 @@ function EstimateBody({
           {t('book.readalong.replaces', { when: formatRelative(e.readalong.generated_at, lang) })}
         </p>
       ) : null}
-      <p className="text-[12.5px] text-muted-foreground">{t('book.readalong.poorMatch')}</p>
+      {narration ? null : (
+        <p className="text-[12.5px] text-muted-foreground">{t('book.readalong.poorMatch')}</p>
+      )}
     </>
   );
 }

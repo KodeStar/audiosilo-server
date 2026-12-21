@@ -17,6 +17,7 @@ import {
 import {
   accountPlan,
   addressMismatch,
+  phonesNote,
   booksScanning,
   compareField,
   disagreements,
@@ -369,6 +370,18 @@ describe('how people reach the server', () => {
   it('notices when the server saw another address than the browser shows', () => {
     expect(addressMismatch(req(), 'http://nas:8080')).toBe(false);
     expect(addressMismatch(req(), 'https://books.example.com')).toBe(true);
+  });
+
+  it('says a trusted HTTPS proxy is in front only with HTTPS off and the proxy trusted', () => {
+    const trusted = req({ scheme: 'https', proxied: true, peer: '10.0.0.2', peer_trusted: true });
+    expect(phonesNote('off', trusted)).toBe('offProxied');
+    expect(phonesNote('off', { ...trusted, scheme: 'http' })).toBe('off');
+    expect(phonesNote('off', { ...trusted, peer_trusted: false })).toBe('off');
+    // HTTPS still served directly while a switch to off waits for a restart.
+    expect(phonesNote('off', req({ scheme: 'https' }))).toBe('off');
+    expect(phonesNote('off', req())).toBe('off');
+    expect(phonesNote('selfsigned', trusted)).toBe('selfsigned');
+    expect(phonesNote('autocert', trusted)).toBe('autocert');
   });
 
   // The cases of the server's TestHomeNetworkHost (internal/config), so the

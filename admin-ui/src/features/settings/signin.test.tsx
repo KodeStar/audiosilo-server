@@ -114,6 +114,60 @@ describe('Settings > Sign-in', () => {
     );
   });
 
+  it('says to set it up first while it is off, and mutes who may sign in (server#674)', async () => {
+    const off = { ...signin, enabled: false, issuer: '', client_id: '', client_secret_set: false };
+    mockFetch(
+      routes({
+        'GET /admin/settings': { body: settingsWith({ signin: off }) },
+        'GET /admin/oidc/status': {
+          body: status({
+            enabled: false,
+            configured: false,
+            issuer: '',
+            client_id: '',
+            client_secret_set: false,
+            discovery: undefined,
+          }),
+        },
+      }),
+    );
+    renderApp('/server?topic=signin');
+    expect(
+      await screen.findByText(/Set up single sign-on in config.yaml first/),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /How to set it up/ })).toHaveAttribute(
+      'href',
+      'https://docs.audiosilo.app/users/admin/single-sign-on',
+    );
+    // No secret is not a public client while nothing is set up.
+    const secret = screen.getByText('Client secret').closest('div')?.parentElement;
+    expect(secret).toHaveTextContent('Not set');
+    expect(secret).not.toHaveTextContent('public client');
+    // Who may sign in does nothing yet: shown, dimmed, read only, nothing to save.
+    const auto = screen.getByRole('switch', { name: 'Make accounts for new people' });
+    expect(auto).toHaveAttribute('aria-disabled', 'true');
+    expect(screen.getByRole('textbox', { name: 'Admin group' })).toBeDisabled();
+    const who = auto.closest('section') as HTMLElement;
+    expect(who).toHaveAttribute('aria-disabled', 'true');
+    expect(within(who).queryByRole('button', { name: 'Save changes' })).toBeNull();
+  });
+
+  it('keeps the public client wording and an editable card while it is on', async () => {
+    mockFetch(
+      routes({
+        'GET /admin/settings': {
+          body: settingsWith({ signin: { ...signin, client_secret_set: false } }),
+        },
+      }),
+    );
+    renderApp('/server?topic=signin');
+    expect(await screen.findByText('None (a public client)')).toBeInTheDocument();
+    expect(screen.queryByText(/Set up single sign-on in config.yaml first/)).toBeNull();
+    const auto = screen.getByRole('switch', { name: 'Make accounts for new people' });
+    expect(auto).not.toHaveAttribute('aria-disabled', 'true');
+    expect(auto.closest('section')).not.toHaveAttribute('aria-disabled');
+  });
+
   it('locks a group the environment sets', async () => {
     mockFetch(
       routes({

@@ -27,6 +27,7 @@ import (
 
 	"github.com/kodestar/audiosilo-server/internal/api"
 	"github.com/kodestar/audiosilo-server/internal/auth"
+	"github.com/kodestar/audiosilo-server/internal/automatch"
 	"github.com/kodestar/audiosilo-server/internal/backup"
 	"github.com/kodestar/audiosilo-server/internal/bridge"
 	"github.com/kodestar/audiosilo-server/internal/catalog"
@@ -329,6 +330,9 @@ func Run(ctx context.Context, opts Options) (err error) {
 	// once per key version, before the scanner starts; a library whose folder
 	// doesn't answer now (the scanner's root check) is left for the next start.
 	rekeyAtStart(ctx, cat, rootAnswers(ctx, cat, scanner, log), log)
+	if err := automatch.Prime(ctx, cat, cfg.Metadata.AutoMatch); err != nil {
+		return fmt.Errorf("prime automatic matching: %w", err)
+	}
 	scanner.Start(ctx)
 	if _, err := scanner.EnqueueAll(ctx, library.TriggerStartup, nil); err != nil {
 		log.Warn("startup scan: list libraries failed", "err", err)
@@ -408,7 +412,12 @@ func Run(ctx context.Context, opts Options) (err error) {
 	a.SetBaseContext(baseCtx)
 	defer func() {
 		stopBase()
-		a.WaitMediaCaches()
+		wait, cancel := context.WithTimeout(context.Background(), shutdownReadWait)
+		defer cancel()
+		a.WaitMediaCaches(wait)
+		if left := scanner.WaitReads(wait); left > 0 {
+			log.Warn("shutting down with book reads still under way, left to end on their own", "reads", left)
+		}
 	}()
 	a.StartSourceResolves()
 	a.StartChapterChecks(ctx)
@@ -420,9 +429,15 @@ func Run(ctx context.Context, opts Options) (err error) {
 	a.SetRuntime(api.Runtime{FFprobe: ffprobe, Logs: logs, Updates: upd, Backups: backups, Notify: ntf})
 	// Upcoming releases: after SetRuntime, as its announcements go to ntf.
 	a.StartUpcoming(ctx)
+	// Person portraits: under the server's lifetime, and joined before the
+	// database closes, as a run cut short by the stop still writes what it read.
+	portraitsDone := a.StartPersonPortraits(baseCtx)
+	defer func() { stopBase(); <-portraitsDone }()
 	// The opt-in unknown-ASIN report, after SetMetaMirror (its lookups go to
 	// the local copy in mirror mode).
 	a.StartCoverage(ctx)
+	autoDone := a.StartAutoMatch(baseCtx)
+	defer func() { stopBase(); <-autoDone }()
 	ntf.Run(ctx)
 	if setupToken != "" {
 		a.EnableSetup(setupToken)
@@ -465,6 +480,13 @@ func (h *heldWriter) release() {
 
 // logRingSize is how many log lines the admin console's log viewer keeps.
 const logRingSize = 2000
+
+// shutdownReadWait is how long shutdown waits, once the base context has
+// ended, for the book reads detached from their requests (a favourite's, a
+// Re-read's, an open's) before it closes the database without them: a read
+// the stop ended returns within ffprobe's kill grace (5 s), one held on a
+// share that stopped answering may never (see library.Scanner.WaitReads).
+const shutdownReadWait = 5 * time.Second
 
 // baseURL builds a best-effort browser base URL from config: the configured
 // public_url wins; otherwise scheme is derived from the TLS mode and the host

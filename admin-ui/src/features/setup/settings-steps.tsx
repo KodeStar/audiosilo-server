@@ -28,6 +28,7 @@ import {
   mergePatches,
   normalizeAddress,
   offerRegion,
+  phonesNote,
   proxyToTrust,
   reachOffers,
   seenAs,
@@ -83,6 +84,7 @@ export function MetadataStep(props: StepProps) {
   const create = useCreateDraftLibrary(props);
   const m = settings.metadata;
   const [enabled, setEnabled] = useState(m.enabled && m.available);
+  const [autoMatch, setAutoMatch] = useState(m.auto_match);
   const offered = offerRegion(settings);
   const [suggested] = useState(() => (offered ? browserNearestRegion() : null));
   const [region, setRegion] = useState(suggested ?? m.region);
@@ -93,7 +95,11 @@ export function MetadataStep(props: StepProps) {
     // setting stays as it is, for when the service is configured. The
     // marketplace only while the switch shows it.
     const draft = m.available ? { enabled, mode } : { mode };
-    let patch = unlockedPatch(settings, 'metadata', enabled ? { ...draft, region } : draft);
+    let patch = unlockedPatch(
+      settings,
+      'metadata',
+      enabled ? { ...draft, region, auto_match: autoMatch } : draft,
+    );
     if (enabled && suggested) {
       patch = { ...patch, metadata: { ...patch?.metadata, region } };
     }
@@ -125,6 +131,30 @@ export function MetadataStep(props: StepProps) {
               aria-describedby="setup-metadata-desc"
             />
           </SettingRow>
+          {m.available && autoMatch !== undefined ? (
+            <SettingRow
+              title={t('settings.metadata.auto_match')}
+              badges={<SettingBadges settings={settings} id="metadata.auto_match" />}
+              htmlFor="setup-auto-match"
+              description={
+                <>
+                  {t('settings.metadata.auto_matchBody')}
+                  {!enabled ? (
+                    <span className="mt-1 block">{t('settings.metadata.needsMetadata')}</span>
+                  ) : null}
+                </>
+              }
+              descriptionId="setup-auto-match-desc"
+            >
+              <Switch
+                id="setup-auto-match"
+                checked={enabled && autoMatch}
+                disabled={!enabled || !editable(settings, 'metadata.auto_match')}
+                onCheckedChange={setAutoMatch}
+                aria-describedby="setup-auto-match-desc"
+              />
+            </SettingRow>
+          ) : null}
           {enabled ? (
             <>
               <SettingRow
@@ -387,7 +417,7 @@ export function ReachStep({ env, settings, leave, back, last }: StepProps) {
             <SettingBadges settings={settings} id="network.tls_mode" />
           </div>
           <p className="text-[13px] text-muted-foreground">
-            {t(`setup.reach.phones.${n.tls_mode}`)}
+            {t(`setup.reach.phones.${phonesNote(n.tls_mode, env.request)}`)}
           </p>
           {n.tls_mode === 'selfsigned' ? (
             <SettingRow

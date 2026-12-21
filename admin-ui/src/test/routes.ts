@@ -32,6 +32,7 @@ export function signedInRoutes(over: Record<string, MockRoute> = {}): Record<str
     'GET /admin/setup': { body: setupEnvelope() },
     // The overview's "needs attention" card.
     'GET /admin/issues': { body: issuesSummary() },
+    'GET /admin/match-runs': { body: { runs: [], region: '' } },
     // Who is listening (Overview, People) and everyone's devices (People): nobody, by default.
     'GET /admin/sessions/live': { body: { sessions: [] } },
     'GET /admin/devices': { body: { devices: [] } },

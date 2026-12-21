@@ -66,7 +66,7 @@ var userStateTables = map[string]tableRule{
 	"progress": {rows: true, listeners: true, free: []string{"position", "duration", "finished", "playback_speed", "version", "device_id",
 		"updated_at", "started_at", "finished_at", "device_name", "finish_changed_at", "other_position",
 		"other_device_id", "other_device_name", "other_at", "other_version", "span_at", "span_version",
-		"change_seq", "stay_version", "edit_version"}},
+		"change_seq", "stay_version", "edit_version", "last_span_end", "last_span_pos", "last_span_version"}},
 	// The one-row counter progress.change_seq is drawn from (migration 0066):
 	// bumped by the progress and audible_titles triggers, read by no cache.
 	"progress_change_counter": {free: []string{"seq"}},
@@ -82,6 +82,10 @@ var userStateTables = map[string]tableRule{
 	"reading_progress":   {rows: true},
 	"server_events":      {rows: true},
 	"meta_cache":         {rows: true},
+
+	// KOReader's document ids (catalog.RecordEbookHash, migration 0102):
+	// read only by KOReader sync, never by a content cache.
+	"ebook_hashes": {rows: true},
 
 	// The notification outbox (migration 0089): what each destination is still
 	// owed, read only by internal/notify.
@@ -101,6 +105,9 @@ var userStateTables = map[string]tableRule{
 	"meta_series":        {rows: true},
 	"upcoming_items":     {rows: true},
 	"upcoming_announced": {rows: true},
+	// The works a book holds by title or position (migration 0104): read only
+	// by catalog.UpcomingOwnedWorks, for GET /me/upcoming and the job.
+	"upcoming_held": {rows: true},
 	// The daily report of unknown Audible ASINs (internal/coverage, migration
 	// 0068): the job's own memory of what it looked up and sent. The Health
 	// summary's unknown_asin kind (catalog.IssueUnknownASIN, in the list cache)
@@ -125,7 +132,8 @@ var userStateTables = map[string]tableRule{
 	// later by a touch; the cache never holds a cast token, and a session's
 	// expiry no touch changes. Any other change (a revoke, a new token) moves
 	// the generation.
-	"tokens": {free: []string{"last_seen", "last_ip", "client_app", "client_version", "client_platform", "expires_at"}},
+	"tokens": {free: []string{"last_seen", "last_ip", "client_app", "client_version", "client_platform", "client_accepts",
+		"client_accepts_build", "expires_at"}},
 	// A Bridge's heartbeat (bridge.SaveHeartbeat): when it was heard and what
 	// it sent, which changes on every beat while an ASR worker is attached
 	// (workers[].last_seen). No content cache reads the row: GET /server's
@@ -144,6 +152,24 @@ var userStateTables = map[string]tableRule{
 	// columns, its rows) moves the generation.
 	"match_runs":      {free: []string{"done"}},
 	"match_run_items": {rows: true},
+	// The books whose transcripts the Bridge holds (PUT /bridge/transcripts,
+	// migration 0101): a hint read only by the read-along estimate, never by a
+	// content cache, so a report after every Bridge job empties no list.
+	"bridge_transcripts": {rows: true},
+	// KOReader sync's places (migration 0103, catalog/kosync.go): a sync cache
+	// read only by the kosync routes, written beside reading_progress on a push
+	// and on a pull that saw a newer place, never by a content cache.
+	"kosync_places": {rows: true},
+	// Person portraits (internal/metapeople, migration 0107). A work's people
+	// are the job's own memory of what it read, read by no content cache. A
+	// person's portraits are GET /people/portraits' (in the list cache), so a
+	// person added or removed, or a URL changed, moves the generation; a weekly
+	// read that finds the same URLs (fetched_at) does not. A name's link is GET
+	// /people/portraits' too: a name linked, unlinked or re-linked moves it, but
+	// its book count (books), which no answer reads, does not.
+	"meta_work_people":      {rows: true},
+	"meta_person_portraits": {free: []string{"fetched_at"}},
+	"person_links":          {free: []string{"books"}},
 }
 
 // userStateRules is userStateTables with each column rule's watched columns,

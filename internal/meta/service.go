@@ -340,7 +340,10 @@ type Service struct {
 	// maxConcurrentCoverFetches at once (coverSem).
 	covers   *media.ArtFetcher
 	coverSem chan struct{}
-	now      func() time.Time
+	// portraits fetches portrait images (FetchPortrait): PortraitHost only, its
+	// redirects included. It shares coverSem.
+	portraits *media.ArtFetcher
+	now       func() time.Time
 	// matchUnsupportedUntil (unix nanoseconds) is when works/match is next
 	// tried after metaserve answered it as an unknown route (Candidates).
 	matchUnsupportedUntil atomic.Int64
@@ -380,6 +383,7 @@ func NewService(baseURL string, now func() time.Time) *Service {
 		base:            context.Background(),
 		covers:          media.NewArtFetcher(coverTransport(netguard.PublicAddrPort), coverTimeout, ""),
 		coverSem:        make(chan struct{}, maxConcurrentCoverFetches),
+		portraits:       newPortraitFetcher(),
 		now:             now,
 	}
 }

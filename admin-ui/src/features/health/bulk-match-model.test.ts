@@ -1,15 +1,19 @@
+import type { TFunction } from 'i18next';
 import type { MatchRun, MatchRunItem } from '@/api/types';
 import { regionName, regionOptions, regionTag } from '@/lib/regions';
 import {
   NO_PICKS,
   answeredCount,
+  autoRetryText,
   picksForScope,
   hasCloseScore,
   applyRequest,
   bulkPhase,
   canApply,
+  cardRun,
   changeParts,
   firstReviewTab,
+  heldForReview,
   heldLengths,
   holdReasons,
   isChosen,
@@ -69,6 +73,46 @@ function item(over: Partial<MatchRunItem> = {}): MatchRunItem {
     ...over,
   };
 }
+
+describe('cardRun', () => {
+  const manual = run({ id: 1 });
+  const held = run({ id: 2, auto: true }, { pending: 0, review: 1 });
+  const done = run({ id: 3, auto: true, status: 'applied' });
+  const empty = run({ id: 4 }, { pending: 0, review: 0 });
+
+  it.each(['matching', 'applying'] as const)(
+    'puts the newest %s run ahead of a review',
+    (status) => {
+      const working = run({ status });
+      expect(cardRun([held, working, run({ status: 'matching' })])).toBe(working);
+    },
+  );
+
+  it('keeps the newest actionable review ahead of newer history', () => {
+    expect(cardRun([empty, done, held, manual])).toBe(held);
+    expect(cardRun([empty, done, manual])).toBe(manual);
+    const pending = run({}, { pending: 1, review: 0 });
+    expect(cardRun([done, pending])).toBe(pending);
+  });
+
+  it('falls back to the newest run or an empty history', () => {
+    expect(cardRun([empty, done])).toBe(empty);
+    expect(cardRun([])).toBeUndefined();
+  });
+
+  it('counts only unprocessed review items after a stopped apply', () => {
+    const partial = run(
+      { auto: true },
+      { auto: 5, pending: 0, review: 4, applied: 5, skipped: 1, failed: 1 },
+    );
+    expect(heldForReview(partial)).toBe(2);
+    expect(cardRun([partial, manual])).toBe(partial);
+    const finished = { ...partial, counts: { ...partial.counts, applied: 7 } };
+    expect(heldForReview(finished)).toBe(0);
+    expect(cardRun([finished, manual])).toBe(manual);
+    expect(heldForReview({ ...partial, status: 'applied' })).toBe(0);
+  });
+});
 
 describe('bulkPhase', () => {
   it('follows the newest run', () => {
@@ -436,5 +480,25 @@ describe('changeParts', () => {
     ]);
     expect(changeParts({ fields: [], cover: false })).toEqual([]);
     expect(changeParts(undefined)).toEqual([]);
+  });
+});
+
+describe('autoRetryText', () => {
+  const t = ((key: string, o: { time: string }) => `${key} ${o.time}`) as unknown as TFunction;
+  const holding = {
+    on: true,
+    state: 'idle' as const,
+    pending: 2,
+    retry_at: '2026-12-04T14:20:00Z',
+    retry_reason: 'metadata_unavailable' as const,
+  };
+
+  it('says why a backoff holds and when it ends', () => {
+    expect(autoRetryText(holding, t, 'en')).toMatch(/^health\.bulkMatch\.autoRetry \d/);
+    expect(autoRetryText({ ...holding, retry_reason: 'internal' }, t, 'en')).toMatch(
+      /^health\.bulkMatch\.autoRetryOther \d/,
+    );
+    expect(autoRetryText({ ...holding, retry_at: undefined }, t, 'en')).toBeUndefined();
+    expect(autoRetryText(undefined, t, 'en')).toBeUndefined();
   });
 });

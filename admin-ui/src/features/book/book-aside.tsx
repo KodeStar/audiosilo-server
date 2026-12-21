@@ -140,7 +140,7 @@ function IdRow({ label, value }: { label: string; value?: string }) {
  * The "how" line's key. A LibriVox recording says so (it has no store
  * listing); otherwise, with no ASIN or ISBN, it says the store listing is what
  * the book is matched by. Until the book's /meta answer says which, the line
- * stays neutral.
+ * stays neutral. A bulk match and a match on add both have how = auto.
  */
 function howKey(
   how: 'auto' | 'accepted',

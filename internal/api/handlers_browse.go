@@ -17,6 +17,8 @@ import (
 // (the aggregates count book libraries only) and skip it, as its /books does.
 
 // handleBrowsePeople serves GET /libraries/{id}/authors and /narrators.
+// total_books (v2.7.0, additive) is the scoped book count: a co-credited book
+// counts for each person it names, so the people's counts can sum to more.
 func (a *API) handleBrowsePeople(field, key string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		lib, scope, write := a.browseList(w, r)
@@ -28,17 +30,18 @@ func (a *API) handleBrowsePeople(field, key string) http.HandlerFunc {
 			a.writeCatalogError(w, err, "browse people failed", "could not list "+key, "library", lib.ID, "field", field)
 			return
 		}
-		write(map[string]any{key: agg.People, "unknown": agg.Unknown})
+		write(map[string]any{key: agg.People, "unknown": agg.Unknown, "total_books": agg.Books})
 	}
 }
 
-// handleBrowseSeries serves GET /libraries/{id}/series.
+// handleBrowseSeries serves GET /libraries/{id}/series; with memberships=1 the
+// numbers books' titles give count among positions (placeByTitle).
 func (a *API) handleBrowseSeries(w http.ResponseWriter, r *http.Request) {
 	lib, scope, write := a.browseList(w, r)
 	if write == nil {
 		return
 	}
-	series, err := a.cat.Series(r.Context(), lib.ID, &scope, r.URL.Query().Get("memberships") == "1")
+	series, err := a.cat.Series(r.Context(), lib.ID, &scope, r.URL.Query().Get("memberships") == "1", placeByTitle)
 	if err != nil {
 		a.writeCatalogError(w, err, "browse series failed", "could not list series", "library", lib.ID)
 		return

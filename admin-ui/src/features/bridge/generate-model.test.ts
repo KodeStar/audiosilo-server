@@ -343,6 +343,23 @@ describe('progress and result', () => {
     expect(
       generateProgress({ step: 'writing', message: 'Saving', message_code: 'saving_chapters' }),
     ).toEqual({ stage: 'writing' });
+    // A turn waited for at any stage shows in its place, with no count or ETA:
+    // the label alone would say the stage is moving (server#705).
+    const wait = { key: 'bridge.progress.asr_turn_wait', values: {} };
+    for (const stage of ['asr', 'readalong_aligning', 'proofreading']) {
+      expect(
+        generateProgress({
+          step: 'waiting',
+          stage,
+          message: 'Waiting for a turn to use speech recognition',
+          message_code: 'asr_turn_wait',
+          done: 12,
+          total: 40,
+          eta_seconds: 5400,
+          cost_usd: 3.42,
+        }),
+      ).toEqual({ stage, wait, costUsd: 3.42 });
+    }
     // The step stands in for the stage, never for the message.
     expect(generateProgress({ step: 'writing' })).toEqual({ stage: 'writing' });
     expect(generateProgress({ step: 'asr', stage: 'fact_pass' })).toEqual({ stage: 'fact_pass' });

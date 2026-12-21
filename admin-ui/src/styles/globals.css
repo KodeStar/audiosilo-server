@@ -379,6 +379,22 @@
   .hscroll::-webkit-scrollbar {
     display: none;
   }
+  /* A side-scrolling strip fades out at an edge with more past it (markOverflowEdges). */
+  .fade-edges[data-more-start] {
+    mask-image: linear-gradient(to right, transparent, #000 28px);
+  }
+  .fade-edges[data-more-end] {
+    mask-image: linear-gradient(to left, transparent, #000 28px);
+  }
+  .fade-edges[data-more-start][data-more-end] {
+    mask-image: linear-gradient(
+      to right,
+      transparent,
+      #000 28px,
+      #000 calc(100% - 28px),
+      transparent
+    );
+  }
 
   /* Server > Logs: a deep-ink console panel in both themes (Shelf prototype .log). */
   .log {

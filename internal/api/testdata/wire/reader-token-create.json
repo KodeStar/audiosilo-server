@@ -1,0 +1,15 @@
+{
+  "route": "POST /api/v1/me/reader-tokens (a new e-reader token: the secret, once)",
+  "shape": {
+    "kosync_path": "string",
+    "opds_path": "string",
+    "reader": {
+      "created_at": "string",
+      "id": "number",
+      "last_seen": "null",
+      "name": "string"
+    },
+    "secret": "string",
+    "username": "string"
+  }
+}

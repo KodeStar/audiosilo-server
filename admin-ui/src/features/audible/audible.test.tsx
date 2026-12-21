@@ -31,7 +31,9 @@ import {
   matchedParam,
   needsLook,
   onServer,
+  maybeHere,
   plannedLine,
+  elsewhereDest,
   plannedPlaceholder,
   pollTarget,
   reasonKey,
@@ -1211,6 +1213,43 @@ describe('audible backups', () => {
     ).not.toBeInTheDocument();
   });
 
+  it('says a title whose planned place holds a book may be here, with a link to it (server#670)', async () => {
+    mockFetch(
+      routes(true, {
+        'GET /admin/audible/titles': {
+          body: {
+            titles: [
+              title({ match: null, planned: plan({ state: 'exists', conflict: 'file' }) }),
+              title({
+                asin: 'B000000002',
+                title: 'The Well of Ascension',
+                match: null,
+                planned: plan({ state: 'exists', conflict: 'audio' }),
+              }),
+            ],
+            next: '',
+          },
+        },
+      }),
+    );
+    renderApp('/server?topic=audible');
+    const list = await screen.findByRole('list', { name: 'Audible titles' });
+    const rows = within(list).getAllByRole('listitem');
+    expect(within(rows[0]).getByText('Maybe here')).toBeInTheDocument();
+    expect(
+      within(rows[0]).getByText(
+        /A book is already at Ben Aaronovitch\/Rivers of London\/2 - Moon over Soho: it may be this title/,
+      ),
+    ).toBeInTheDocument();
+    const open = within(rows[0]).getByRole('link', { name: 'Open the book' });
+    expect(open).toHaveAttribute('href', expect.stringContaining('/library/book'));
+    expect(open).toHaveAttribute('href', expect.stringContaining('2+-+Moon+over+Soho'));
+    // Audio in the way keeps today's words.
+    expect(within(rows[1]).getByText('Not here')).toBeInTheDocument();
+    expect(within(rows[1]).getByText(/that folder already holds audio/)).toBeInTheDocument();
+    expect(within(rows[1]).queryByRole('link', { name: 'Open the book' })).not.toBeInTheDocument();
+  });
+
   it('says what was in the way of a backup that failed exists', () => {
     const strings = en as Record<string, string>;
     const failed = (conflict?: string) =>
@@ -1359,11 +1398,60 @@ describe('unmatched titles, explained', () => {
     expect(
       plannedLine({ planned: plan({ kind: 'standalone', siblings: 0 }), dest_path: '' }, ''),
     ).toMatchObject({ key: 'audible.planned.joinsAuthor', warn: false });
-    const exists = plannedLine(
-      { planned: plan({ state: 'exists', conflict: 'book' }), dest_path: '' },
+    // A file or book already at the destination may be this title (server#670).
+    const book = { library_id: 1, path: 'Ben Aaronovitch/Rivers of London/2 - Moon over Soho' };
+    for (const conflict of ['file', 'book']) {
+      expect(
+        plannedLine({ planned: plan({ state: 'exists', conflict }), dest_path: '' }, ''),
+      ).toMatchObject({ key: 'audible.planned.maybeHere', values: { path: book.path }, book });
+    }
+    const audio = plannedLine(
+      { planned: plan({ state: 'exists', conflict: 'audio' }), dest_path: '' },
       '',
     );
-    expect(exists).toMatchObject({ key: 'audible.planned.exists.book', warn: true });
+    expect(audio).toMatchObject({ key: 'audible.planned.exists.audio' });
+    expect(audio).not.toHaveProperty('book');
+    // Not the book the admin marked Not this book, nor a file at the library's root.
+    expect(
+      plannedLine(
+        {
+          planned: plan({ state: 'exists', conflict: 'book' }),
+          dest_path: '',
+          match: { ...book, how: 'fuzzy' },
+          rejected: true,
+        },
+        '',
+      ),
+    ).toEqual({
+      key: 'audible.planned.exists.book',
+      values: { path: plan().path },
+      warn: true,
+      stale: false,
+    });
+    // A file at the library's root is a book of its own.
+    expect(
+      maybeHere({
+        planned: plan({
+          state: 'exists',
+          conflict: 'file',
+          path: 'Lies Sleeping.m4b',
+          template: '{Title}.m4b',
+        }),
+        dest_path: '',
+      }),
+    ).toEqual({ library_id: 1, path: 'Lies Sleeping.m4b' });
+    // A template that names the file: the folder holding it is the book, as the scan reads one.
+    for (const [path, template] of [
+      ['Ben Aaronovitch/Lies Sleeping.m4b', '{Author}/{Title}.m4b'],
+      ['Ben Aaronovitch/Lies Sleeping/Lies Sleeping.m4b', '{Author}/{Title}/{Title}.m4b'],
+    ]) {
+      expect(
+        maybeHere({
+          planned: plan({ state: 'exists', conflict: 'file', path, template }),
+          dest_path: '',
+        }),
+      ).toEqual({ library_id: 1, path: path.slice(0, path.lastIndexOf('/')) });
+    }
     const failed = plannedLine(
       {
         planned: plan({ state: 'error', path: '', kind: '', conflict: 'unknown variable {Nope}' }),
@@ -1382,6 +1470,59 @@ describe('unmatched titles, explained', () => {
     // A destination of the admin's own replaces the plan.
     expect(plannedLine({ planned: plan(), dest_path: 'Mine/Book.m4b' }, '')).toBeNull();
     expect(plannedPlaceholder({ planned: plan() })).toBe(plan().path);
+  });
+
+  it('says where the series already is, with each folder as a destination (bridge#67)', () => {
+    const newSeries = plan({
+      path: 'Real Name/Rivers of London/RL02 - Moon over Soho/Moon over Soho.m4b',
+      kind: 'series_new',
+      siblings: 0,
+      state: 'new',
+    });
+    const lineFor = (series_elsewhere: string[], over: Partial<AudiblePlan> = {}, dest_path = '') =>
+      plannedLine({ planned: { ...newSeries, series_elsewhere, ...over }, dest_path }, '', 'en');
+    expect(lineFor(['Ben Aaronovitch/Rivers of London'])).toEqual({
+      key: 'audible.planned.seriesElsewhere',
+      values: { path: newSeries.path, folder: 'Ben Aaronovitch/Rivers of London' },
+      warn: true,
+      stale: false,
+      elsewhere: [
+        {
+          folder: 'Ben Aaronovitch/Rivers of London',
+          dest: 'Ben Aaronovitch/Rivers of London/RL02 - Moon over Soho/Moon over Soho.m4b',
+        },
+      ],
+    });
+    // Several folders are listed in the language's words, each its own destination.
+    const two = lineFor(['A/Rivers', 'B/Rivers']);
+    expect(two?.values.folder).toBe('A/Rivers and B/Rivers');
+    expect(two?.elsewhere?.map((e) => e.dest)).toEqual([
+      'A/Rivers/RL02 - Moon over Soho/Moon over Soho.m4b',
+      'B/Rivers/RL02 - Moon over Soho/Moon over Soho.m4b',
+    ]);
+    // An empty list (or none, an older Bridge's) is today's line.
+    expect(lineFor([])?.key).toBe('audible.planned.newAuthor');
+    // A place already taken, or a plan that failed, says that first.
+    expect(lineFor(['A/Rivers'], { state: 'exists', conflict: 'audio' })?.key).toBe(
+      'audible.planned.exists.audio',
+    );
+    // The admin's own destination wins: no line.
+    expect(lineFor(['A/Rivers'], {}, 'Mine/B.m4b')).toBeNull();
+    // It needs a look.
+    expect(
+      needsLook(title({ match: null, planned: { ...newSeries, series_elsewhere: ['A/R'] } }), ''),
+    ).toBe(true);
+    // A template's path doesn't show where its series folder ends: the warning,
+    // with no one-click destination.
+    const templated = lineFor(['A/Rivers'], { template: '{Author}/{Title}' });
+    expect(templated?.key).toBe('audible.planned.seriesElsewhere');
+    expect(templated?.elsewhere).toBeUndefined();
+    expect(elsewhereDest('A/Rivers', { path: newSeries.path, template: '{Author}/{Title}' })).toBe(
+      null,
+    );
+    // Nor does a path with no book folder below a series folder.
+    expect(elsewhereDest('A/Rivers', { path: 'Real Name/Moon/Moon.m4b', template: '' })).toBe(null);
+    expect(elsewhereDest('A/Rivers', { path: '', template: '' })).toBe(null);
     expect(plannedPlaceholder({ planned: null })).toBe('Author/Series/Title.m4b');
     expect(reasonKey('contested')).toBeNull();
     expect(reasonKey('no_candidate')).toBe('audible.reason.other');
@@ -1393,7 +1534,7 @@ describe('unmatched titles, explained', () => {
     mockFetch(
       routes(true, {
         'GET /admin/audible/accounts': {
-          body: { accounts: [account({ template: '{Author}/{Title}' })] },
+          body: { accounts: [account({ template: '{Author}/{Title}.m4b' })] },
         },
         'GET /admin/audible/titles': {
           body: {
@@ -1407,7 +1548,7 @@ describe('unmatched titles, explained', () => {
                   path: 'Ben Aaronovitch/Whispers Under Ground.m4b',
                   state: 'exists',
                   conflict: 'file',
-                  template: '{Author}/{Title}',
+                  template: '{Author}/{Title}.m4b',
                 }),
               }),
               title({
@@ -1442,8 +1583,9 @@ describe('unmatched titles, explained', () => {
     expect(within(rows[0]).getAllByText(/planned at the last check/).length).toBeGreaterThan(0);
     // The plan used the automatic placement; the account has a template now.
     expect(within(rows[0]).getByText(/changes at the next check/)).toBeInTheDocument();
+    // A file already there may be this title: the book is the folder it is in.
     expect(
-      within(rows[1]).getByText(/a file is already there, so the backup would stop/),
+      within(rows[1]).getByText(/A book is already at Ben Aaronovitch: it may be this title/),
     ).toBeInTheDocument();
     expect(within(rows[1]).queryByText(/changes at the next check/)).not.toBeInTheDocument();
     // An override: checked when the backup starts, no plan shown.
@@ -1460,6 +1602,108 @@ describe('unmatched titles, explained', () => {
     const field = within(dialog).getByRole('textbox');
     expect(field).toHaveAttribute('placeholder', plan().path);
     expect(field).toHaveValue('');
+  });
+
+  it('says where the series already is and puts it there in one click (bridge#67)', async () => {
+    const path = 'Real Name/Rivers of London/RL02 - Moon over Soho/Moon over Soho.m4b';
+    const elsewhere = (folders: string[], over: Partial<AudiblePlan> = {}) =>
+      plan({
+        path,
+        kind: 'series_new',
+        siblings: 0,
+        state: 'new',
+        series_elsewhere: folders,
+        ...over,
+      });
+    const calls = mockFetch(
+      routes(true, {
+        'GET /admin/audible/titles': {
+          body: {
+            titles: [
+              title({ match: null, planned: elsewhere(['Ben Aaronovitch/Rivers of London']) }),
+              title({
+                asin: 'B000000002',
+                title: 'Whispers Under Ground',
+                match: null,
+                planned: elsewhere(['A/Rivers of London', 'B/Rivers of London']),
+              }),
+              title({
+                asin: 'B000000003',
+                title: 'Broken Homes',
+                match: null,
+                planned: elsewhere(['A/Rivers of London'], { template: '{Author}/{Title}' }),
+              }),
+            ],
+            next: '',
+          },
+        },
+        'PATCH /admin/audible/titles/acct0001/B000000001': (req) => ({
+          body: title({ match: null, ...(req.body as object) }),
+        }),
+        'PATCH /admin/audible/titles/acct0001/B000000002': {
+          status: 400,
+          body: {
+            error: 'invalid: dest_path: at most 1024 bytes',
+            code: 'invalid_dest_path',
+            reason: 'title',
+          },
+        },
+      }),
+    );
+    renderApp('/server?topic=audible');
+    const list = await screen.findByRole('list', { name: 'Audible titles' });
+    const rows = within(list).getAllByRole('listitem');
+    expect(
+      within(rows[0]).getByText(
+        `Will go to ${path}, but the series is already in Ben Aaronovitch/Rivers of London`,
+        { exact: false },
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(rows[1]).getByText(
+        /the series is already in A\/Rivers of London and B\/Rivers of London/,
+      ),
+    ).toBeInTheDocument();
+    // Several folders: one button each, naming its folder.
+    expect(
+      within(rows[1]).getByRole('button', {
+        name: 'Put Whispers Under Ground in A/Rivers of London',
+      }),
+    ).toHaveTextContent('Put it in A/Rivers of London');
+    expect(
+      within(rows[1]).getByRole('button', {
+        name: 'Put Whispers Under Ground in B/Rivers of London',
+      }),
+    ).toBeInTheDocument();
+    // A template's plan warns, with no one-click destination.
+    expect(
+      within(rows[2]).getByText(/the series is already in A\/Rivers of London/),
+    ).toBeInTheDocument();
+    expect(within(rows[2]).queryByRole('button', { name: /^Put / })).not.toBeInTheDocument();
+
+    const user = userEvent.setup();
+    const put = within(rows[0]).getByRole('button', {
+      name: 'Put The Final Empire in Ben Aaronovitch/Rivers of London',
+    });
+    expect(put).toHaveTextContent('Put it there');
+    await user.click(put);
+    await waitFor(() =>
+      expect(
+        calls.find((c) => c.method === 'PATCH' && c.path.includes('B000000001'))?.body,
+      ).toEqual({
+        dest_path: 'Ben Aaronovitch/Rivers of London/RL02 - Moon over Soho/Moon over Soho.m4b',
+      }),
+    );
+    // The answer has the destination: the row says so, the warning goes.
+    expect(await within(rows[0]).findByText(/checked when the backup starts/)).toBeInTheDocument();
+    expect(within(rows[0]).queryByText(/the series is already in/)).not.toBeInTheDocument();
+    // A refusal is a toast.
+    await user.click(
+      within(rows[1]).getByRole('button', {
+        name: 'Put Whispers Under Ground in B/Rivers of London',
+      }),
+    );
+    expect(await screen.findByText("Couldn't set the destination")).toBeInTheDocument();
   });
 
   it('explains a contested title, with its book and the other titles on it', async () => {
@@ -1539,13 +1783,23 @@ describe('audible sync', () => {
       kind: 'waiting',
     });
     expect(sync('done', { titles: 4, sync_off: true })).toEqual({ kind: 'off' });
+    // An older Bridge sends no refusals.
     expect(sync('done', { titles: 4, heard: 3, applied: 1 })).toEqual({
       kind: 'counts',
       titles: 4,
       heard: 3,
       applied: 1,
       partial: false,
+      mismatched: 0,
+      refused: 0,
     });
+    // Refused: those with another edition's length, then the rest.
+    expect(
+      sync('done', { titles: 9, heard: 8, applied: 1, rejected: 6, mismatched: 4 }),
+    ).toMatchObject({ mismatched: 4, refused: 2 });
+    expect(
+      sync('done', { titles: 9, heard: 8, applied: 1, rejected: 4, mismatched: 4 }),
+    ).toMatchObject({ mismatched: 4, refused: 0 });
     // A failed sync's counts are what it did before it stopped.
     expect(sync('failed', { code: 'audible', titles: 4, heard: 2, applied: 2 })).toMatchObject({
       kind: 'counts',
@@ -1588,6 +1842,8 @@ describe('audible sync', () => {
               ended(1, 'done', { titles: 4, waiting: true }),
               ended(2, 'done', { titles: 4, heard: 3, applied: 1 }),
               ended(3, 'failed', { code: 'audible', titles: 4, heard: 2, applied: 2 }),
+              ended(4, 'done', { titles: 40, heard: 38, applied: 30, rejected: 5, mismatched: 4 }),
+              ended(5, 'done', { titles: 40, heard: 38, applied: 30, rejected: 4, mismatched: 4 }),
             ],
             next_before: 0,
           },
@@ -1605,6 +1861,17 @@ describe('audible sync', () => {
     expect(
       within(jobs).getByText(
         'Before it stopped: 4 titles checked · 2 with a place on Audible · 2 moved here.',
+      ),
+    ).toBeInTheDocument();
+    // The places the server refused, by why (server#670).
+    expect(
+      within(jobs).getByText(
+        "40 titles checked · 38 with a place on Audible · 30 moved here. 4 not synced: their length differs from Audible's (another edition is matched). 1 refused by the server.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(jobs).getByText(
+        "40 titles checked · 38 with a place on Audible · 30 moved here. 4 not synced: their length differs from Audible's (another edition is matched).",
       ),
     ).toBeInTheDocument();
   });
@@ -1758,6 +2025,7 @@ describe('storeTitle', () => {
         queryKey: key,
         queryFn: () => new Promise<AudibleTitlePage>((resolve) => (land = resolve)),
         initialPageParam: '',
+        getNextPageParam: () => undefined,
       })
       .catch(() => undefined);
     await storeTitle(qc, after);

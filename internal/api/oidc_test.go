@@ -223,10 +223,14 @@ func (e *oidcEnv) signInDone(t *testing.T, ret string) (string, *http.Cookie) {
 	return e.callbackDone(t, path, cookie)
 }
 
-func wantResult(t *testing.T, loc, reason string) {
+func wantResult(t *testing.T, loc, reason, from string) {
 	t.Helper()
-	if loc != oidcPublic+"/connect#oidc="+reason {
-		t.Fatalf("landed on %q; want the result panel %q", loc, reason)
+	want := oidcPublic + "/connect#oidc=" + reason
+	if from != "" {
+		want += "&from=" + from
+	}
+	if loc != want {
+		t.Fatalf("landed on %q, want %q", loc, want)
 	}
 }
 
@@ -667,7 +671,7 @@ func TestOIDCIntentPending(t *testing.T) {
 	e := newOIDCEnv(t, oidcAlice, nil)
 	tag := strings.Repeat("c3", 32)
 	cookie, path := e.startQuery(t, "return=web&intent="+tag)
-	wantResult(t, e.callback(t, path, cookie), oidcPending)
+	wantResult(t, e.callback(t, path, cookie), oidcPending, oidcReturnWeb)
 	e.mustUser(t, "alice", "alice@example.org")
 	cookie, path = e.startQuery(t, "return=web&intent="+tag)
 	loc, done := e.callbackDone(t, path, cookie)
@@ -1234,7 +1238,7 @@ func TestOIDCLastAdminKept(t *testing.T) {
 		t.Fatal(err)
 	}
 	// An admin's email is never linked by itself (decision 4).
-	wantResult(t, e.signIn(t, oidcReturnAdmin), oidcPending)
+	wantResult(t, e.signIn(t, oidcReturnAdmin), oidcPending, oidcReturnAdmin)
 	pending, _ := e.auth.ListPending(ctx)
 	if len(pending) != 1 || pending[0].Reason != oidc.ReasonAdminAccount {
 		t.Fatalf("pending: %+v", pending)
@@ -1269,29 +1273,29 @@ func TestOIDCFlowTamperingDenied(t *testing.T) {
 	q := u.Query()
 	q.Set("state", q.Get("state")[:16]+strings.Repeat("f", 27))
 	u.RawQuery = q.Encode()
-	wantResult(t, e.callback(t, u.RequestURI(), cookie), oidcFailed)
+	wantResult(t, e.callback(t, u.RequestURI(), cookie), oidcFailed, oidcReturnAdmin)
 	// A state no flow has: no cookie by its name.
 	q.Set("state", "forged")
 	u.RawQuery = q.Encode()
-	wantResult(t, e.callback(t, u.RequestURI(), cookie), oidcExpired)
+	wantResult(t, e.callback(t, u.RequestURI(), cookie), oidcExpired, "")
 
 	_, path = e.start(t, oidcReturnAdmin)
-	wantResult(t, e.callback(t, path, nil), oidcExpired)
+	wantResult(t, e.callback(t, path+"&from=web", nil), oidcExpired, "")
 
 	// Another flow's cookie: under its own name it is no cookie for this
 	// state; planted under this state's name, its state isn't this one.
 	c1, _ := e.start(t, oidcReturnAdmin)
 	_, p2 := e.start(t, oidcReturnAdmin)
-	wantResult(t, e.callback(t, p2, c1), oidcExpired)
+	wantResult(t, e.callback(t, p2, c1), oidcExpired, "")
 	planted := &http.Cookie{Name: hostFlowCookieFor(stateOf(t, p2)), Value: c1.Value}
-	wantResult(t, e.callback(t, p2, planted), oidcFailed)
+	wantResult(t, e.callback(t, p2, planted), oidcFailed, oidcReturnAdmin)
 
 	// Used once: a copy of the cookie with the same callback is refused.
 	cookie, path = e.start(t, oidcReturnAdmin)
 	if loc := e.callback(t, path, cookie); !strings.Contains(loc, oidcDoneAdmin) {
 		t.Fatalf("the first use: %q", loc)
 	}
-	wantResult(t, e.callback(t, path, cookie), oidcFailed)
+	wantResult(t, e.callback(t, path, cookie), oidcFailed, oidcReturnAdmin)
 
 	// A cookie made over ten minutes ago.
 	var mu sync.Mutex
@@ -1305,20 +1309,18 @@ func TestOIDCFlowTamperingDenied(t *testing.T) {
 	mu.Lock()
 	now = now.Add(oidc.FlowMaxAge + time.Second)
 	mu.Unlock()
-	wantResult(t, e.callback(t, path, cookie), oidcExpired)
+	wantResult(t, e.callback(t, path, cookie), oidcExpired, "")
 
 	// The provider ended it (the person cancelled). Only a completed flow is
 	// remembered, so states sent back bare can't fill the replay memory: the
 	// same flow still completes afterwards.
-	cookie, path = e.start(t, oidcReturnAdmin)
-	u, _ = url.Parse(path)
-	q = u.Query()
-	q.Del("code")
-	q.Set("error", "access_denied")
-	u.RawQuery = q.Encode()
-	wantResult(t, e.callback(t, u.RequestURI(), cookie), oidcFailed)
-	if loc := e.callback(t, path, cookie); !strings.Contains(loc, oidcDoneAdmin) {
-		t.Fatalf("a flow sent back bare was remembered: %q", loc)
+	for ret, page := range map[string]string{oidcReturnAdmin: oidcDoneAdmin, oidcReturnWeb: oidcDoneWeb} {
+		cookie, path = e.start(t, ret)
+		denied := oidcCallbackPath + "?state=" + stateOf(t, path) + "&error=access_denied&from=admin"
+		wantResult(t, e.callback(t, denied, cookie), oidcFailed, ret)
+		if loc := e.callback(t, path, cookie); loc != oidcPublic+page {
+			t.Fatalf("a flow sent back bare was remembered: %q", loc)
+		}
 	}
 
 	// The provider ended it without naming the state: still "failed" (it did
@@ -1327,7 +1329,7 @@ func TestOIDCFlowTamperingDenied(t *testing.T) {
 	// sign-in still finishes.
 	cookie, path = e.start(t, oidcReturnAdmin)
 	for range 12 {
-		wantResult(t, e.callback(t, oidcCallbackPath+"?error=access_denied", cookie), oidcFailed)
+		wantResult(t, e.callback(t, oidcCallbackPath+"?error=access_denied", cookie), oidcFailed, "")
 	}
 	if loc := e.callback(t, path, cookie); !strings.Contains(loc, oidcDoneAdmin) {
 		t.Fatalf("after an ending that named no state: %q", loc)
@@ -1343,7 +1345,7 @@ func TestOIDCTokenRefused(t *testing.T) {
 	for _, k := range []oidctest.Knobs{{Alg: "HS256"}, {TokenIssuer: "https://evil.example"}, {Nonce: "another"},
 		{UserinfoOnly: true, UserinfoSubject: "sub-mallory"}} {
 		e.idp.SetKnobs(k)
-		wantResult(t, e.signIn(t, oidcReturnAdmin), oidcFailed)
+		wantResult(t, e.signIn(t, oidcReturnAdmin), oidcFailed, oidcReturnAdmin)
 	}
 	e.idp.SetKnobs(oidctest.Knobs{UserinfoOnly: true})
 	if loc := e.signIn(t, oidcReturnAdmin); !strings.Contains(loc, oidcDoneAdmin) {
@@ -1357,7 +1359,7 @@ func TestOIDCPendingAndConsole(t *testing.T) {
 	t.Parallel()
 	e := newOIDCEnv(t, oidcCarol, nil)
 	ctx := context.Background()
-	wantResult(t, e.signIn(t, oidcReturnWeb), oidcPending)
+	wantResult(t, e.signIn(t, oidcReturnWeb), oidcPending, oidcReturnWeb)
 	tok := e.session(t, e.adminID)
 	plain := e.mustUser(t, "plain", "")
 	plainTok := e.session(t, plain.ID)
@@ -1396,7 +1398,7 @@ func TestOIDCPendingAndConsole(t *testing.T) {
 	// Dismiss and link, on another person.
 	e.idp.SetPerson(oidctest.Person{Subject: "sub-bob", Email: "bob@example.org", EmailVerified: false})
 	bob := e.mustUser(t, "bob", "bob@example.org")
-	wantResult(t, e.signIn(t, oidcReturnWeb), oidcPending)
+	wantResult(t, e.signIn(t, oidcReturnWeb), oidcPending, oidcReturnWeb)
 	rows, _ := e.auth.ListPending(ctx)
 	if len(rows) != 1 || rows[0].Reason != oidc.ReasonUnverifiedEmail {
 		t.Fatalf("bob pending: %+v", rows)
@@ -1404,7 +1406,7 @@ func TestOIDCPendingAndConsole(t *testing.T) {
 	if resp, _ := e.do(t, "DELETE", "/api/v1/admin/oidc/pending/"+itoa(rows[0].ID), tok, ""); resp.StatusCode != http.StatusNoContent {
 		t.Fatalf("dismiss: %d", resp.StatusCode)
 	}
-	wantResult(t, e.signIn(t, oidcReturnWeb), oidcPending)
+	wantResult(t, e.signIn(t, oidcReturnWeb), oidcPending, oidcReturnWeb)
 	rows, _ = e.auth.ListPending(ctx)
 	if resp, body := e.do(t, "POST", "/api/v1/admin/oidc/pending/"+itoa(rows[0].ID)+"/link", tok, `{"user_id":`+itoa(bob.ID)+`}`); resp.StatusCode != 200 {
 		t.Fatalf("link: %d %s", resp.StatusCode, body)
@@ -1473,8 +1475,8 @@ func TestOIDCPendingNotifies(t *testing.T) {
 		t.Fatalf("alice: %q", loc)
 	}
 	e.idp.SetPerson(oidcCarol)
-	wantResult(t, e.signIn(t, oidcReturnWeb), oidcPending)
-	wantResult(t, e.signIn(t, oidcReturnWeb), oidcPending)
+	wantResult(t, e.signIn(t, oidcReturnWeb), oidcPending, oidcReturnWeb)
+	wantResult(t, e.signIn(t, oidcReturnWeb), oidcPending, oidcReturnWeb)
 	events := pending()
 	if len(events) != 1 {
 		t.Fatalf("events after two attempts = %+v; want one", events)
@@ -1501,7 +1503,7 @@ func TestOIDCPendingNotifies(t *testing.T) {
 	if resp, _ := e.do(t, "DELETE", "/api/v1/admin/oidc/pending/"+itoa(list.Pending[0].ID), tok, ""); resp.StatusCode != http.StatusNoContent {
 		t.Fatalf("dismiss: %d", resp.StatusCode)
 	}
-	wantResult(t, e.signIn(t, oidcReturnWeb), oidcPending)
+	wantResult(t, e.signIn(t, oidcReturnWeb), oidcPending, oidcReturnWeb)
 	if events := pending(); len(events) != 2 {
 		t.Fatalf("events after a dismissed row came back = %d; want 2", len(events))
 	}
@@ -1511,7 +1513,7 @@ func TestOIDCPendingNotifies(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.idp.SetPerson(oidcAlice)
-	wantResult(t, e.signIn(t, oidcReturnWeb), oidcDisabled)
+	wantResult(t, e.signIn(t, oidcReturnWeb), oidcDisabled, oidcReturnWeb)
 	if events := pending(); len(events) != 2 {
 		t.Fatalf("a refused sign-in raised oidc_pending: %d events", len(events))
 	}
@@ -1590,7 +1592,7 @@ func TestOIDCDisabledDenied(t *testing.T) {
 	if status, _ := e.finishAdmin(t, loc, done); status != http.StatusUnauthorized {
 		t.Fatalf("finish for a disabled account: %d", status)
 	}
-	wantResult(t, e.signIn(t, oidcReturnAdmin), oidcDisabled)
+	wantResult(t, e.signIn(t, oidcReturnAdmin), oidcDisabled, oidcReturnAdmin)
 	no := false
 	if err := e.auth.UpdateUser(ctx, alice.ID, auth.UserChanges{Disabled: &no}); err != nil {
 		t.Fatal(err)
@@ -1605,7 +1607,7 @@ func TestOIDCDisabledDenied(t *testing.T) {
 func TestOIDCAutoCreateAllowedGroup(t *testing.T) {
 	t.Parallel()
 	e := newOIDCEnv(t, oidcCarol, func(o *config.OIDCConfig) { o.AutoCreate, o.AllowedGroup = true, "family" })
-	wantResult(t, e.signIn(t, oidcReturnWeb), oidcNotAllowed)
+	wantResult(t, e.signIn(t, oidcReturnWeb), oidcNotAllowed, oidcReturnWeb)
 	p := oidcCarol
 	p.Groups = []string{"family"}
 	e.idp.SetPerson(p)
@@ -1629,7 +1631,7 @@ func TestOIDCWaitingSignInAsksUserinfoAgain(t *testing.T) {
 	e := newOIDCEnv(t, bare, nil)
 	carol := e.mustUser(t, "carol-account", oidcCarol.Email)
 	e.idp.SetKnobs(oidctest.Knobs{UserinfoOnly: true})
-	wantResult(t, e.signIn(t, oidcReturnWeb), oidcPending)
+	wantResult(t, e.signIn(t, oidcReturnWeb), oidcPending, oidcReturnWeb)
 	e.idp.SetPerson(oidcCarol)
 	if loc := e.signIn(t, oidcReturnWeb); !strings.Contains(loc, oidcDoneWeb) {
 		t.Fatalf("the email added since wasn't read: %q", loc)
@@ -1662,7 +1664,7 @@ func TestOIDCUserinfoDownMakesNoSecondAccount(t *testing.T) {
 	}
 	before := accounts()
 	e.idp.SetKnobs(oidctest.Knobs{UserinfoOnly: true, FailUserinfo: true})
-	wantResult(t, e.signIn(t, oidcReturnWeb), oidcUnavailable)
+	wantResult(t, e.signIn(t, oidcReturnWeb), oidcUnavailable, oidcReturnWeb)
 	if ids, err := e.auth.ListIdentities(context.Background(), carol.ID); err != nil || len(ids) != 0 {
 		t.Fatalf("linked while userinfo failed: %v %v", ids, err)
 	}
@@ -1699,23 +1701,23 @@ func TestOIDCCallbackRateLimited(t *testing.T) {
 	bare := oidcCallbackPath + "?code=x&state=" + state
 	foreign := &http.Cookie{Name: hostFlowCookieFor(state), Value: "not-this-server's"}
 	for range 25 {
-		wantResult(t, e.callback(t, bare, nil), oidcExpired)
+		wantResult(t, e.callback(t, bare, nil), oidcExpired, "")
 	}
 	for range 9 {
-		wantResult(t, e.callback(t, bare, foreign), oidcFailed)
+		wantResult(t, e.callback(t, bare, foreign), oidcFailed, "")
 	}
 	if loc := e.signIn(t, oidcReturnAdmin); !strings.Contains(loc, oidcDoneAdmin) {
 		t.Fatalf("a good sign-in under the limit: %q", loc)
 	}
 	for range 10 {
-		wantResult(t, e.callback(t, bare, foreign), oidcFailed)
+		wantResult(t, e.callback(t, bare, foreign), oidcFailed, "")
 	}
 	resp := e.get(t, bare, oidcHost)
 	if loc := resp.Header.Get("Location"); loc != oidcPublic+"/connect#oidc="+oidcRateLimited || resp.Header.Get("Retry-After") == "" {
 		t.Fatalf("over the limit: %q %v", loc, resp.Header)
 	}
 	cookie, path := e.start(t, oidcReturnAdmin)
-	wantResult(t, e.callback(t, path, cookie), oidcRateLimited)
+	wantResult(t, e.callback(t, path, cookie), oidcRateLimited, "")
 }
 
 // TestOIDCSecretsNeverShown: the client secret is in neither settings nor the
@@ -1749,7 +1751,7 @@ func TestOIDCSecretsNeverShown(t *testing.T) {
 	q := u.Query()
 	q.Set("code", "forged-code-value")
 	u.RawQuery = q.Encode()
-	wantResult(t, e.callback(t, u.RequestURI(), cookie), oidcFailed)
+	wantResult(t, e.callback(t, u.RequestURI(), cookie), oidcFailed, oidcReturnAdmin)
 	e.mustUser(t, "alice", "alice@example.org")
 	_, done := e.signInDone(t, oidcReturnAdmin)
 	pairing := done.Value
@@ -2073,7 +2075,7 @@ func TestOIDCTwoTabs(t *testing.T) {
 		t.Fatalf("%d flows held, want %d", many.flows(), oidcMaxFlows)
 	}
 	loc, _ := many.callback(t, e, paths[0])
-	wantResult(t, loc, oidcExpired)
+	wantResult(t, loc, oidcExpired, "")
 	for _, p := range paths[1:] {
 		if loc, _ := many.callback(t, e, p); loc != oidcPublic+oidcDoneAdmin {
 			t.Fatalf("a held flow landed on %q", loc)

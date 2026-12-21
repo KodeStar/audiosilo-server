@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"path"
 	"slices"
 	"strconv"
@@ -32,6 +33,11 @@ type PodcastStatus struct {
 	// following the show again by its address is what restores it
 	// (podcast_feed_state.secret_missing; server#219).
 	SecretMissing bool `json:"secret_missing"`
+	// NewEpisodes: how many episodes the last successful check added to the
+	// feed, as the Bridge reported it, so a follower's Check can say so before
+	// the re-index shows them; null when no check reported one
+	// (podcast_feed_state.last_new_episodes; CONVENTIONS.md Podcasts, frontend#466).
+	NewEpisodes *int `json:"new_episodes"`
 }
 type PodcastShow struct {
 	LibraryID       int64         `json:"library_id"`
@@ -482,12 +488,12 @@ const followMatchSQL = `SELECT 1 FROM podcast_follows f WHERE f.library_id=s.lib
 
 const podcastShowSelect = `SELECT s.library_id,s.show_path,s.title,s.author,s.description,s.link,s.language,s.show_type,s.explicit,s.private,NULLIF(s.feed_url,''),s.feed_host,s.podcast_guid,s.cover_path,s.episode_count,s.latest_published,s.feed_sig,s.show_id,
  EXISTS(` + followMatchSQL + ` AND f.user_id=?),
- st.last_checked_at,st.last_success_at,st.next_poll_at,COALESCE(st.error_code,''),COALESCE(st.error,''),COALESCE(st.secret_missing,0),` + podcastPolicySQL + `
+ st.last_checked_at,st.last_success_at,st.next_poll_at,COALESCE(st.error_code,''),COALESCE(st.error,''),COALESCE(st.secret_missing,0),st.last_new_episodes,` + podcastPolicySQL + `
  FROM podcast_shows s LEFT JOIN podcast_feed_state st ON st.library_id=s.library_id AND st.show_path=s.show_path AND st.show_id=s.show_id LEFT JOIN podcast_policies p ON p.library_id=s.library_id AND p.show_path=s.show_path AND p.show_id=s.show_id`
 
 func scanPodcastShow(r interface{ Scan(...any) error }, s *PodcastShow) error {
 	var code, msg string
-	err := r.Scan(&s.LibraryID, &s.Path, &s.Title, &s.Author, &s.Description, &s.Link, &s.Language, &s.Type, &s.Explicit, &s.Private, &s.FeedURL, &s.FeedHost, &s.PodcastGUID, &s.CoverPath, &s.EpisodeCount, &s.LatestPublished, &s.FeedSig, &s.ShowID, &s.Following, &s.Status.LastChecked, &s.Status.LastSuccess, &s.Status.NextCheck, &code, &msg, &s.Status.SecretMissing, &s.Retention.Mode, &s.Retention.Keep, &s.Retention.Days)
+	err := r.Scan(&s.LibraryID, &s.Path, &s.Title, &s.Author, &s.Description, &s.Link, &s.Language, &s.Type, &s.Explicit, &s.Private, &s.FeedURL, &s.FeedHost, &s.PodcastGUID, &s.CoverPath, &s.EpisodeCount, &s.LatestPublished, &s.FeedSig, &s.ShowID, &s.Following, &s.Status.LastChecked, &s.Status.LastSuccess, &s.Status.NextCheck, &code, &msg, &s.Status.SecretMissing, &s.Status.NewEpisodes, &s.Retention.Mode, &s.Retention.Keep, &s.Retention.Days)
 	if code != "" {
 		s.Status.Error = &PodcastError{code, msg}
 	}
@@ -825,7 +831,7 @@ func (c *Catalog) NextPodcastEpisode(ctx context.Context, lib int64, path string
 	}
 	k := episodeKeyOf(published, season, episode, path)
 	filter, filterArgs := pathFilterSQL("b.rel_path", scope)
-	b, err := scanBook(c.db.QueryRowContext(ctx, `SELECT `+prefixCols("b.")+` FROM podcast_episodes e JOIN books b ON b.id=e.book_id WHERE e.library_id=? AND e.show_path=? AND (e.removed_at='' OR e.present=1) AND (`+episodeKeySQL+`) > (?,?,?,?) AND `+filter+` ORDER BY `+episodeOrderSQL("ASC")+` LIMIT 1`,
+	b, err := scanBook(ctx, c.db.QueryRowContext(ctx, `SELECT `+prefixCols("b.")+` FROM podcast_episodes e JOIN books b ON b.id=e.book_id WHERE e.library_id=? AND e.show_path=? AND (e.removed_at='' OR e.present=1) AND (`+episodeKeySQL+`) > (?,?,?,?) AND `+filter+` ORDER BY `+episodeOrderSQL("ASC")+` LIMIT 1`,
 		append([]any{lib, show, k.Published, k.Season, k.Episode, k.Path}, filterArgs...)...))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -947,11 +953,13 @@ type PodcastFeedState struct {
 	SecretMissing bool
 }
 
-// PollParams are a podcast.poll's params for this state: its conditional-GET
-// validators, and whether the scheduler queued it (a follower's Check now
-// isn't).
-func (s PodcastFeedState) PollParams(scheduled bool) json.RawMessage {
-	raw, _ := json.Marshal(bridge.PollParams{ShowID: s.ShowID, ETag: s.ETag, LastModified: s.LastModified, Scheduled: scheduled}) // strings and a bool: never fails
+// PollParams are a podcast.poll's params for this state: p (whether the
+// scheduler queued it, a follower's Check now isn't, and whether as the
+// outage's canary, bridge.CanaryDue) with the feed's conditional-GET
+// validators.
+func (s PodcastFeedState) PollParams(p bridge.PollParams) json.RawMessage {
+	p.ShowID, p.ETag, p.LastModified = s.ShowID, s.ETag, s.LastModified
+	raw, _ := json.Marshal(p) // strings and bools: never fails
 	return raw
 }
 
@@ -978,8 +986,32 @@ const pollInHandWindow = 15 * time.Minute
 // it the same show is queued again within the second (server#403).
 func (c *Catalog) DuePodcastPolls(ctx context.Context, limit int) ([]Ref, error) {
 	now := c.now().UTC()
-	return queryRows(ctx, c.db, func(r *sql.Rows, p *Ref) error { return r.Scan(&p.LibraryID, &p.Path) }, `SELECT s.library_id,s.show_path FROM podcast_shows s JOIN libraries l ON l.id=s.library_id LEFT JOIN podcast_feed_state st ON st.library_id=s.library_id AND st.show_path=s.show_path AND st.show_id=s.show_id WHERE l.kind='podcasts' AND EXISTS(`+followMatchSQL+`) AND COALESCE(st.error_code,'')<>'gone' AND (st.next_poll_at IS NULL OR st.next_poll_at<=?) AND NOT EXISTS(SELECT 1 FROM bridge_jobs j WHERE j.library_id=s.library_id AND j.rel_path=s.show_path AND j.kind='podcast.poll' AND (j.state IN `+bridge.OpenStatesSQL+` OR j.state IN `+bridge.EndedStatesSQL+` AND j.finished_at>=? AND `+bridge.UnfoldedSQL+`)) ORDER BY st.next_poll_at,s.library_id,s.show_path LIMIT ?`, now.Format(time.RFC3339), now.Add(-pollInHandWindow).Format(time.RFC3339), limit)
+	return queryRows(ctx, c.db, func(r *sql.Rows, p *Ref) error { return r.Scan(&p.LibraryID, &p.Path) }, pollableShowsSQL+` AND (st.next_poll_at IS NULL OR st.next_poll_at<=?2) ORDER BY st.next_poll_at,s.library_id,s.show_path LIMIT ?3`, now.Add(-pollInHandWindow).Format(time.RFC3339), now.Format(time.RFC3339), limit)
 }
+
+// PodcastCanaries are the shows a canary poll may check (bridge.CanaryDue)
+// in libs, the libraries the Bridge can write to: as DuePodcastPolls's but
+// due or not, the feed checked longest ago (or never) first, after any whose
+// last check the network failed (bridge.NetworkFailuresSQL): a dead feed
+// backed off for a day is checked longest ago, and a canary on it would fail,
+// keep the outage and let its notice out though the other feeds answer. An
+// outage's failed check stamps last_checked_at too, so the next canary tries
+// another feed, where next_poll_at (which such a check leaves alone) would
+// pick the same dead feed each time. The libraries are chosen here, not after: a show
+// in one the Bridge can't write to is never checked, so it would stay first
+// for good, and enough of them would leave no canary at all.
+func (c *Catalog) PodcastCanaries(ctx context.Context, libs []int64, limit int) ([]Ref, error) {
+	list, err := json.Marshal(libs)
+	if err != nil {
+		return nil, err
+	}
+	return queryRows(ctx, c.db, func(r *sql.Rows, p *Ref) error { return r.Scan(&p.LibraryID, &p.Path) }, pollableShowsSQL+` AND s.library_id IN (SELECT value FROM json_each(?2)) ORDER BY COALESCE(st.error_code,'') IN `+bridge.NetworkFailuresSQL+`,st.last_checked_at,s.library_id,s.show_path LIMIT ?3`, c.now().UTC().Add(-pollInHandWindow).Format(time.RFC3339), string(list), limit)
+}
+
+// pollableShowsSQL selects the followed shows whose feed hasn't ended and that
+// have no poll in hand (DuePodcastPolls), ?1 the start of pollInHandWindow.
+const pollableShowsSQL = `SELECT s.library_id,s.show_path FROM podcast_shows s JOIN libraries l ON l.id=s.library_id LEFT JOIN podcast_feed_state st ON st.library_id=s.library_id AND st.show_path=s.show_path AND st.show_id=s.show_id WHERE l.kind='podcasts' AND EXISTS(` + followMatchSQL + `) AND COALESCE(st.error_code,'')<>'gone' AND NOT EXISTS(SELECT 1 FROM bridge_jobs j WHERE j.library_id=s.library_id AND j.rel_path=s.show_path AND j.kind='podcast.poll' AND (j.state IN ` + bridge.OpenStatesSQL + ` OR j.state IN ` + bridge.EndedStatesSQL + ` AND j.finished_at>=?1 AND ` + bridge.UnfoldedSQL + `))`
+
 func (c *Catalog) PodcastNotWritable(ctx context.Context, ref Ref) error {
 	_, err := c.db.ExecContext(ctx, `INSERT INTO podcast_feed_state(library_id,show_path,show_id,error_code,error,next_poll_at) SELECT library_id,show_path,show_id,'library_not_writable','The Bridge cannot write to this library.',? FROM podcast_shows WHERE library_id=? AND show_path=? ON CONFLICT(library_id,show_path,show_id) DO UPDATE SET error_code=excluded.error_code,error=excluded.error,next_poll_at=excluded.next_poll_at`, c.now().Add(30*time.Minute).UTC().Format(time.RFC3339), ref.LibraryID, ref.Path)
 	return err
@@ -1040,11 +1072,10 @@ func (c *Catalog) FoldPodcastJob(ctx context.Context, j bridge.Job) error {
 			return nil
 		}
 		var expected string
-		var scheduled bool
+		var pollParams bridge.PollParams
 		if j.Kind == bridge.KindPodcastPoll {
-			var p bridge.PollParams
-			_ = json.Unmarshal(j.Params, &p)
-			expected, scheduled = p.ShowID, p.Scheduled
+			_ = json.Unmarshal(j.Params, &pollParams)
+			expected = pollParams.ShowID
 		} else {
 			var p bridge.SubscribeParams
 			_ = json.Unmarshal(j.Params, &p)
@@ -1104,6 +1135,21 @@ func (c *Catalog) FoldPodcastJob(ctx context.Context, j bridge.Job) error {
 				return err
 			}
 		}
+		// An in-flight or manual check may still finish during an outage. Its
+		// time (the manual rate limit) and its error are recorded, so the
+		// follower sees why it failed and bridgeReachedFeeds reads it as a
+		// feed not reached, never an older answer's. The feed keeps its
+		// validators, failure counts, notice run and due time for recovery,
+		// and a feed that ended stays `gone` (DuePodcastPolls).
+		if pollParams.FailedOffline {
+			_, err = tx.ExecContext(ctx, `INSERT INTO podcast_feed_state(library_id,show_path,show_id,last_checked_at,last_status,error_code,error)
+				VALUES(?,?,?,?,?,?,?) ON CONFLICT(library_id,show_path,show_id) DO UPDATE SET last_checked_at=excluded.last_checked_at,
+				last_status=CASE WHEN podcast_feed_state.error_code='gone' THEN podcast_feed_state.last_status ELSE excluded.last_status END,
+				error=CASE WHEN podcast_feed_state.error_code='gone' THEN podcast_feed_state.error ELSE excluded.error END,
+				error_code=CASE WHEN podcast_feed_state.error_code='gone' THEN 'gone' ELSE excluded.error_code END`,
+				*j.LibraryID, show, expected, stamp, result.Status, result.Code, result.Message)
+			return err
+		}
 		var failures int
 		var run feedRun
 		var due, checked sql.NullString // the next scheduled poll and the last check, as stored
@@ -1116,8 +1162,8 @@ func (c *Catalog) FoldPodcastJob(ctx context.Context, j bridge.Job) error {
 		// feed already followed. The scheduler marks its polls (Scheduled); a
 		// follower's Check now is unmarked.
 		if j.Kind == bridge.KindPodcastPoll {
-			p := poll{scheduled: scheduled}
-			if j.State == bridge.StateFailed && scheduled && bridge.NetworkFailure(result.Code) {
+			p := poll{scheduled: pollParams.Scheduled}
+			if j.State == bridge.StateFailed && p.scheduled && bridge.NetworkFailure(result.Code) {
 				if p.reachable, err = bridgeReachedFeeds(ctx, tx, *j.LibraryID, show, checked.String); err != nil {
 					return err
 				}
@@ -1146,7 +1192,7 @@ func (c *Catalog) FoldPodcastJob(ctx context.Context, j bridge.Job) error {
 					*v = ""
 				}
 			}
-			_, err = tx.ExecContext(ctx, `INSERT INTO podcast_feed_state(library_id,show_path,show_id,etag,last_modified,last_checked_at,last_success_at,last_status,error_code,error,failures,next_poll_at,feed_failures,feed_network_failures,failing_announced,failing_code) VALUES(?,?,?,?,?,?,?,?,'','',0,?,?,?,?,?) ON CONFLICT(library_id,show_path,show_id) DO UPDATE SET etag=CASE WHEN excluded.last_status=304 THEN podcast_feed_state.etag ELSE excluded.etag END,last_modified=CASE WHEN excluded.last_status=304 THEN podcast_feed_state.last_modified ELSE excluded.last_modified END,last_checked_at=excluded.last_checked_at,last_success_at=excluded.last_success_at,last_status=excluded.last_status,error_code='',error='',secret_missing=0,failures=0,next_poll_at=excluded.next_poll_at,feed_failures=excluded.feed_failures,feed_network_failures=excluded.feed_network_failures,failing_announced=excluded.failing_announced,failing_code=excluded.failing_code`, *j.LibraryID, show, expected, result.ETag, result.LastModified, stamp, stamp, result.Status, now.Add(time.Duration(min(max(result.NextPollSeconds, 900), 86400))*time.Second).Format(time.RFC3339), run.failures, run.network, run.announced, run.code)
+			_, err = tx.ExecContext(ctx, `INSERT INTO podcast_feed_state(library_id,show_path,show_id,etag,last_modified,last_checked_at,last_success_at,last_status,error_code,error,failures,next_poll_at,feed_failures,feed_network_failures,failing_announced,failing_code,last_new_episodes) VALUES(?,?,?,?,?,?,?,?,'','',0,?,?,?,?,?,?) ON CONFLICT(library_id,show_path,show_id) DO UPDATE SET etag=CASE WHEN excluded.last_status=304 THEN podcast_feed_state.etag ELSE excluded.etag END,last_modified=CASE WHEN excluded.last_status=304 THEN podcast_feed_state.last_modified ELSE excluded.last_modified END,last_checked_at=excluded.last_checked_at,last_success_at=excluded.last_success_at,last_status=excluded.last_status,error_code='',error='',secret_missing=0,failures=0,next_poll_at=excluded.next_poll_at,feed_failures=excluded.feed_failures,feed_network_failures=excluded.feed_network_failures,failing_announced=excluded.failing_announced,failing_code=excluded.failing_code,last_new_episodes=excluded.last_new_episodes`, *j.LibraryID, show, expected, result.ETag, result.LastModified, stamp, stamp, result.Status, now.Add(time.Duration(min(max(result.NextPollSeconds, 900), 86400))*time.Second).Format(time.RFC3339), run.failures, run.network, run.announced, run.code, newEpisodes(j.Kind, result))
 		} else if stored == "gone" && result.Code != "gone" {
 			// A feed that ended stays ended whatever a later check fails with
 			// (a follower's Check now: the scheduler asks no more): `gone`
@@ -1167,7 +1213,7 @@ func (c *Catalog) FoldPodcastJob(ctx context.Context, j bridge.Job) error {
 			// they were too: backing them off would space the polls that do
 			// count a day apart, and the failing notice with them. A
 			// Retry-After still holds them off.
-			if j.Kind == bridge.KindPodcastPoll && uncountedCheck(result.Code, scheduled) && due.Valid {
+			if j.Kind == bridge.KindPodcastPoll && uncountedCheck(result.Code, pollParams.Scheduled) && due.Valid {
 				backoff = failures
 				if result.RetryAfterSeconds == nil || due.String > at {
 					at = due.String
@@ -1189,6 +1235,22 @@ func (c *Catalog) FoldPodcastJob(ctx context.Context, j bridge.Job) error {
 		c.deliverPodcastNotice(ctx, event)
 	}
 	return err
+}
+
+// newEpisodes is a successful job's last_new_episodes: for a poll, 0 for a 304
+// (the feed unchanged, whatever the result says), else the Bridge's count, nil
+// (NULL) for none or one below 0; nil for a subscribe, which is no check of a
+// followed feed, whatever its result says.
+func newEpisodes(kind string, o bridge.PodcastOutcome) *int {
+	switch {
+	case kind != bridge.KindPodcastPoll:
+		return nil
+	case o.Status == http.StatusNotModified:
+		return new(int)
+	case o.NewEpisodes == nil || *o.NewEpisodes < 0:
+		return nil
+	}
+	return o.NewEpisodes
 }
 
 // bridgeReachedFeeds reports whether a scheduled poll's network-class failure

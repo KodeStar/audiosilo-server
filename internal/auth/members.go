@@ -678,6 +678,47 @@ func (s *Service) RevokeMemberDevice(ctx context.Context, owner, id, deviceID in
 	return m, nil
 }
 
+// MemberReaderTokens lists owner's member id's live e-reader tokens, newest
+// first, as metadata only (server#702: a kid's and a grown-up's alike, as their
+// devices). The member and their tokens are read in one snapshot; anyone else's
+// member is ErrNotMember. A session, an API key or an ended token is never
+// listed.
+func (s *Service) MemberReaderTokens(ctx context.Context, owner, id int64) ([]ReaderToken, error) {
+	var readers []ReaderToken
+	err := s.db.WithReadTx(ctx, func(tx *sql.Tx) error {
+		if _, err := s.memberOf(ctx, tx, owner, id); err != nil {
+			return err
+		}
+		var err error
+		readers, err = listReaderTokens(ctx, tx, id)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return readers, nil
+}
+
+// RevokeMemberReaderToken ends one of owner's member id's e-reader tokens, in
+// one transaction, and returns the member (its kosync_places rows go with it:
+// migration 0103's trigger). ErrNotMember for anyone else's member, ErrNotFound
+// for an id that isn't the member's live reader token (a session, an API key,
+// another person's token, one already ended).
+func (s *Service) RevokeMemberReaderToken(ctx context.Context, owner, id, tokenID int64) (Member, error) {
+	var m Member
+	err := s.db.WithDurableTx(ctx, "RevokeMemberReaderToken", func(tx *sql.Tx) error {
+		var err error
+		if m, err = s.memberOf(ctx, tx, owner, id); err != nil {
+			return err
+		}
+		return revokeKeyTx(ctx, tx, id, tokenID, KindReader)
+	})
+	if err != nil {
+		return Member{}, err
+	}
+	return m, nil
+}
+
 // MemberUpdate is an owner's change to a member: nil leaves a field.
 type MemberUpdate struct {
 	Name, Kind, Access *string
@@ -774,7 +815,8 @@ func (s *Service) UpdateMember(ctx context.Context, owner, id int64, in MemberUp
 // (feed.go: a kid has no Upcoming), the recovery code and any
 // still-redeemable invite (whose linked pairing tokens cascade), so no code can
 // pair a new device into the kid's account. Sessions stay: their devices stay
-// signed in. It also clears their household listening choice
+// signed in. So do their e-reader tokens (KindReader, owner answer Q1 of
+// server#234): a kid may hold one, and it reaches only the kid's books. It also clears their household listening choice
 // (household_sharing): a kid never shares nor sees the house (catalog's
 // household.go relies on no kid having a row, which the routes keep: a kid can't
 // set one), so a kid made a grown-up again starts from off and opts in again.
@@ -816,7 +858,7 @@ func clearKidCredentials(ctx context.Context, tx *sql.Tx, id int64, now string) 
 // their own device (unlinked pairing tokens), a single sign-on not yet finished
 // (KindOIDC: the callback refuses a member, so its finish must too) and,
 // joining newOwner's household,
-// the sessions and API keys made on anyone else's devices (created_on_token_id),
+// the sessions, API keys and e-reader tokens made on anyone else's devices (created_on_token_id),
 // which would otherwise carry newOwner's access to that person's phone, and the
 // calendar feed link made on one (IssueFeedToken records the device; deleted,
 // as a feed row always is). Their own devices stay signed in, and so, made
@@ -827,7 +869,7 @@ func leaveOwners(ctx context.Context, tx *sql.Tx, id, newOwner int64) error {
 	if _, err := tx.ExecContext(ctx, `UPDATE tokens SET revoked = 1
 	  WHERE user_id = ?1 AND revoked = 0
 	    AND ((kind IN `+singleUseKindsSQL+` AND auth_code_id IS NULL)
-	         OR (?2 > 0 AND kind IN ('`+KindSession+`', '`+KindAPI+`') AND `+madeElsewhere+`))`, id, newOwner); err != nil {
+	         OR (?2 > 0 AND kind IN `+madeOnKindsSQL+` AND `+madeElsewhere+`))`, id, newOwner); err != nil {
 		return err
 	}
 	if newOwner == 0 {

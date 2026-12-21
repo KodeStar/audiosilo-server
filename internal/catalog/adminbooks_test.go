@@ -381,6 +381,10 @@ func TestSplitCreditsEdges(t *testing.T) {
 	if !reflect.DeepEqual(authors.People, want) || authors.Unknown != 0 {
 		t.Errorf("authors = %+v unknown=%d", authors.People, authors.Unknown)
 	}
+	// "Joe Bloggs; ???" counts for both people but is one book (fe#614).
+	if authors.Books != 2 {
+		t.Errorf("authors' books = %d, want 2 (a co-credit counted once)", authors.Books)
+	}
 	narrators, err := c.People(ctx, PeopleNarrators, lib.ID, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -388,6 +392,9 @@ func TestSplitCreditsEdges(t *testing.T) {
 	wantNarrators := []PersonCount{{Name: "???", Books: 1, Duration: 7}, {Name: "Reader", Books: 1, Duration: 7}}
 	if !reflect.DeepEqual(narrators.People, wantNarrators) || narrators.Unknown != 1 {
 		t.Errorf("narrators = %+v unknown=%d, want %v and 1 unknown", narrators.People, narrators.Unknown, wantNarrators)
+	}
+	if narrators.Books != 2 {
+		t.Errorf("narrators' books = %d, want 2 (one credited, one unknown)", narrators.Books)
 	}
 	player, err := c.ListBooks(ctx, ListOptions{LibraryID: lib.ID, Narrator: "???"})
 	if err != nil || len(player.Books) != 1 || player.Books[0].RelPath != "punct" {
@@ -526,41 +533,10 @@ func TestPeopleAggregate(t *testing.T) {
 	}
 }
 
-func TestPersonKey(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct{ a, b string }{
-		{"Brandon Sanderson", "Sanderson, Brandon"},
-		{"J.R.R. Tolkien", "J. R. R. Tolkien"},
-		{"Ursula K. Le Guin", "ursula k le guin"},
-	} {
-		if personKey(tc.a) != personKey(tc.b) {
-			t.Errorf("%q and %q should share a key (%q vs %q)", tc.a, tc.b, personKey(tc.a), personKey(tc.b))
-		}
-	}
-	if personKey("Alexandre Dumas, pere") == personKey("pere Alexandre Dumas") {
-		t.Error("a multi-word name before the comma must not be turned round")
-	}
-	// Every script's letters count: spellings of one non-Latin name group, but two
-	// different ones never collide on an ASCII residue ("jr") or on nothing.
-	for _, tc := range []struct{ a, b string }{{"村上 春樹", "村上春樹"}, {"Лев Толстой", "Толстой, Лев"}} {
-		if personKey(tc.a) == "" || personKey(tc.a) != personKey(tc.b) {
-			t.Errorf("%q and %q should share a key (%q vs %q)", tc.a, tc.b, personKey(tc.a), personKey(tc.b))
-		}
-	}
-	for _, tc := range []struct{ a, b string }{{"Иван Петров Jr.", "Сергей Иванов Jr."}, {"村上春樹", "東野圭吾"}, {"Michael Ball", "Michael Ballé"}} {
-		if personKey(tc.a) == personKey(tc.b) {
-			t.Errorf("%q and %q are different people but share the key %q", tc.a, tc.b, personKey(tc.a))
-		}
-	}
-	if personKey("...") != "" {
-		t.Error("a name with no letter or digit has no key (never grouped)")
-	}
-}
-
 func TestSeriesAggregate(t *testing.T) {
 	t.Parallel()
 	c, ctx, _, _ := seedAdminLibrary(t)
-	series, err := c.Series(ctx, 0, nil, false)
+	series, err := c.Series(ctx, 0, nil, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -602,7 +578,7 @@ func TestAggregatesScoped(t *testing.T) {
 		}
 	}
 
-	series, err := c.Series(ctx, libA, &Scope{LibraryID: libA, Paths: []string{"Sanderson/Mistborn/1", "Sanderson/Mistborn/4"}}, false)
+	series, err := c.Series(ctx, libA, &Scope{LibraryID: libA, Paths: []string{"Sanderson/Mistborn/1", "Sanderson/Mistborn/4"}}, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -610,7 +586,7 @@ func TestAggregatesScoped(t *testing.T) {
 	if !reflect.DeepEqual(series, wantS) {
 		t.Fatalf("scoped series = %+v", series)
 	}
-	series, _ = c.Series(ctx, libA, &Scope{LibraryID: libA, Paths: []string{"Herbert"}}, false)
+	series, _ = c.Series(ctx, libA, &Scope{LibraryID: libA, Paths: []string{"Herbert"}}, false, nil)
 	if series == nil || len(series) != 0 {
 		t.Fatalf("series outside the grant = %#v, want empty", series)
 	}

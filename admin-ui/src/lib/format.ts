@@ -20,6 +20,23 @@ function listFormat(lang: string): Intl.ListFormat {
   return f;
 }
 
+const displayNames = new Map<string, Intl.DisplayNames>();
+
+/**
+ * A region or language code in words in the console's language ("GB" is
+ * "United Kingdom", "de" is "German"); the code itself when Intl doesn't know it.
+ */
+export function displayName(type: 'region' | 'language', code: string, lang: string): string {
+  try {
+    const key = `${type}|${lang}`;
+    let f = displayNames.get(key);
+    if (!f) displayNames.set(key, (f = new Intl.DisplayNames([lang], { type })));
+    return f.of(code) ?? code;
+  } catch {
+    return code;
+  }
+}
+
 /** "Cover, Narrator, and ASIN": a list joined the language's way. */
 export function formatList(items: readonly string[], lang: string): string {
   return listFormat(lang).format(items);
@@ -135,8 +152,14 @@ export function formatClock(seconds: number, withHours = seconds >= 3600): strin
   return withHours || h > 0 ? `${h}:${String(m).padStart(2, '0')}:${sec}` : `${m}:${sec}`;
 }
 
-/** A translate function (i18next's `t`, or a stub in tests). */
-type Translate = (key: string, opts: Record<string, unknown>) => string;
+/**
+ * A translate function (i18next's `t`, or a stub in tests). Its values are
+ * either given or left out, never `undefined`: i18next 27's `t` takes no
+ * `undefined` options, so a `(key, opts?)` type would not accept it.
+ */
+export type Translate = (
+  ...args: [key: string] | [key: string, opts: Record<string, unknown>]
+) => string;
 
 /**
  * A series position as written: "2", or for a range (an omnibus, `end` above
@@ -243,6 +266,20 @@ export function formatClockTime(iso: string, lang: string): string {
   if (!f) {
     f = new Intl.DateTimeFormat(lang, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
     clockFormats.set(lang, f);
+  }
+  return f.format(t);
+}
+
+const hourMinuteFormats = new Map<string, Intl.DateTimeFormat>();
+
+/** A time of day to the minute ("2:20 PM"), for a time later today. "" if unparsable. */
+export function formatHourMinute(iso: string, lang: string): string {
+  const t = Date.parse(iso);
+  if (Number.isNaN(t)) return '';
+  let f = hourMinuteFormats.get(lang);
+  if (!f) {
+    f = new Intl.DateTimeFormat(lang, { hour: 'numeric', minute: '2-digit' });
+    hourMinuteFormats.set(lang, f);
   }
   return f.format(t);
 }

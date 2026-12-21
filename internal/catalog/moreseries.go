@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -148,6 +149,15 @@ func (b *Book) AllSeries() []SeriesRef {
 	return SeriesList(b.mainSeries(), "")
 }
 
+// SeriesNames is the names of every series the book is in, its main one first.
+func (b *Book) SeriesNames() []string {
+	var names []string
+	for _, s := range b.AllSeries() {
+		names = append(names, s.Name)
+	}
+	return names
+}
+
 // mainSeries is the book's main series with its position (Name "" for none).
 func (b *Book) mainSeries() SeriesRef {
 	return SeriesRef{Name: b.Series, Position: b.SeriesIndex, PositionEnd: b.SeriesIndexEnd}
@@ -286,8 +296,15 @@ func seriesOrderKeys(name string) []sortKey {
 	}
 }
 
-// sqlQuote is s as an SQL string literal.
-func sqlQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
+// sqlQuote is s as an SQL string literal. A string holding a NUL, which ends
+// SQL text early (an "unrecognized token" error: a series name of none but a
+// NUL keys to itself), is its bytes as a blob cast to text, the same value.
+func sqlQuote(s string) string {
+	if strings.IndexByte(s, 0) >= 0 {
+		return "CAST(X'" + hex.EncodeToString([]byte(s)) + "' AS TEXT)"
+	}
+	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+}
 
 // ftsSeries is the full-text index's series text: every series name, a line each.
 func ftsSeries(series, more string) string {

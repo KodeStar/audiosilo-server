@@ -268,7 +268,8 @@ func (c *Catalog) IssueCounts(ctx context.Context, kinds []string) ([]IssueCount
 // DuplicateGroup is a set of books that look like the same book in one library,
 // or with across (?across=1) a direct pair from two (each copy's AdminBook names
 // its library).
-// Books[0] is the copy worth keeping (format, single file, bitrate, listeners),
+// Books[0] is the copy worth keeping (format, single file, bitrate, more
+// chapters between bitrates a rounding apart, then listeners: betterCopy),
 // except under dupIDLengthDiffers, where the order says nothing about which to keep.
 type DuplicateGroup struct {
 	// Reason is the strongest claim the group's joins support (dupSet.reason): one
@@ -360,6 +361,7 @@ type dupRow struct {
 	duration                           float64
 	size                               int64
 	files, listeners                   int
+	chapters                           int // the indexed chapters (betterCopy)
 	// legacyIgnore is the book's pre-0092 duplicate flag: "duplicate" while
 	// still unmapped, "duplicate_mapped" once MapLegacyDuplicateIgnores placed
 	// it, "" for none. MIN prefers the unmapped one when a book has both.
@@ -458,10 +460,10 @@ func findDuplicateSets(ctx context.Context, db rowQuerier, libraryID int64, acro
 	}
 	rows, err := queryRows(ctx, db, func(rows *sql.Rows, r *dupRow) error {
 		return rows.Scan(&r.id, &r.libraryID, &r.path, &r.title, &r.author, &r.narrator, &r.asin,
-			&r.isbn, &r.hash, &r.format, &r.duration, &r.size, &r.files, &r.listeners, &r.legacyIgnore)
+			&r.isbn, &r.hash, &r.format, &r.duration, &r.size, &r.files, &r.listeners, &r.chapters, &r.legacyIgnore)
 	}, `SELECT b.id, b.library_id, b.rel_path, b.title, b.author, b.narrator, b.asin, b.isbn,
 	           b.content_hash, b.format, b.duration, b.size, MAX(1, COALESCE(bf.n, 0)),
-	           COALESCE(p.n, 0), COALESCE((SELECT MIN(ii.kind) FROM issue_ignores ii WHERE
+	           COALESCE(p.n, 0), `+chapterCountExpr+`, COALESCE((SELECT MIN(ii.kind) FROM issue_ignores ii WHERE
 	               ii.library_id=b.library_id AND ii.path=b.rel_path AND ii.kind IN ('duplicate','duplicate_mapped')), '')
 	      FROM books b
 	      LEFT JOIN (SELECT book_id, COUNT(*) AS n FROM book_files GROUP BY book_id) bf ON bf.book_id = b.id
@@ -587,12 +589,28 @@ func findDuplicateSets(ctx context.Context, db rowQuerier, libraryID int64, acro
 }
 
 // betterCopy reports whether a is the copy worth keeping over b: betterQuality,
-// then the one people listen to.
+// except that more chapters (easier to navigate, server#673; kept out of
+// betterQuality, which the cross-library dedup shares) win between copies of
+// one format tier (formatTier: an m4b and an m4a are one) and file shape
+// whose bitrates round to the same kbps (sameKbps: a few bytes of tags or
+// chapter marks apart, no difference anyone hears), then the one people
+// listen to.
 func betterCopy(a, b dupRow) bool {
-	if better, ok := betterQuality(a.quality(), a.files, b.quality(), b.files); ok {
+	qa, qb := a.quality(), b.quality()
+	if a.chapters != b.chapters && formatTier(qa.Format) == formatTier(qb.Format) &&
+		(a.files <= 1) == (b.files <= 1) && sameKbps(qa, qb) {
+		return a.chapters > b.chapters
+	}
+	if better, ok := betterQuality(qa, a.files, qb, b.files); ok {
 		return better
 	}
 	return a.listeners > b.listeners
+}
+
+// sameKbps reports whether two copies' bitrates round to the same whole kbps
+// (bitrate is bytes a second, or the size when the length is unknown).
+func sameKbps(a, b Book) bool {
+	return math.Round(bitrate(a)*8/1000) == math.Round(bitrate(b)*8/1000)
 }
 
 // DuplicatePage returns a page of the groups of copies (duplicateSets) with each

@@ -8,7 +8,6 @@ import (
 	"html"
 	"io"
 	"io/fs"
-	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -167,7 +166,7 @@ func readRegularFileInfo(root, path string, limit int, notRegular, tooLarge erro
 
 // retrySwap runs read, once more when the file was replaced while being opened
 // (ErrReplacedWhileOpening). A second replacement in a row is the answer.
-func retrySwap(read func() ([]byte, fs.FileInfo, error)) ([]byte, fs.FileInfo, error) {
+func retrySwap[T any](read func() (T, fs.FileInfo, error)) (T, fs.FileInfo, error) {
 	data, info, err := read()
 	if errors.Is(err, ErrReplacedWhileOpening) {
 		data, info, err = read()
@@ -177,27 +176,11 @@ func retrySwap(read func() ([]byte, fs.FileInfo, error)) ([]byte, fs.FileInfo, e
 
 // readRegularFileOnce is one try of readRegularFileInfo.
 func readRegularFileOnce(root, path string, limit int, notRegular, tooLarge error) ([]byte, fs.FileInfo, error) {
-	info, err := LstatBelow(root, path)
-	if err != nil {
-		return nil, nil, err
-	}
-	if !info.Mode().IsRegular() {
-		return nil, nil, notRegular
-	}
-	f, err := OpenBelow(root, path)
+	f, opened, err := openRegularOnce(root, path, notRegular)
 	if err != nil {
 		return nil, nil, err
 	}
 	defer f.Close()
-	opened, err := f.Stat()
-	if err != nil {
-		return nil, nil, err
-	}
-	if !os.SameFile(info, opened) {
-		// Replaced between the two looks (a new version renamed into place, or a
-		// link): the next read sees what is there then.
-		return nil, nil, fmt.Errorf("%s: %w", path, ErrReplacedWhileOpening)
-	}
 	data, err := io.ReadAll(io.LimitReader(f, int64(limit)+1))
 	if err != nil {
 		return nil, nil, err

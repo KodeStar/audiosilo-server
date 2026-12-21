@@ -5,11 +5,13 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"image"
 	"image/color"
 	"image/jpeg"
 	"image/png"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -125,6 +127,76 @@ func TestCoverSizeThumbnail(t *testing.T) {
 	resp, body = e.do(t, "GET", coverURL(libID, "Sidecar", ""), adminTok, "")
 	if w, h := jpegSize(t, body); resp.StatusCode != http.StatusOK || w != 800 || h != 800 {
 		t.Fatalf("full cover = %d %dx%d, want 200 800x800", resp.StatusCode, w, h)
+	}
+}
+
+// TestCoverOfFoldersAddedAfterTheirListing: book folders added one after
+// another beside a folder whose listing the server keeps (a.listed, read for
+// the previous one's on-demand index) are each indexed on demand by the first
+// cover asked of them, a thumbnail or the full art: every one 200, not just
+// the first (server#715). What isn't a book folder inside the library stays a
+// 404 indexing nothing: a new folder with no audio, a link to a book outside
+// the root, and a path that climbs out of it.
+func TestCoverOfFoldersAddedAfterTheirListing(t *testing.T) {
+	t.Parallel()
+	e := newTestEnv(t)
+	adminTok, _, _ := adminAndMember(t, e)
+	ctx := context.Background()
+	root, outside := t.TempDir(), t.TempDir()
+	lib, err := e.cat.CreateLibrary(ctx, catalog.Library{Name: "Main", Root: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	addBook := func(dir string) {
+		t.Helper()
+		writeTree(t, dir, "book.m4b")
+		if err := os.WriteFile(filepath.Join(dir, "cover.jpg"), testImage(t, 400, 400, false), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, c := range []struct{ rel, size string }{
+		{"New Author 1/New Book", "320"},
+		{"New Author 2/New Book", "320"},
+		{"New Author 3/New Book", "320"},
+		{"New Author 1/Extra", "320"},
+		{"New Author 1/Extra 2", "320"},
+		{"New Author 4/New Book", ""},
+		{"New Author 1/Extra 3", ""},
+	} {
+		addBook(filepath.Join(root, filepath.FromSlash(c.rel)))
+		resp, body := e.do(t, "GET", coverURL(lib.ID, c.rel, c.size), adminTok, "")
+		if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "image/jpeg" {
+			t.Fatalf("new folder %d %q, size %q, asked first = %d %s, want 200 image/jpeg", i+1, c.rel, c.size,
+				resp.StatusCode, body)
+		}
+		if _, err := e.cat.GetBookByPath(ctx, lib.ID, c.rel); err != nil {
+			t.Fatalf("%q not indexed on demand: %v", c.rel, err)
+		}
+	}
+
+	writeTree(t, root, "New Author 1/Notes/readme.txt")
+	addBook(filepath.Join(outside, "Away"))
+	// notFound: the climb out of the root may be refused before any lookup,
+	// any 4xx; the others are a 404.
+	type deniedPath struct {
+		rel      string
+		notFound bool
+	}
+	denied := []deniedPath{{"New Author 1/Notes", true}, {"../" + filepath.Base(outside) + "/Away", false}}
+	if err := os.Symlink(filepath.Join(outside, "Away"), filepath.Join(root, "New Author 1", "Linked")); err == nil {
+		denied = append(denied, deniedPath{"New Author 1/Linked", true})
+	}
+	for _, d := range denied {
+		for _, size := range []string{"320", ""} {
+			if resp, body := e.do(t, "GET", coverURL(lib.ID, d.rel, size), adminTok, ""); resp.StatusCode/100 != 4 {
+				t.Errorf("%q size %q = %d %s, want a 4xx", d.rel, size, resp.StatusCode, body)
+			} else if d.notFound && resp.StatusCode != http.StatusNotFound {
+				t.Errorf("%q size %q = %d %s, want 404", d.rel, size, resp.StatusCode, body)
+			}
+		}
+		if _, err := e.cat.GetBookByPath(ctx, lib.ID, d.rel); !errors.Is(err, catalog.ErrNotFound) {
+			t.Errorf("%q indexed: %v, want no book", d.rel, err)
+		}
 	}
 }
 
@@ -452,5 +524,98 @@ func TestServerInfoCoverSizes(t *testing.T) {
 	_, body := e.do(t, "GET", "/api/v1/server", "", "")
 	if !strings.Contains(body, `"cover_sizes":true`) {
 		t.Fatalf("server info lacks cover_sizes: %s", body)
+	}
+}
+
+// The cover's bytes outlive the request timeout, but its lookups don't
+// (boundLookup). With the one writer held, a book indexed on demand is
+// answered at once, on the full cover and on a thumbnail, instead of waiting
+// for as long as the writer is held: the on-demand read's wait cap ends it
+// (lookCtx, flightWaitMargin ahead of the bound, 503 share_not_answering).
+// Within the bound, the book is indexed and its cover served and revalidated.
+// A bound that has run out before serveBookCover's lookups start (as the
+// route's scope lookup leaves it when that one used it up) is the 503 of any
+// timed-out lookup (the OPDS cover shares it; the route's scope lookup is
+// TestCoverScopeLookupBounded's).
+//
+// The requests are served in process from this goroutine, so the short
+// time-out is set only after the warm-up (annServe), with no request reading
+// it meanwhile, as in TestEbookLookupBounded.
+func TestCoverLookupBounded(t *testing.T) {
+	t.Parallel()
+	e := newEbookEnv(t)
+	serve := e.annServe(t)
+	if err := os.WriteFile(filepath.Join(e.root, filepath.FromSlash(ebookBook), "cover.jpg"), testImage(t, 64, 64, false), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.cat.DeleteBookAt(context.Background(), e.lib.ID, ebookBook); err != nil {
+		t.Fatal(err)
+	}
+	full, thumb := coverURL(e.lib.ID, ebookBook, ""), coverURL(e.lib.ID, ebookBook, "160")
+	e.api.timeoutDur = 300 * time.Millisecond
+	release := holdWriter(t, e.db)
+	for _, p := range []string{full, thumb} {
+		if w := answerWithin(t, serve, p); w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), codeShareNotAnswering) {
+			t.Fatalf("GET %s with the writer held = %d %s, want a 503 %s", p, w.Code, w.Body, codeShareNotAnswering)
+		}
+	}
+	release()
+
+	e.api.timeoutDur = requestTimeout
+	// The full sidecar is served from its file (Last-Modified), a thumbnail
+	// by its ETag.
+	for _, c := range []struct{ path, validator, condition string }{
+		{full, "Last-Modified", "If-Modified-Since"}, {thumb, "ETag", "If-None-Match"},
+	} {
+		w := serve(c.path)
+		v := w.Header().Get(c.validator)
+		if w.Code != http.StatusOK || v == "" {
+			t.Fatalf("GET %s within the bound = %d (%s %q), want 200 with it", c.path, w.Code, c.validator, v)
+		}
+		if w = serve(c.path, c.condition, v); w.Code != http.StatusNotModified {
+			t.Fatalf("GET %s revalidated = %d, want 304", c.path, w.Code)
+		}
+	}
+
+	// The book is indexed now: every lookup left is one the bound reaches.
+	e.api.timeoutDur = time.Nanosecond
+	for _, p := range []string{full, thumb} {
+		w, r := httptest.NewRecorder(), httptest.NewRequest("GET", p, nil)
+		lr, cancel := e.api.boundLookup(r)
+		e.api.serveBookCover(w, r, lr, e.lib, ebookBook, catalog.Scope{LibraryID: e.lib.ID, AllowAll: true})
+		cancel()
+		if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), `"request timed out"`) {
+			t.Errorf("serveBookCover %s past the bound = %d %.80q, want the timed-out 503", p, w.Code, w.Body)
+		}
+	}
+}
+
+// The cover route's lookups share one bound (handleCover): past it the scope
+// lookup is the timed-out 503, and so is a podcast library's show read
+// (servePodcastCover) when the scope lookup left none of it.
+// Served in process, as TestCoverLookupBounded's requests are.
+func TestCoverScopeLookupBounded(t *testing.T) {
+	t.Parallel()
+	b, _, f := podcastEnv(t, false)
+	b.api.timeoutDur = time.Nanosecond
+	r := httptest.NewRequest("GET", bookURL(b.lib.ID, "cover", f.Episodes[0].Path), nil)
+	r.Header.Set("Authorization", "Bearer "+b.adminTok)
+	for k, v := range podcastHeaders() {
+		r.Header.Set(k, v)
+	}
+	w := httptest.NewRecorder()
+	b.srv.Config.Handler.ServeHTTP(w, r)
+	if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), `"request timed out"`) {
+		t.Fatalf("an episode's cover past the bound = %d %s, want the timed-out 503", w.Code, w.Body)
+	}
+
+	r = httptest.NewRequest("GET", bookURL(b.lib.ID, "cover", f.Episodes[0].Path), nil)
+	r = r.WithContext(withCredential(r.Context(), &auth.User{ID: b.adminID, Role: auth.RoleAdmin}, auth.Credential{}))
+	lr, cancel := b.api.boundLookup(r)
+	defer cancel()
+	w = httptest.NewRecorder()
+	b.api.servePodcastCover(w, r, lr, b.lib, f.Episodes[0].Path)
+	if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), `"request timed out"`) {
+		t.Fatalf("an episode's show read past the bound = %d %s, want the timed-out 503", w.Code, w.Body)
 	}
 }

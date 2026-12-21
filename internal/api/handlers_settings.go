@@ -132,7 +132,29 @@ func (a *API) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not save settings")
 		return
 	}
+	if next.Metadata.AutoMatch != cur.Metadata.AutoMatch {
+		// Save and publish one switch change under settingsMu. Complete the
+		// cursor write even when the client disconnects after the file was saved.
+		ctx := context.WithoutCancel(r.Context())
+		if next.Metadata.AutoMatch {
+			err = a.autoMatch.SwitchedOn(ctx)
+		} else {
+			err = a.autoMatch.SwitchedOff(ctx)
+		}
+		if err != nil {
+			if restoreErr := cur.Save(); restoreErr != nil {
+				a.log.Error("restore settings failed", "err", restoreErr)
+			}
+			a.writeCatalogError(w, err, "prime automatic matching", "could not save settings")
+			return
+		}
+	}
 	a.live.Store(newLiveConfig(next, a.boot))
+	if next.Metadata.Enabled != cur.Metadata.Enabled {
+		a.autoMatch.MetadataChanged(next.Metadata.Enabled)
+	} else if next.Metadata.AutoMatch != cur.Metadata.AutoMatch {
+		a.autoMatch.Kick()
+	}
 	// A module turned on starts its background work, one turned off stops
 	// (without waiting for it), now that the live config says so.
 	a.syncModules()
@@ -142,10 +164,15 @@ func (a *API) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	if a.rt.Backups != nil && next.Backups != cur.Backups {
 		a.rt.Backups.SetSettings(next.Backups.Schedule, next.Backups.Keep)
 	}
+	metadataOn := next.Metadata.Enabled && !cur.Metadata.Enabled
 	// Metadata back on: the mirror's runner sleeps a minute between looks while
-	// it is off, so wake it now for a check that came due meanwhile.
-	if a.mirror != nil && next.Metadata.Enabled && !cur.Metadata.Enabled {
+	// it is off, so wake it now for a check that came due meanwhile, and the
+	// chapter checks pass at once rather than at their next interval.
+	if a.mirror != nil && metadataOn {
 		a.mirror.Wake()
+	}
+	if a.chapterChecks != nil && metadataOn {
+		a.chapterChecks.Kick()
 	}
 	// Upcoming releases switched on (or metadata back on): run soon when no
 	// run has succeeded for a day.
@@ -156,7 +183,7 @@ func (a *API) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	// Metadata back on, the job switched on or not: a light run resolves the
 	// works of the books indexed or retagged meanwhile (their other recordings
 	// and /next ride on them, server#412) rather than up to a day later.
-	if a.kickUpcoming != nil && next.Metadata.Enabled && !cur.Metadata.Enabled {
+	if a.kickUpcoming != nil && metadataOn {
 		a.kickUpcoming()
 	}
 	// The unknown-ASIN report switched on (or metadata back on): run now unless

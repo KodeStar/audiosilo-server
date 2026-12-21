@@ -217,7 +217,11 @@ describe('the folder step', () => {
         {
           'POST /admin/setup/preview': {
             status: 404,
-            body: { error: 'folder not found or not readable', code: 'folder_unreadable' },
+            body: {
+              error: 'folder not found or not readable',
+              code: 'folder_unreadable',
+              folder_access: { server_user: '1000:1000', owner: '1026:100' },
+            },
           },
         },
       ),
@@ -230,6 +234,9 @@ describe('the folder step', () => {
       await screen.findByText(
         /\/Users\/me\/Audiobooks isn't there, isn't a folder, or the server can't read it\. In Docker/,
       ),
+    ).toBeVisible();
+    expect(
+      screen.getByText(/The server runs as 1000:1000. The folder belongs to 1026:100/),
     ).toBeVisible();
     // Nothing to name until a folder is found (ADMIN-06).
     expect(screen.queryByLabelText('Library name')).not.toBeInTheDocument();
@@ -553,6 +560,52 @@ describe('a folder chosen in another browser (ADMIN-02)', () => {
 });
 
 describe('the metadata step', () => {
+  it.each([true, false])(
+    'reads the saved match-on-add switch (%s) and saves the change on Continue',
+    async (initial) => {
+      const state = settingsWithMetadata({ auto_match: initial });
+      const calls = mockFetch(
+        flowRoutes(
+          {},
+          {
+            'GET /admin/settings': { body: state },
+            'PATCH /admin/settings': { body: settingsWithMetadata({ auto_match: !initial }) },
+          },
+        ),
+      );
+      renderApp('/setup?step=metadata');
+      const toggle = await screen.findByRole('switch', {
+        name: 'Match new books when they are added',
+      });
+      expect(toggle).toHaveAttribute('aria-checked', String(initial));
+      const user = userEvent.setup();
+      await user.click(toggle);
+      expect(sent(calls, 'PATCH', '/admin/settings')).toEqual([]);
+      await user.click(screen.getByRole('button', { name: 'Continue' }));
+      await screen.findByRole('heading', { name: 'How will people reach the server?' });
+      expect(sent(calls, 'PATCH', '/admin/settings')).toEqual([
+        { metadata: { auto_match: !initial } },
+      ]);
+    },
+  );
+
+  it('honours the environment lock for matching on add', async () => {
+    const state = settingsWithMetadata(
+      { auto_match: true },
+      { 'metadata.auto_match': 'AUDIOSILO_METADATA_AUTO_MATCH' },
+    );
+    const calls = mockFetch(flowRoutes({}, { 'GET /admin/settings': { body: state } }));
+    renderApp('/setup?step=metadata');
+    const toggle = await screen.findByRole('switch', {
+      name: 'Match new books when they are added',
+    });
+    expect(toggle).toBeChecked();
+    expect(toggle).toHaveAttribute('aria-disabled', 'true');
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Continue' }));
+    await screen.findByRole('heading', { name: 'How will people reach the server?' });
+    expect(sent(calls, 'PATCH', '/admin/settings')).toEqual([]);
+  });
+
   it('leaves the switch as saved when the service is not configured', async () => {
     const off = settingsWith();
     off.metadata = { ...off.metadata, enabled: true, available: false };
@@ -666,6 +719,43 @@ describe('the reach step', () => {
     expect(await screen.findByRole('button', { name: 'Use as the public address' })).toBeVisible();
     expect(screen.queryByRole('button', { name: 'Use as the home address' })).toBeNull();
   });
+
+  it.each([
+    [true, /trusted reverse proxy doing HTTPS in front/, /put a reverse proxy with HTTPS in front/],
+    [
+      false,
+      /put a reverse proxy with HTTPS in front/,
+      /trusted reverse proxy doing HTTPS in front/,
+    ],
+  ])(
+    'with HTTPS off, says a trusted HTTPS proxy is in front only when there is one (trusted %s)',
+    async (trusted, shown, hidden) => {
+      mockFetch(
+        flowRoutes(
+          {},
+          {
+            'GET /admin/settings': {
+              body: settingsWith({ network: { ...settingsWith().network, tls_mode: 'off' } }),
+            },
+          },
+          {
+            request: {
+              host: 'books.example.com',
+              // The server reports https only for a trusted proxy that says so.
+              scheme: trusted ? 'https' : 'http',
+              proxied: true,
+              peer: '172.18.0.2',
+              peer_trusted: trusted,
+            },
+          },
+        ),
+      );
+      browseAt('https://books.example.com/admin/setup');
+      renderApp('/setup?step=reach');
+      expect(await screen.findByText(shown)).toBeVisible();
+      expect(screen.queryByText(hidden)).toBeNull();
+    },
+  );
 
   it('offers an untrusted reverse proxy for trusted proxies', async () => {
     const calls = mockFetch(

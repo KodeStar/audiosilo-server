@@ -193,7 +193,7 @@ func TestAttachmentsReadThroughTheRootAfterASwap(t *testing.T) {
 // TestReadalongMapReadThroughTheRootAfterASwap (security): a book's
 // .audiosilo folder swapped for a link out of the library after
 // ReadReadalongMap looked at it is never read through. Allowed: the map
-// before the swap. Not parallel: it swaps readalongLstat.
+// before the swap. Not parallel: it swaps attachmentsLstat.
 func TestReadalongMapReadThroughTheRootAfterASwap(t *testing.T) {
 	e := newBelowEnv(t)
 	body, out := testReadalong(strings.Repeat("a", 64)), testReadalong(strings.Repeat("b", 64))
@@ -202,9 +202,9 @@ func TestReadalongMapReadThroughTheRootAfterASwap(t *testing.T) {
 	if data, _, err := ReadReadalongMap(*e.lib, "Author/Book", true); err != nil || string(data) != body {
 		t.Fatalf("before the swap: %q, %v; want the book's map", data, err)
 	}
-	was := readalongLstat
-	t.Cleanup(func() { readalongLstat = was })
-	readalongLstat = func(root, p string) (fs.FileInfo, error) {
+	was := attachmentsLstat
+	t.Cleanup(func() { attachmentsLstat = was })
+	attachmentsLstat = func(root, p string) (fs.FileInfo, error) {
 		info, err := was(root, p)
 		swapForLink(t, p, filepath.Join(e.outside, ".audiosilo"))
 		return info, err

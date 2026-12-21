@@ -20,6 +20,24 @@ func TestSeriesKey(t *testing.T) {
 	}
 }
 
+func TestLooseSeriesKey(t *testing.T) {
+	t.Parallel()
+	for in, want := range map[string]string{
+		"The Primal Hunter":       "primalhunter",
+		" Primal Hunter Series ":  "primalhunter",
+		"the primal hunter!":      "primalhunter",
+		"Primal Hunter Chronicle": "primalhunterchronicle",
+		"Theology":                "theology",
+		"The Series":              "series",
+		"The Метро 2033 Series":   "метро2033", // every script's letters, not the 2033 alone
+		"!!":                      "",
+	} {
+		if got := LooseSeriesKey(in); got != want {
+			t.Errorf("LooseSeriesKey(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestSameSeries(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

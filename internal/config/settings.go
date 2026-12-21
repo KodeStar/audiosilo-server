@@ -76,6 +76,8 @@ var fields = []field{
 
 	{key: "metadata.enabled", env: "AUDIOSILO_METADATA_ENABLED", setting: "metadata.enabled",
 		ptr: func(c *Config) any { return &c.Metadata.Enabled }},
+	{key: "metadata.auto_match", env: "AUDIOSILO_METADATA_AUTO_MATCH", setting: "metadata.auto_match",
+		ptr: func(c *Config) any { return &c.Metadata.AutoMatch }},
 	{key: "metadata.base_url", env: "AUDIOSILO_METADATA_BASE_URL", setting: "metadata.base_url", restart: true,
 		ptr: func(c *Config) any { return &c.Metadata.BaseURL }, fix: fixBaseURL},
 	{key: "metadata.region", env: "AUDIOSILO_METADATA_REGION", setting: "metadata.region",

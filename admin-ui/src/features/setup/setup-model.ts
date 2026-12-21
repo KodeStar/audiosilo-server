@@ -16,6 +16,7 @@ import {
   type SetupRequest,
   type SetupState,
   type SetupStepId,
+  type TLSMode,
 } from '@/api/types';
 import { lockOf, sectionPatch, type SettingId } from '@/features/settings/settings-model';
 import { isBookLibrary } from '@/lib/library-kind';
@@ -282,6 +283,19 @@ export function mergePatches(...patches: (SettingsPatch | undefined)[]): Setting
 /** The address the server saw this request at ("http://nas:8080"). */
 export function seenAs(req: SetupRequest): string {
   return `${req.scheme}://${req.host}`;
+}
+
+/**
+ * Which note the HTTPS card shows for phones: the TLS mode's, except that with
+ * HTTPS off an https scheme on a proxied request from a trusted peer is that
+ * proxy's report (the server's clientScheme, which the invite links and QR
+ * codes follow): then one is already in front. The proxied and trusted checks
+ * keep a direct TLS request out while a switch to off waits for a restart.
+ */
+export function phonesNote(tlsMode: TLSMode, req: SetupRequest): TLSMode | 'offProxied' {
+  return tlsMode === 'off' && req.proxied && req.peer_trusted && req.scheme === 'https'
+    ? 'offProxied'
+    : tlsMode;
 }
 
 /** The server saw another address than the browser shows: something in between rewrote it. */

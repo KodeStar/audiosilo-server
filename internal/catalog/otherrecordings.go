@@ -49,7 +49,7 @@ func (c *Catalog) OtherRecordings(ctx context.Context, scopes []Scope, book *Boo
 	out := []Book{}
 	for len(out) < MaxOtherRecordings && rows.Next() {
 		var b Book
-		if err := scanBookRow(rows, &b); err != nil {
+		if err := scanBookInto(ctx, rows, &b); err != nil {
 			return nil, err
 		}
 		if !seen.Seen(b.ASIN, b.ISBN) {
@@ -143,7 +143,7 @@ func (c *Catalog) WorkBooks(ctx context.Context, scopes []Scope, works []string)
 		return nil, nil
 	}
 	q, args := workBooksQuery(scopes, works)
-	return queryRows(ctx, c.db, scanBookRow, q, args...)
+	return queryRows(ctx, c.db, bookRows(ctx), q, args...)
 }
 
 // workBooksQuery is WorkBooks' query, and its args: workBooksFrom's books

@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { History, KeyRound, Search, Server } from 'lucide-react';
-import { useAudit, useUsers } from '@/api/hooks';
+import { useAudit, useLibraryNames, useUsers } from '@/api/hooks';
 import type { AuditEvent, AuditFilter } from '@/api/types';
 import { EmptyState } from '@/components/empty-state';
 import { Monogram } from '@/components/monogram';
@@ -26,6 +26,8 @@ export function AuditPage() {
   const [actor, setActor] = useState('');
   const [search, setSearch] = useState('');
   const q = useDebounced(search.trim(), 300);
+  // A library a detail names by id reads as its name (a deleted one as its id).
+  const libraryNames = useLibraryNames();
   const filter = useMemo<AuditFilter>(
     () => ({
       area: area || undefined,
@@ -109,7 +111,7 @@ export function AuditPage() {
         >
           <ol className="flex flex-col divide-y">
             {events.map((e) => (
-              <AuditRow key={e.id} event={e} />
+              <AuditRow key={e.id} event={e} libraryNames={libraryNames} />
             ))}
           </ol>
           {audit.hasNextPage ? (
@@ -130,13 +132,20 @@ export function AuditPage() {
   );
 }
 
-function AuditRow({ event: e }: { event: AuditEvent }) {
+function AuditRow({
+  event: e,
+  libraryNames,
+}: {
+  event: AuditEvent;
+  libraryNames: Record<number, string>;
+}) {
   const { t, i18n } = useTranslation();
   const lang = i18n.resolvedLanguage ?? 'en';
   const lines = detailLines(e, t, {
     number: (n) => formatNumber(n, lang),
     date: (iso) => formatDateTime(iso, lang),
     duration: (seconds) => formatDuration(seconds, lang),
+    library: (id) => libraryNames[id],
   });
   const system = e.via === 'system';
   return (

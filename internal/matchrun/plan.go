@@ -253,7 +253,7 @@ var yearRE = regexp.MustCompile(`^\d{4}`)
 // offered (a match candidate carries none).
 func Propose(c *meta.MatchCandidate, rec *meta.MatchRecording) catalog.MatchProposal {
 	p := catalog.MatchProposal{
-		WorkID: c.WorkID, Title: c.Title, Authors: joinNames(c.Authors), WebURL: c.WebURL,
+		WorkID: c.WorkID, Title: c.Title, AlternateTitles: c.AlternateTitles, Authors: joinNames(c.Authors), WebURL: c.WebURL,
 		CoverURL: c.CoverURL, Values: map[string]string{},
 	}
 	published := c.FirstPublished
@@ -339,8 +339,8 @@ func (w Writes) after(st *catalog.MatchState, field string) string {
 // tidy it (tidyTitle). Never: a value the book already has, an admin's own edit,
 // a series position for a series the book won't have, or a cover over any the
 // book has. Every scope records p's work and recording as the book's community
-// match when that is not the one it has (a refresh only heals one: planRefresh;
-// see planFor).
+// match when that is not the one it has. An on-add refresh records a first
+// match this way. An admin refresh can heal an existing match (planRefresh).
 func Plan(scope string, st *catalog.MatchState, p catalog.MatchProposal) Writes {
 	w, _ := planBook(scope, st, p)
 	return w
@@ -348,8 +348,13 @@ func Plan(scope string, st *catalog.MatchState, p catalog.MatchProposal) Writes 
 
 func planBook(scope string, st *catalog.MatchState, p catalog.MatchProposal) (Writes, seriesOffer) {
 	w := Writes{Set: map[string]string{}}
+	keepTitle := isAlternateTitle(st.Fields[catalog.FieldTitle].Value, p.AlternateTitles)
 	for _, field := range catalog.OverrideFields {
 		switch field {
+		case catalog.FieldTitle:
+			if !keepTitle {
+				plan(scope, field, p.Values[field], st.Fields[field], w.Set)
+			}
 		case catalog.FieldSeries, catalog.FieldSeriesIndex, catalog.FieldMoreSeries:
 			// planSeries: which of the work's series is offered as the main one
 			// depends on the book's own.
@@ -360,7 +365,7 @@ func planBook(scope string, st *catalog.MatchState, p catalog.MatchProposal) (Wr
 	series := planSeries(scope, st, p, &w)
 	// Fill also tidies a title the files clutter (tidyTitle): the community's
 	// title is the book's, less the series and "Book 2 (Unabridged)".
-	if scope == ScopeFill {
+	if scope == ScopeFill && !keepTitle {
 		if t := tidyTitle(st, p); t != "" {
 			w.Set[catalog.FieldTitle] = t
 		}
@@ -373,6 +378,26 @@ func planBook(scope string, st *catalog.MatchState, p catalog.MatchProposal) (Wr
 			OfferedASIN: p.Values[catalog.FieldASIN], OfferedISBN: p.Values[catalog.FieldISBN]}
 	}
 	return w, series
+}
+
+// Keep an explicitly catalogued alternate title, including common format labels.
+// A mere prefix is not enough: it could be a different book or sequel.
+func isAlternateTitle(title string, alternates []string) bool {
+	if len(alternates) == 0 {
+		return false
+	}
+	words := titleWords(title)
+	for _, alt := range alternates {
+		base := titleWords(alt)
+		if len(base) == 0 || len(base) > len(words) || !slices.Equal(words[:len(base)], base) {
+			continue
+		}
+		switch strings.Join(words[len(base):], " ") {
+		case "", "full cast edition", "full cast edition dolby atmos", "unabridged":
+			return true
+		}
+	}
+	return false
 }
 
 // plan puts the community's value for field (theirs) in set when the scope takes
@@ -512,6 +537,18 @@ func planFor(mode, scope string, st *catalog.MatchState, it *catalog.MatchRunIte
 		}
 		return w
 	case catalog.MatchModeRefresh:
+		if p.Arrival != nil {
+			if it.Detail == DetailCoverPending {
+				// The first apply recorded this match before its cover stopped.
+				sameIDs := st.ArrivalIdentifiers == *p.Arrival
+				sameMatch := st.Anchor.WorkID == p.WorkID && st.Anchor.RecordingID == p.RecordingID
+				return Writes{Cover: sameIDs && sameMatch && st.CoverMissing && p.CoverURL != ""}
+			}
+			if st.Anchor.WorkID != "" || st.ArrivalIdentifiers != *p.Arrival {
+				return Writes{}
+			}
+			return Plan(scope, st, p)
+		}
 		foundBy, missed := splitFallback(p.FoundBy)
 		if missed != "" && (hasEditedIdentifier(st) || missed != fallbackIdentifiers(st.Fields[catalog.FieldASIN].Value, st.Fields[catalog.FieldISBN].Value)) {
 			return Writes{}

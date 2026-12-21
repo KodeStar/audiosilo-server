@@ -8,13 +8,18 @@ import { QueryError } from '@/components/query-error';
 import { SettingRow } from '@/components/setting-row';
 import { StatusText } from '@/components/status-text';
 import { Card, CardHeader } from '@/components/ui/card';
+import { ExternalTextLink } from '@/features/bridge/generate-parts';
 import { SettingBadges, SettingsForm } from './settings-form';
 import { signinLook, type SettingId } from './settings-model';
+
+/** The docs page on setting up single sign-on, linked while it is off. */
+export const SIGNIN_DOCS_URL = 'https://docs.audiosilo.app/users/admin/single-sign-on';
 
 /**
  * Settings > Sign-in: Sign in with OpenID Connect (server#235). The provider is
  * read only here (config.yaml auth.oidc or AUDIOSILO_OIDC_*, applied at a
- * restart); who may sign in and as what saves here and applies at once.
+ * restart); who may sign in and as what saves here and applies at once. While
+ * single sign-on is off, who may sign in is shown muted: it does nothing yet.
  */
 export function SigninTopic({ settings }: { settings: AdminSettings }) {
   const { t } = useTranslation();
@@ -26,6 +31,7 @@ export function SigninTopic({ settings }: { settings: AdminSettings }) {
         section="signin"
         title={t('settings.signin.who')}
         description={t('settings.signin.whoBody')}
+        muted={!settings.signin.enabled}
         fields={[
           { name: 'auto_create', kind: 'switch' },
           { name: 'allowed_group', kind: 'text', placeholder: t('settings.signin.anyone') },
@@ -64,6 +70,12 @@ function ProviderCard({ settings }: { settings: AdminSettings }) {
         title={t('settings.signin.card')}
         description={t('settings.signin.cardBody')}
       />
+      {s.enabled ? null : (
+        <p className="border-b px-5 py-3 text-[13px] text-muted-foreground">
+          {t('settings.signin.setUpFirst')}{' '}
+          <ExternalTextLink href={SIGNIN_DOCS_URL}>{t('settings.signin.docs')}</ExternalTextLink>
+        </p>
+      )}
       <div className="divide-y px-5">
         <StatusRow status={status} />
         {status.data?.redirect_uri ? (
@@ -102,7 +114,11 @@ function ProviderCard({ settings }: { settings: AdminSettings }) {
           description={t('settings.signin.secretBody')}
         >
           <span className="text-muted-foreground">
-            {s.client_secret_set ? t('settings.signin.secretSet') : t('settings.signin.secretNone')}
+            {s.client_secret_set
+              ? t('settings.signin.secretSet')
+              : s.enabled
+                ? t('settings.signin.secretNone')
+                : t('settings.signin.unset')}
           </span>
         </SettingRow>
         {fact('signin.scopes', (s.scopes ?? []).join(' '), s.scopes_default.join(' '))}

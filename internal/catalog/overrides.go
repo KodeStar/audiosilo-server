@@ -270,6 +270,10 @@ func ParseSeriesPosition(s string) (start, end float64) {
 // stale. loadLayers then takes the snapshot from the row, as migration 0016 did.
 const scannedStampKey = "@indexed_at"
 
+// probeUnsureKey belongs to a full scan without ffprobe that found no duration
+// or codec. Backfills that edit individual snapshot fields preserve it.
+const probeUnsureKey = "@probe_unsure"
+
 // scannedRevKey is the `scanned` key holding the revision of the scan's reading
 // of the names (the path baseline, metadata.DeriveFromPath, and the tags over it:
 // library's readNames) the snapshot was read with, scannedRev today. A snapshot
@@ -320,6 +324,9 @@ func revNumber(rev string) int {
 func scannedJSON(b *Book, indexedAt string) (string, error) {
 	vals := fieldsOf(b)
 	vals[scannedRevKey] = scannedRev
+	if b.ProbeUnsure {
+		vals[probeUnsureKey] = "1"
+	}
 	return encodeScanned(vals, indexedAt)
 }
 
@@ -764,9 +771,9 @@ func refreshBook(ctx context.Context, tx *sql.Tx, bookID int64, scan *Book) erro
 	// so a search finds it by any (the series= filter goes by key instead), and
 	// the genres and tags columns a label a line, so a search finds a book by its
 	// labels too (the genre= and tag= filters go by book_labels). Every column is
-	// in ftsText's form, a Chinese or Japanese character a token (writeFTSRow).
-	return writeFTSRow(ctx, tx, bookID, [6]string{v(FieldTitle), v(FieldAuthor), ftsSeries(v(FieldSeries), v(FieldMoreSeries)),
-		v(FieldNarrator), ftsLabels(v(FieldGenres)), ftsLabels(v(FieldTags))})
+	// in ftsText's form, a Chinese or Japanese character a token (searchColumns).
+	return writeFTSRow(ctx, tx, bookID, searchColumns(v(FieldTitle), v(FieldAuthor), v(FieldSeries), v(FieldMoreSeries),
+		v(FieldNarrator), v(FieldGenres), v(FieldTags)))
 }
 
 // recordScanned writes snap as book id's scanned snapshot, stamped with the
@@ -861,6 +868,16 @@ type BookEdit struct {
 	// ASIN, while that ASIN is no admin's own edit (one typed in since, the
 	// same value), else ErrMatchedSince. "" keeps the zero MatchIf's rule.
 	MatchIfASIN string
+	// MatchIfArrival permits a first match on a new book that still has these
+	// identifiers of its own. A rescan or hand match wins.
+	MatchIfArrival *ArrivalIdentifiers
+	// IfBasis, when set, writes the edit only while the book's MatchState.Basis
+	// is still this one, checked in the edit's transaction; else nothing is
+	// written and EditBook returns ErrBookChanged. The match dialog's Accept
+	// sends its proposal's, so a proposal made before another edit never writes
+	// over it (server#607). "" writes as before (a console open across an
+	// upgrade sends none).
+	IfBasis string
 	// KeepEdited leaves a field an admin edited after the match run read the
 	// book as it is: a run never plans over an admin's edit (matchrun's plan
 	// and tidyTitle), so one there now was made since (a revert of a
@@ -943,7 +960,8 @@ func (e BookEdit) normalize() (BookEdit, error) {
 // one transaction. ErrNotFound when no book is indexed at the path.
 // An Unlink returns ErrMatchRunBusy while a match run that covers the book's
 // library (or every library) is applying; an edit whose MatchIf no longer holds
-// returns ErrMatchedSince, having written nothing.
+// returns ErrMatchedSince, and one whose IfBasis no longer holds ErrBookChanged,
+// having written nothing.
 func (c *Catalog) EditBook(ctx context.Context, libraryID int64, path string, edit BookEdit) error {
 	edit, err := edit.normalize()
 	if err != nil {
@@ -1015,6 +1033,15 @@ func (c *Catalog) editTx(ctx context.Context, tx *sql.Tx, ref Ref, edit BookEdit
 		}
 		return err
 	}
+	if edit.IfBasis != "" {
+		st, err := bookMatchState(ctx, tx, ref.LibraryID, path)
+		if err != nil {
+			return err
+		}
+		if st.Basis() != edit.IfBasis {
+			return ErrBookChanged
+		}
+	}
 	editor := nullableID(edit.UserID)
 	at := Ref{LibraryID: ref.LibraryID, Path: path}
 	switch {
@@ -1067,7 +1094,16 @@ func (c *Catalog) editTx(ctx context.Context, tx *sql.Tx, ref Ref, edit BookEdit
 			}
 		}
 	default:
-		if edit.MatchIf != nil && edit.MatchIf.WorkID == "" {
+		if edit.MatchIfArrival != nil {
+			var ids ArrivalIdentifiers
+			if err := tx.QueryRowContext(ctx, `SELECT asin, isbn FROM books WHERE id = ?`, bookID).
+				Scan(&ids.ASIN, &ids.ISBN); err != nil {
+				return err
+			}
+			if ids != *edit.MatchIfArrival {
+				return ErrMatchedSince
+			}
+		} else if edit.MatchIf != nil && edit.MatchIf.WorkID == "" {
 			// Read as unmatched: the anchor write below refuses a match recorded
 			// since, this an ASIN or ISBN the book gained since, which the
 			// edit's own would replace (for MatchIfASIN, another ASIN, or that
@@ -1267,10 +1303,11 @@ func leaveEdited(ctx context.Context, tx *sql.Tx, libraryID int64, path string, 
 // so provenance, revert and undo treat them like any other; but a derived value
 // equal to what its field resolves to without an override (the scan's or the
 // folder layout's value; for series_index, only when the new main series is the
-// series that value numbers) is a revert of that field, not an edit, so swapping
-// back to a path-derived series #5 leaves series_index read off the path again
-// (unlocked, source path) rather than an edited 5, while making a listed Other #5
-// the main series of a book the path numbers Sherlock Holmes #5 still edits it.
+// series that value numbers, or there is no position either way) is a revert of
+// that field, not an edit, so swapping back to a path-derived series #5 leaves
+// series_index read off the path again (unlocked, source path) rather than an
+// edited 5, while making a listed Other #5 the main series of a book the path
+// numbers Sherlock Holmes #5 still edits it.
 // set and revert never share a field and never name one the edit sets or reverts
 // itself. An edit naming more_series swaps nothing, and neither does a community
 // edit: the match plan (matchrun.planSeries) lays out series itself. Both nil
@@ -1343,8 +1380,9 @@ func seriesSwap(ctx context.Context, tx *sql.Tx, bookID int64, edit BookEdit) (s
 			// The unedited position numbers the unedited series: it is the
 			// file's own for the new main series only when that is the same
 			// series (in any spelling), not another series that happens to
-			// share the number.
-			same = same && match.SameSeries(name, unedited[FieldSeries].Value)
+			// share the number. No position either way is none to write: a
+			// blank edit says an admin cleared the number (unnumberedExpr).
+			same = same && (v == "" || match.SameSeries(name, unedited[FieldSeries].Value))
 		}
 		if same {
 			revert = append(revert, field)

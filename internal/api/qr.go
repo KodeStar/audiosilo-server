@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/base64"
 	"mime"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -66,11 +67,10 @@ type Addresses struct {
 
 // addresses is the server's home and away addresses as seen from r: the
 // configured lan_url and public_url, else a home address derived from the
-// request's own Host when that is a home-network one (config.Addresses). Like
-// baseURL it does not trust X-Forwarded-*, and a proxied request (one carrying
-// any forwarding header) derives no home address: its Host and scheme are the
-// proxy's upstream (a container name, a bridge IP, plain http behind TLS), not
-// an address a device can use.
+// request's own Host when that is a home-network one (config.Addresses).
+// A proxied request (one carrying any forwarding header) derives no home
+// address because its Host and scheme can describe the proxy's upstream
+// connection (a container name, a bridge IP, plain HTTP behind TLS).
 func (a *API) addresses(r *http.Request) Addresses {
 	host := r.Host
 	if proxied(r) {
@@ -156,22 +156,30 @@ func (a *API) inviteURL(r *http.Request, code string) string {
 	return a.baseURL(r) + "/connect#code=" + code
 }
 
-// externalHTTPS is an invite display hint. Only an HTTPS public URL or an
-// explicit protocol from a configured proxy can speak for the external TLS.
-// Forwarding headers never determine the invite URL.
+// externalHTTPS is an invite display hint: the link reaches the server through
+// external TLS (an HTTPS public URL, or HTTPS a trusted proxy reports), so the
+// console skips its self-signed certificate notice. It is not "baseURL is
+// https": a home-HTTP server's https base is its own self-signed certificate.
 func (a *API) externalHTTPS(r *http.Request) bool {
 	cfg := a.config()
 	if cfg.PublicURL != "" {
 		u, err := url.Parse(cfg.PublicURL)
 		return err == nil && u.Scheme == "https"
 	}
-	if !isTrusted(peerIP(r.RemoteAddr), cfg.proxies) {
+	return trustedProxyHTTPS(r, cfg.proxies)
+}
+
+// trustedProxyHTTPS reports whether r came from a trusted_proxies peer that
+// says, unambiguously, that the client used HTTPS: X-Forwarded-Proto when the
+// proxy sends it, else a single RFC 7239 Forwarded element (quoted values
+// included). An untrusted peer's headers count for nothing.
+func trustedProxyHTTPS(r *http.Request, proxies []*net.IPNet) bool {
+	if !isTrusted(peerIP(r.RemoteAddr), proxies) {
 		return false
 	}
 	if proto := r.Header.Values("X-Forwarded-Proto"); len(proto) > 0 {
 		return len(proto) == 1 && strings.EqualFold(strings.TrimSpace(proto[0]), "https")
 	}
-	// Accept an unambiguous RFC 7239 element, including quoted values.
 	if forwarded := r.Header.Values("Forwarded"); len(forwarded) == 1 {
 		_, params, err := mime.ParseMediaType("forwarded;" + forwarded[0])
 		return err == nil && strings.EqualFold(params["proto"], "https")
@@ -179,16 +187,29 @@ func (a *API) externalHTTPS(r *http.Request) bool {
 	return false
 }
 
-// baseURL determines the externally reachable base URL: configured PublicURL
-// wins; otherwise it is derived from the request. A server that serves home HTTP
-// is still an https server: a request that came over plain HTTP gets the https
-// base (the same port answers TLS; a Host without a port came in on 80), and
-// the http address rides only as the home one (config.Addresses), so a link
-// copied from a console opened over http doesn't take every browser that opens
-// it to plain HTTP. A proxied request's port-less Host is the proxy's own
-// address, so it keeps https's default port (where a proxy terminates TLS)
-// rather than 80, which never answers TLS on a proxy.
+// baseURL is the base of the links a person opens (pairing, invites): PublicURL
+// when configured, else a trusted proxy that reports HTTPS (trustedProxyHTTPS)
+// gives an https base at the request's Host, so those links skip the proxy's
+// http to https redirect; else directBaseURL.
 func (a *API) baseURL(r *http.Request) string {
+	cfg := a.config()
+	if cfg.PublicURL == "" && trustedProxyHTTPS(r, cfg.proxies) {
+		return "https://" + r.Host
+	}
+	return a.directBaseURL(r)
+}
+
+// directBaseURL is baseURL without a trusted proxy's word on the scheme:
+// PublicURL when configured, else derived from the request's own connection. A
+// server that serves home HTTP is still an https server: a request that came
+// over plain HTTP gets the https base (the same port answers TLS; a Host
+// without a port came in on 80), and the http address rides only as the home
+// one (config.Addresses), so a link copied from a console opened over http
+// doesn't take every browser that opens it to plain HTTP. A proxied request's
+// port-less Host is the proxy's own address, so it keeps https's default port
+// (where a proxy terminates TLS) rather than 80, which never answers TLS on a
+// proxy.
+func (a *API) directBaseURL(r *http.Request) string {
 	cfg := a.config()
 	if u := cfg.PublicURL; u != "" {
 		return strings.TrimRight(u, "/")
@@ -200,6 +221,16 @@ func (a *API) baseURL(r *http.Request) string {
 		return "https://" + config.HostWithPort(r.Host, "80")
 	}
 	return requestScheme(r) + "://" + r.Host
+}
+
+// clientScheme is the scheme the client used to reach r's Host: https when a
+// trusted proxy reports it (trustedProxyHTTPS, which baseURL follows too),
+// else the connection's own (requestScheme).
+func clientScheme(r *http.Request, proxies []*net.IPNet) string {
+	if trustedProxyHTTPS(r, proxies) {
+		return "https"
+	}
+	return requestScheme(r)
 }
 
 // requestScheme is the scheme r arrived over: https on a TLS connection, else http.

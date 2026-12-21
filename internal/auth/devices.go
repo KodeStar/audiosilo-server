@@ -42,19 +42,31 @@ func ParseClient(v string) (ClientInfo, bool) {
 	return ClientInfo{App: app, Version: m[2], Platform: strings.ToLower(strings.TrimSpace(m[3]))}, true
 }
 
+// build is c's app and version, whatever the platform, "" for no app: what a
+// token's stored content kinds hold for (tokens.client_accepts_build). An app's
+// name holds no "/" (clientPattern).
+func (c ClientInfo) build() string {
+	if c.App == "" {
+		return ""
+	}
+	return c.App + "/" + c.Version
+}
+
 // Presence is what one authenticated request says about the device behind its
-// token: the client address (already resolved through the trusted proxies) and
-// the app, when the request carried a valid ClientHeader (zero otherwise).
+// token: the client address (already resolved through the trusted proxies), the
+// app, when the request carried a valid ClientHeader (zero otherwise), and the
+// content kinds it lists, when it carried a valid AcceptsHeader (nil otherwise).
 type Presence struct {
-	IP     string
-	Client ClientInfo
+	IP      string
+	Client  ClientInfo
+	Accepts *Accepts
 }
 
 // Credential is the token that authenticated a request: its id (what the admin
 // console calls a device), its kind, the device name given at sign-in, and the
-// app it last reported. DeviceID is the device the request acts for: ID itself,
-// or for a cast token (KindCast) the sender's token that minted it, so what a
-// receiver streams counts toward the sender's listening session. Book is a cast
+// app and content kinds (AcceptsHeader) it last reported. DeviceID is the device
+// the request acts for: ID itself, or for a cast token (KindCast) the sender's
+// token that minted it, so what a receiver streams counts toward the sender's listening session. Book is a cast
 // token's book (its grant's library-relative path), "" for every other kind,
 // and Editor marks a cast token minted for the console's chapter editor
 // (IssueEditorToken), not a Cast receiver.
@@ -64,6 +76,7 @@ type Credential struct {
 	DeviceID   int64
 	DeviceName string
 	Client     ClientInfo
+	Accepts    Accepts
 	Book       string
 	Editor     bool
 }
@@ -78,9 +91,12 @@ type Device struct {
 	// Name is the device name the player sent at sign-in (an API key's label).
 	Name string `json:"name"`
 	// Client is null until the token makes a request naming its app.
-	Client    *ClientInfo `json:"client"`
-	CreatedAt string      `json:"created_at"`
-	LastSeen  *string     `json:"last_seen"`
+	Client *ClientInfo `json:"client"`
+	// Accepts is the content kinds Client last listed (AcceptsHeader), [] for
+	// none, and for a stored list that another app or version sent.
+	Accepts   []string `json:"accepts"`
+	CreatedAt string   `json:"created_at"`
+	LastSeen  *string  `json:"last_seen"`
 	// LastIP is the address of the token's newest request ("" before any).
 	LastIP string `json:"last_ip"`
 	// Current marks the token making this request (set by the transport).
@@ -97,7 +113,7 @@ func (s *Service) ListDevices(ctx context.Context, userID int64) ([]Device, erro
 func (s *Service) listDevices(ctx context.Context, q querier, userID int64) ([]Device, error) {
 	rows, err := q.QueryContext(ctx,
 		`SELECT t.id, t.user_id, u.username, t.kind, t.device_name, t.client_app, t.client_version,
-		        t.client_platform, t.created_at, t.last_seen, t.last_ip, t.expires_at
+		        t.client_platform, t.client_accepts, t.client_accepts_build, t.created_at, t.last_seen, t.last_ip, t.expires_at
 		   FROM tokens t JOIN users u ON u.id = t.user_id
 		  WHERE t.kind IN (?, ?) AND t.revoked = 0 AND (?3 = 0 OR t.user_id = ?3)
 		  ORDER BY COALESCE(t.last_seen, t.created_at) DESC, t.id DESC`,
@@ -111,11 +127,13 @@ func (s *Service) listDevices(ctx context.Context, q querier, userID int64) ([]D
 		var (
 			d        Device
 			c        ClientInfo
+			accepts  Accepts
+			build    string
 			lastSeen sql.NullString
 			expires  sql.NullString
 		)
 		if err := rows.Scan(&d.ID, &d.UserID, &d.Username, &d.Kind, &d.Name, &c.App, &c.Version,
-			&c.Platform, &d.CreatedAt, &lastSeen, &d.LastIP, &expires); err != nil {
+			&c.Platform, &accepts, &build, &d.CreatedAt, &lastSeen, &d.LastIP, &expires); err != nil {
 			return nil, err
 		}
 		if s.pastExpiry(expires) {
@@ -124,6 +142,10 @@ func (s *Service) listDevices(ctx context.Context, q querier, userID int64) ([]D
 		if c.App != "" {
 			d.Client = &c
 		}
+		if build != c.build() {
+			accepts = ""
+		}
+		d.Accepts = accepts.Kinds()
 		if lastSeen.Valid {
 			d.LastSeen = &lastSeen.String
 		}
@@ -153,8 +175,8 @@ func (s *Service) RevokeOwnDevice(ctx context.Context, userID, id int64) error {
 }
 
 // RevokeOwnDeviceAndMembers is RevokeOwnDevice that, with alsoMembers, also signs
-// out on that device the caller's household members whose sessions or API keys
-// were made on it (created_on_token_id), in the same transaction: only members
+// out on that device the caller's household members whose sessions, API keys
+// or e-reader tokens were made on it (created_on_token_id), in the same transaction: only members
 // userID manages. A member's calendar feed link made there ends with them
 // (server#361, as the owner's password change ends it: endSessions). It returns
 // the usernames of the members it signed out, sorted (none without
@@ -212,9 +234,9 @@ func revokeDeviceTx(ctx context.Context, tx *sql.Tx, id, owner int64, alsoMember
 	}
 	rows, err := tx.QueryContext(ctx,
 		`UPDATE tokens SET revoked = 1
-		  WHERE created_on_token_id = ?1 AND kind IN (?2, ?3) AND revoked = 0
-		    AND user_id IN (SELECT id FROM users WHERE managed_by = ?4)
-		  RETURNING (SELECT username FROM users WHERE id = tokens.user_id)`, id, KindSession, KindAPI, owner)
+		  WHERE created_on_token_id = ? AND kind IN `+madeOnKindsSQL+` AND revoked = 0
+		    AND user_id IN (SELECT id FROM users WHERE managed_by = ?)
+		  RETURNING (SELECT username FROM users WHERE id = tokens.user_id)`, id, owner)
 	if err != nil {
 		return nil, err
 	}

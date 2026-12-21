@@ -321,6 +321,7 @@ func TestDedupAndOfflineOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	const detail = "The server runs as user 1000:1000 and the folder belongs to 1026:100."
 	finish := func(status string) {
 		id, err := cat.StartScanRun(ctx, lib.ID, "schedule", nil)
 		if err != nil {
@@ -329,7 +330,7 @@ func TestDedupAndOfflineOnce(t *testing.T) {
 		if err := cat.FinishScanRun(ctx, id, status, catalog.ScanCounts{}, nil); err != nil {
 			t.Fatal(err)
 		}
-		s.ScanFinished(ctx, library.RunReport{Library: *lib, RunID: id, Status: status})
+		s.ScanFinished(ctx, library.RunReport{Library: *lib, RunID: id, Status: status, Detail: detail})
 	}
 	count := func() int {
 		s.Flush()
@@ -337,10 +338,17 @@ func TestDedupAndOfflineOnce(t *testing.T) {
 		n := 0
 		for _, e := range events {
 			if e.Kind == KindLibraryUnavailable {
+				if e.Data["detail"] != detail || !strings.Contains(compose(e, Server{}).Text, detail) {
+					t.Fatalf("offline detail missing: %+v", e)
+				}
 				n++
 			}
 		}
 		return n
+	}
+	lower := catalog.ServerEvent{Kind: KindLibraryUnavailable, Data: map[string]any{"library": "Lectures", "detail": "the server can't read /books"}}
+	if got := compose(lower, Server{}).Text; !strings.HasSuffix(got, " The server can't read /books") {
+		t.Fatalf("offline detail not its own sentence: %q", got)
 	}
 	finish(catalog.RunOK)
 	finish(catalog.RunUnavailable)
@@ -872,6 +880,9 @@ func TestPodcastNoticeWording(t *testing.T) {
 			t.Fatalf("no event: %v", err)
 		}
 		return compose(events[0], srv)
+	}
+	if m := emit(catalog.PodcastNotice{Kind: catalog.PodcastBridgeOffline}); m.Title != "The Bridge cannot reach the internet" || m.Text != "Podcast feeds are not being checked." || !strings.Contains(m.Link, "topic=bridge") {
+		t.Fatalf("Bridge outage: %+v", m)
 	}
 	news := n
 	news.Kind, news.Titles, news.EpisodeIDs = catalog.PodcastEpisodesNew, []string{"Five", "Four"}, []string{"g", "f", "e", "d", "c", "b", "a"}

@@ -128,3 +128,19 @@ func TestCandidatesByWorkIDInMirrorMode(t *testing.T) {
 		t.Fatalf("the remote service was asked %d times", n)
 	}
 }
+
+func TestCandidatesCarryAlternateTitlesFromWork(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/works/potter" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(`{"id":"potter","title":"Harry Potter and the Philosopher's Stone","alternate_titles":["Harry Potter and the Sorcerer's Stone"],"authors":[],"series":[],"recordings":[]}`))
+	}))
+	t.Cleanup(srv.Close)
+	s := NewService(srv.URL, nil)
+	candidates, err := s.Candidates(context.Background(), MatchQuery{WorkID: "potter"})
+	if err != nil || len(candidates) != 1 || len(candidates[0].AlternateTitles) != 1 || candidates[0].AlternateTitles[0] != "Harry Potter and the Sorcerer's Stone" {
+		t.Fatalf("candidates = %+v, error = %v", candidates, err)
+	}
+}

@@ -473,18 +473,19 @@ type upstreamPositionScale struct {
 }
 
 type upstreamWorkDetail struct {
-	ID             string                `json:"id"`
-	Title          string                `json:"title"`
-	Subtitle       string                `json:"subtitle"`
-	Authors        []upstreamPersonRef   `json:"authors"`
-	Language       string                `json:"language"`
-	FirstPublished string                `json:"first_published"`
-	Description    string                `json:"description"`
-	Series         []upstreamSeriesRef   `json:"series"`
-	Recordings     []upstreamRecording   `json:"recordings"`
-	Characters     []upstreamCharacter   `json:"characters"`
-	Recaps         []upstreamRecap       `json:"recaps"`
-	RecapSummary   *upstreamRecapSummary `json:"recap_summary"`
+	ID              string                `json:"id"`
+	Title           string                `json:"title"`
+	AlternateTitles []string              `json:"alternate_titles"`
+	Subtitle        string                `json:"subtitle"`
+	Authors         []upstreamPersonRef   `json:"authors"`
+	Language        string                `json:"language"`
+	FirstPublished  string                `json:"first_published"`
+	Description     string                `json:"description"`
+	Series          []upstreamSeriesRef   `json:"series"`
+	Recordings      []upstreamRecording   `json:"recordings"`
+	Characters      []upstreamCharacter   `json:"characters"`
+	Recaps          []upstreamRecap       `json:"recaps"`
+	RecapSummary    *upstreamRecapSummary `json:"recap_summary"`
 	// CommunityDescription is the CC BY-SA description (see
 	// upstreamCommunityDescription); nil for most works.
 	CommunityDescription *upstreamCommunityDescription `json:"community_description"`

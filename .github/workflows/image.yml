@@ -93,3 +93,7 @@ jobs:
             VERSION=${{ startsWith(github.ref, 'refs/tags/') && steps.meta.outputs.version || format('dev-{0}', steps.sha.outputs.short) }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          # No layer cache (cache-to/cache-from type=gha), on purpose: measured
+          # 2026-12-21, exporting it cost about 92 s a main build, more than a hit
+          # saves (every push recompiles the binary; the module download takes
+          # seconds with a tagged audiosilo-meta pin). server#758 and its follow-up.

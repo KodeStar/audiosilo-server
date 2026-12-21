@@ -77,7 +77,7 @@ export function ServerEventItem({
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className="flex items-start gap-1.5">
           <b className="min-w-0 flex-1 text-[13px] leading-snug font-semibold [overflow-wrap:anywhere]">
-            {t(d.title.key, d.title.values)}
+            {t(d.title.key, d.title.values ?? {})}
           </b>
           {isNew ? (
             <span
@@ -93,7 +93,7 @@ export function ServerEventItem({
               time === 'relative' ? 'line-clamp-2' : '[overflow-wrap:anywhere]',
             )}
           >
-            {t(d.body.key, d.body.values)}
+            {t(d.body.key, d.body.values ?? {})}
           </span>
         ) : null}
         <time

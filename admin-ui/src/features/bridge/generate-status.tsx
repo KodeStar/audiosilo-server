@@ -32,14 +32,14 @@ import {
   type GenerateResult,
 } from './generate-model';
 import { ExternalTextLink } from './generate-parts';
-import { isOpen, progressText } from './bridge-model';
+import { isOpen, progressCount, progressText } from './bridge-model';
 
 /**
  * Where a `sidecars.generate` (or `sidecars.describe`, `chapters.detect`,
  * `sidecars.contribute`, `meta.correct` or `readalong.align`) job stands, in a few lines: while it
  * works, the stage, the count, the ETA and the cost so far (with a bar when
- * there is a count); parked, why and the hint, with a link into the Bridge's
- * own page; done, what it made (a generate job's description outcome too, the
+ * there is a count), or that it waits its turn for speech recognition; parked,
+ * why and the hint, with a link into the Bridge's own page; done, what it made (a generate job's description outcome too, the
  * community issues a share filed, a correction's issue and which fields apply
  * by themselves); failed, the error. The book page's Community card and the
  * Bridge page's job rows both show a job this way.
@@ -113,14 +113,24 @@ export function GenerateStatus({ job, uiUrl }: { job: BridgeJob; uiUrl?: string 
   if (job.state === 'failed') {
     // A read-along refusal in words that say what to do (S265-CARD); any
     // other error as the Bridge wrote it.
-    const failure = job.kind === KIND_READALONG ? readalongFailure(job.error) : undefined;
-    const text =
-      failure && 'key' in failure
-        ? t(failure.key, { percent: formatPercent(failure.percent, lang) })
-        : (failure?.text ?? job.error);
-    return text ? (
-      <p className="text-[12.5px] text-destructive [overflow-wrap:anywhere]">{text}</p>
-    ) : null;
+    const failure =
+      job.kind === KIND_READALONG
+        ? readalongFailure(job.error, generateResult(job.result))
+        : { text: job.error };
+    if (!failure) return null;
+    const refused = 'key' in failure;
+    const text = refused
+      ? t(failure.key, { percent: formatPercent(failure.percent, lang) })
+      : failure.text;
+    if (!text) return null;
+    return (
+      <div className="flex flex-col gap-1 text-[12.5px] [overflow-wrap:anywhere]">
+        <p className="text-destructive">{text}</p>
+        {refused && failure.warning ? (
+          <p className="text-muted-foreground">{failure.warning}</p>
+        ) : null}
+      </div>
+    );
   }
 
   if (job.state === 'cancelled') return <CancelledStatus job={job} />;
@@ -168,17 +178,14 @@ export function GenerateStatus({ job, uiUrl }: { job: BridgeJob; uiUrl?: string 
   const stage =
     job.state === 'queued'
       ? t('bridge.generate.waiting')
-      : label
-        ? t(label.key, { defaultValue: label.fallback })
-        : t('bridge.generate.starting');
+      : p.wait
+        ? progressText(t, { said: p.wait }, lang)
+        : label
+          ? t(label.key, { defaultValue: label.fallback })
+          : t('bridge.generate.starting');
   const facts = [
     stage,
-    p.total
-      ? t('bridge.jobs.count', {
-          done: formatNumber(p.done ?? 0, lang),
-          total: formatNumber(p.total, lang),
-        })
-      : undefined,
+    progressCount(t, p, undefined, lang),
     p.etaSeconds
       ? t('bridge.generate.eta', { time: formatDuration(roundEta(p.etaSeconds), lang) })
       : undefined,

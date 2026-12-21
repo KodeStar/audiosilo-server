@@ -27,18 +27,18 @@ import (
 // isn't a regular one or is too large.
 var ErrNoReadalong = errors.New("library: no read-along map")
 
-// EbookDigest is the sha256 (lowercase hex) of the ebook at library-relative
-// rel, opened by OpenEbook's rules (noLink as there: a folder book's is never a
-// link), and the signature (catalog.EbookSig) of the very file it hashed, so the
-// digest is recorded with the file it is current for. It stops with ctx (a
-// request's deadline, a cancelled scan), even part way through a slow share.
-// Its open and each of its reads is a metadata.Bounded call (ctx, at most wait
-// each; none when 0): on a share that stopped answering one is given up on
-// (metadata.GaveUp), while a whole large ebook on a slow share that still
-// answers is hashed for as long as ctx lives (a scan's: to the end).
-func EbookDigest(ctx context.Context, root, rel string, noLink bool, wait time.Duration) (sha, sig string, err error) {
-	at := filepath.Join(root, filepath.FromSlash(rel))
-	f, info, err := OpenEbookBounded(ctx, root, rel, noLink, wait)
+// EbookDigest is the sha256 (lowercase hex) of the ebook of book (book.Ebook
+// non-nil), opened by OpenBookEbook's rules, and the signature
+// (catalog.EbookSig) of the very file it hashed, so the digest is recorded
+// with the file it is current for. It stops with ctx (a request's deadline, a
+// cancelled scan), even part way through a slow share. Its open and each of
+// its reads is a metadata.Bounded call (ctx, at most wait each; none when 0):
+// on a share that stopped answering one is given up on (metadata.GaveUp),
+// while a whole large ebook on a slow share that still answers is hashed for
+// as long as ctx lives (a scan's: to the end).
+func EbookDigest(ctx context.Context, lib catalog.Library, book *catalog.Book, wait time.Duration) (sha, sig string, err error) {
+	at := absOf(lib, book.Ebook.Path)
+	f, info, err := OpenBookEbookBounded(ctx, lib, book, wait)
 	if err != nil {
 		return "", "", err
 	}
@@ -57,42 +57,66 @@ func EbookDigest(ctx context.Context, root, rel string, noLink bool, wait time.D
 			return "", "", err
 		}
 	}
-	return hex.EncodeToString(h.Sum(nil)), catalog.EbookSig(path.Base(rel), info), nil
+	return hex.EncodeToString(h.Sum(nil)), catalog.EbookSig(path.Base(book.Ebook.Path), info), nil
 }
 
 // digestReadSize is how much of an ebook EbookDigest reads at a time (each
 // read a metadata.Bounded call of its own).
 const digestReadSize = 1 << 20
 
-// EbookDigestNow is the sha256 of the ebook (ebookPath) of the book at
-// bookPath, idx its index row (catalog.BookReadalongAt): the stored digest
+// EbookDigestNow is the sha256 of the ebook of book (book.Ebook non-nil: its
+// real one or the one made from its narration), idx its index row
+// (catalog.BookReadalongAt): the stored digest
 // while the file on disk still has the signature it was computed for (one
 // stat; the index's ebook_sig is only as new as the last scan, so an EPUB
 // replaced since is never answered with the old file's digest), else hashed
 // now (EbookDigest) and recorded with the new file's signature, only while the
-// index still names that ebook and holds the digest idx read
-// (catalog.SetEbookDigest: a slow hash never overwrites a newer one recorded
-// meanwhile). A failure to record it is logged, never the answer's. ErrNoEbook
+// index still names that ebook. A competing write prompts a fresh check of
+// the signature on disk before retrying catalog.SetEbookDigest. A failure to record it is logged, never the answer's. ErrNoEbook
 // (or fs.ErrNotExist) when there is no such file now. The look is a
 // metadata.Bounded call (ctx, at most wait), and so are the hash's open and
 // each of its reads (EbookDigest): on a share that stopped answering one is
 // given up on (metadata.GaveUp).
-func (s *Scanner) EbookDigestNow(ctx context.Context, lib catalog.Library, idx catalog.ReadalongIndexed, bookPath, ebookPath string, folder bool, wait time.Duration) (string, error) {
-	info, err := metadata.Bounded(ctx, absOf(lib, ebookPath), wait, func() (fs.FileInfo, error) {
-		_, info, err := lookEbook(lib.Root, ebookPath, folder)
-		return info, err
-	}, nil)
+func (s *Scanner) EbookDigestNow(ctx context.Context, lib catalog.Library, idx catalog.ReadalongIndexed, book *catalog.Book, wait time.Duration) (string, error) {
+	bookPath, ebookPath := book.RelPath, book.Ebook.Path
+	liveSig := func() (string, error) {
+		info, err := statBookEbookBounded(ctx, lib, book, wait)
+		if err != nil {
+			return "", err
+		}
+		return catalog.EbookSig(path.Base(ebookPath), info), nil
+	}
+	current, err := liveSig()
 	if err != nil {
 		return "", err
 	}
-	if idx.HashedSig == catalog.EbookSig(path.Base(ebookPath), info) {
+	if idx.HashedSig == current {
 		return idx.EbookSHA256, nil
 	}
-	sha, sig, err := EbookDigest(ctx, lib.Root, ebookPath, folder, wait)
+	sha, sig, err := EbookDigest(ctx, lib, book, wait)
 	if err != nil {
 		return "", err
 	}
-	if err := s.cat.SetEbookDigest(ctx, lib.ID, bookPath, ebookPath, idx.HashedSig, sig, sha); err != nil {
+	// Both the scan and a request can start from the same stale digest. If the
+	// first writer hashed a different file, retry only while ours is on disk.
+	for was := idx.HashedSig; ; {
+		var saved bool
+		saved, err = s.cat.SetEbookDigest(ctx, lib.ID, bookPath, ebookPath, was, sig, sha)
+		if err != nil || saved {
+			break
+		}
+		idx, err = s.cat.BookReadalongAt(ctx, lib.ID, bookPath)
+		if err != nil || idx.HashedSig == was || idx.HashedSig == sig {
+			break
+		}
+		// The file gone or changed since the hash (or its look given up on): the
+		// competing digest stands, and nothing failed to record.
+		if now, lerr := liveSig(); lerr != nil || now != sig {
+			break
+		}
+		was = idx.HashedSig
+	}
+	if err != nil && !errors.Is(err, catalog.ErrNotFound) {
 		s.log.Warn("record ebook digest failed", "library", lib.Name, "path", bookPath, "err", err)
 	}
 	return sha, nil
@@ -119,11 +143,11 @@ func (s *Scanner) hashReadalongEbooks(ctx context.Context, lib catalog.Library, 
 		// EbookDigestNow hashes only when the stored digest isn't the file's on
 		// disk: a request may have recorded one for a file newer than the index
 		// (an attachments rescan before the next scan records its ebook_sig).
-		// It records only over the digest read as due here, so one a request
-		// records while this hash runs stands.
+		// A competing digest is replaced only after checking the live file again.
 		idx := catalog.ReadalongIndexed{HashedSig: d.HashedSig}
-		if _, err := s.EbookDigestNow(ctx, lib, idx, d.BookPath, d.EbookPath, d.IsFolder, s.lookTimeout(ctx)); err != nil {
-			s.log.Warn("hash ebook failed", "library", lib.Name, "path", d.EbookPath, "err", err)
+		book := &catalog.Book{RelPath: d.BookPath, IsFolder: d.IsFolder, Ebook: &d.Ebook}
+		if _, err := s.EbookDigestNow(ctx, lib, idx, book, s.lookTimeout(ctx)); err != nil {
+			s.log.Warn("hash ebook failed", "library", lib.Name, "path", d.Ebook.Path, "err", err)
 			if metadata.GaveUp(err) {
 				return
 			}
@@ -131,9 +155,10 @@ func (s *Scanner) hashReadalongEbooks(ctx context.Context, lib catalog.Library, 
 	}
 }
 
-// readalongLstat is ReadReadalongMap's look at the book's .audiosilo folder:
-// metadata.LstatBelow (a test's swaps the folder once it has looked).
-var readalongLstat = metadata.LstatBelow
+// attachmentsLstat is attachmentFile's look at the book's .audiosilo folder (a
+// read-along map's, a narration EPUB's): metadata.LstatBelow (a test's swaps
+// the folder once it has looked).
+var attachmentsLstat = metadata.LstatBelow
 
 // ReadReadalongMap reads the read-along map of the book at bookPath (folder
 // says whether it is a folder book) from disk now: its bytes and the opened
@@ -165,41 +190,61 @@ func ReadReadalongMap(lib catalog.Library, bookPath string, folder bool) ([]byte
 // (metadata.AttachmentSignature of it in the book's attachments signature).
 // ErrNoReadalong when there is none, or it isn't a regular file.
 func StatReadalongMap(lib catalog.Library, bookPath string, folder bool) (fs.FileInfo, error) {
-	file, err := readalongMapFile(lib, bookPath, folder)
-	if err != nil {
-		return nil, err
-	}
-	info, err := metadata.LstatBelow(lib.Root, file)
-	switch {
-	case err == nil && info.Mode().IsRegular():
-		return info, nil
-	case err == nil, absentOK(err) == nil:
+	info, err := statAttachment(lib, bookPath, folder, metadata.AttachmentReadalong, ErrNoReadalong)
+	if err != nil && !errors.Is(err, ErrNoReadalong) && absentOK(err) == nil {
 		return nil, ErrNoReadalong
 	}
-	return nil, err
+	return info, err
 }
 
 // readalongMapFile is where the read-along map of the book at bookPath is
 // (ReadReadalongMap's placement rules), its .audiosilo folder checked.
 func readalongMapFile(lib catalog.Library, bookPath string, folder bool) (string, error) {
+	return attachmentFile(lib, bookPath, folder, metadata.AttachmentReadalong, ErrNoReadalong)
+}
+
+// statAttachment is the info of the attachment name of the book at bookPath
+// where attachmentFile places it, looked at, never through a link: none
+// (wrapped) when there is no folder for it, none when it isn't a regular file;
+// any other error (fs.ErrNotExist when nothing is there) is the look's.
+func statAttachment(lib catalog.Library, bookPath string, folder bool, name string, none error) (fs.FileInfo, error) {
+	file, err := attachmentFile(lib, bookPath, folder, name, none)
+	if err != nil {
+		return nil, err
+	}
+	info, err := metadata.LstatBelow(lib.Root, file)
+	if err == nil && !info.Mode().IsRegular() {
+		return nil, none
+	}
+	return info, err
+}
+
+// attachmentFile is where the attachment name (one of metadata.AttachmentNames)
+// of the book at bookPath is, by the placement rules the Bridge writes it by
+// (attachmentsPlace: the book's own .audiosilo folder, or beside a single-file
+// book named after its stem), that folder a real one (never a link) the
+// library's ignore rules leave alone (as the scan lists it: isAttachmentsDir).
+// none (wrapped) when there is no such folder; any other error is one looking
+// at it right now. The file itself is the caller's to look at.
+func attachmentFile(lib catalog.Library, bookPath string, folder bool, name string, none error) (string, error) {
 	b := &catalog.Book{RelPath: bookPath, IsFolder: folder}
 	dir, prefix := attachmentsPlace(b)
 	full, err := ContentJoin(lib.Root, dir)
 	if metadata.GaveUp(err) {
-		return "", err // the join's look a share failed: not known, never no map
+		return "", err // the join's look a share failed: not known, never none
 	}
 	if err != nil {
-		return "", fmt.Errorf("%w: %w", ErrNoReadalong, err)
+		return "", fmt.Errorf("%w: %w", none, err)
 	}
 	attDir := filepath.Join(full, metadata.AttachmentsDir)
-	info, err := readalongLstat(lib.Root, attDir)
+	info, err := attachmentsLstat(lib.Root, attDir)
 	switch {
 	case err == nil && !isAttachmentsDir(fs.FileInfoToDirEntry(info), path.Join(dir, metadata.AttachmentsDir), ParseIgnore(lib.IgnorePatterns)):
-		return "", ErrNoReadalong
+		return "", none
 	case err != nil && absentOK(err) == nil:
-		return "", ErrNoReadalong
+		return "", none
 	case err != nil:
 		return "", err
 	}
-	return filepath.Join(attDir, prefix+metadata.AttachmentReadalong), nil
+	return filepath.Join(attDir, prefix+name), nil
 }

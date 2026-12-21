@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -36,6 +37,7 @@ func wireVariantCases(t *testing.T, m *wireMainEnv) []wireCase {
 	s := newWireDivergedEnv(t)
 	u := newWireUnmatchedEnv(t)
 	b := newWireBundleEnv(t)
+	n := newNarrationEnv(t)
 	libRoute := "/api/v1/libraries/" + strconv.FormatInt(m.lib.ID, 10)
 	return []wireCase{
 		{name: "me-owner", route: "GET /api/v1/me (an account of its own, no household member)",
@@ -52,6 +54,15 @@ func wireVariantCases(t *testing.T, m *wireMainEnv) []wireCase {
 			types: wireAt[catalog.Page]("$")},
 		{name: "item-readalong-stale", route: "GET /api/v1/libraries/{id}/item?path=<a book whose read-along map is stale>",
 			body:  wireCall(m.testEnv, "GET", bookURL(m.lib.ID, "item", mistbornBook), m.samTok, ""),
+			types: wireBookTypes},
+		{name: "item-narration-ebook", route: "GET /api/v1/libraries/{id}/item?path=<a book whose ebook is made from its narration> (a 2.8.0 player)",
+			body: func(t *testing.T) string {
+				code, body := n.as(t, clientNew, "GET", bookURL(n.lib.ID, "item", cradleBook), n.samTok, "")
+				if code != http.StatusOK {
+					t.Fatalf("item = %d %s", code, body)
+				}
+				return body
+			},
 			types: wireBookTypes},
 		{name: "error", route: "GET /api/v1/libraries/{id}/item?path=<no book> (the error envelope)",
 			body: func(t *testing.T) string {
@@ -123,6 +134,16 @@ func wireVariantCases(t *testing.T, m *wireMainEnv) []wireCase {
 			// podcast_fetching golden (TestPodcastStreamWireGolden).
 			empty: []string{"$.episode.fetch.bytes_total", "$.episode.fetch.request_id"},
 			types: wireBookTypes},
+		{name: "podcast-shows", route: "GET /api/v1/libraries/{id}/podcasts (X-AudioSilo-Client: a current player; a followed show whose last check failed after one that found new episodes)",
+			body: func(t *testing.T) string {
+				resp, b := p.doHeaders(t, "GET", podcastRoute(p.lib.ID, "podcasts"), p.userTok, "", podcastHeaders())
+				if resp.StatusCode != http.StatusOK {
+					t.Fatalf("shows = %d %s", resp.StatusCode, b)
+				}
+				return b
+			},
+			keys:  []string{"handlePodcastShows"},
+			types: wireAt[catalog.PodcastShow]("$.shows[]")},
 		{name: "listening-sync-diverged", route: "POST /api/v1/me/listening/sync (a span from behind another device's place, and one refused)",
 			body:  s.watchSync,
 			types: wireAt[catalog.SyncAnswer]("$")},
@@ -141,6 +162,54 @@ func wireVariantCases(t *testing.T, m *wireMainEnv) []wireCase {
 		{name: "meta-bundle", route: "GET /api/v1/libraries/{id}/meta?path=<a matched book two of a series>&include=previous",
 			body:  wireCall(b.env, "GET", b.url+"&include=previous", b.tok, ""),
 			types: wireAt[meta.Enrichment]("$")},
+
+		// KOReader sync (v2.8.0 B1): the e-reader tokens (B3's You > Account >
+		// E-readers), a household member's as their owner sees them (B3,
+		// server#702) and a place KOReader pushed.
+		{name: "reader-token-create", route: "POST /api/v1/me/reader-tokens (a new e-reader token: the secret, once)",
+			body: wireCall(m.testEnv, "POST", "/api/v1/me/reader-tokens", m.samTok, `{"name":"Kobo Clara"}`),
+			// A token just made has never been used.
+			empty: []string{"$.reader.last_seen"},
+			types: wireAt[readerTokenMinted]("$")},
+		{name: "reader-tokens", route: "GET /api/v1/me/reader-tokens (one token KOReader has signed in with)",
+			body: func(t *testing.T) string {
+				var minted readerTokenMinted
+				if err := json.Unmarshal([]byte(wireOK(t, m.testEnv, "POST", "/api/v1/me/reader-tokens", m.samTok, `{"name":"Boox"}`)), &minted); err != nil {
+					t.Fatal(err)
+				}
+				// A sign-in from KOReader records the token's last_seen.
+				if code, _ := kosyncCall(t, m.testEnv, "GET", "/kosync/users/auth", "sam", auth.ReaderKey(minted.Secret), ""); code != http.StatusOK {
+					t.Fatalf("kosync auth = %d", code)
+				}
+				return wireOK(t, m.testEnv, "GET", "/api/v1/me/reader-tokens", m.samTok, "")
+			},
+			types: wireAt[readerTokens]("$")},
+		{name: "member-reader-tokens", route: "GET /api/v1/me/household/members/{id}/reader-tokens (the owner's view of a kid's token KOReader has signed in with)",
+			body: func(t *testing.T) string {
+				kid, _, _, err := m.auth.CreateMember(t.Context(), m.adminID, auth.NewMember{Name: "Kit", Kind: auth.MemberKid,
+					Access: auth.MemberAll}, auth.MemberPolicy{Enabled: true, Max: 5})
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, secret := mintReader(t, m.testEnv, m.session(t, kid.ID), "Kobo Clara")
+				if code := kosyncAuthed(t, m.testEnv, secret); code != http.StatusOK {
+					t.Fatalf("kosync auth = %d", code)
+				}
+				return wireOK(t, m.testEnv, "GET", "/api/v1/me/household/members/"+strconv.FormatInt(kid.ID, 10)+"/reader-tokens", m.adminTok, "")
+			},
+			types: wireAt[memberReaderTokens]("$")},
+		{name: "reading-progress-koreader", route: "GET /api/v1/libraries/{id}/reading-progress?path=<a book> (a place KOReader pushed)",
+			body: func(t *testing.T) string {
+				if _, _, err := m.cat.SaveReadingProgress(t.Context(), m.samID, catalog.ReadingSave{
+					Ref: catalog.Ref{LibraryID: m.lib.ID, Path: cradleBook}, CFI: "epubcfi(/6/4!/4/2/1:0)", Progression: 0.25,
+					DeviceID: catalog.KoreaderDevicePrefix + "KOBO1", DeviceName: "Kobo Clara", UpdatedAt: "2026-12-15T10:00:00Z",
+				}); err != nil {
+					t.Fatal(err)
+				}
+				return wireOK(t, m.testEnv, "GET", bookURL(m.lib.ID, "reading-progress", cradleBook), m.samTok, "")
+			},
+			keys:  []string{"handleGetReadingProgress"},
+			types: wireAt[catalog.ReadingProgress]("$.reading_progress")},
 	}
 }
 
@@ -288,7 +357,11 @@ func newWireCopiesEnv(t *testing.T) wireTarget {
 	return wireTarget{env: e, url: "/api/v1/search?q=hobbit", tok: adminSession(t, e)}
 }
 
-// wireEpisodeEnv: the podcast fixture show (podcastEnv) and one of its episodes.
+// wireEpisodeEnv: the podcast fixture show (podcastEnv) and one of its
+// episodes. Its listener follows the show, and a check that found two new
+// episodes was followed by one that failed, so the show's status carries every
+// field (the podcast-shows golden). Poll folds touch only the feed's status,
+// never an episode's fetch state, so the item-episode golden is unchanged.
 type wireEpisodeEnv struct {
 	*bridgeEnv
 	episode string
@@ -296,7 +369,22 @@ type wireEpisodeEnv struct {
 
 func newWireEpisodeEnv(t *testing.T) *wireEpisodeEnv {
 	t.Helper()
-	b, _, f := podcastEnv(t, false)
+	b, uid, f := podcastEnv(t, false)
+	ctx := context.Background()
+	show := "Example Show"
+	if err := b.cat.FollowPodcast(ctx, uid, b.lib.ID, show, f.ShowID); err != nil {
+		t.Fatal(err)
+	}
+	for i, j := range []struct{ state, result string }{
+		{bridge.StateDone, `{"show_path":"Example Show","show_id":"` + f.ShowID + `","status":200,"etag":"e","next_poll_seconds":3600,"new_episodes":2}`},
+		{bridge.StateFailed, `{"show_path":"Example Show","show_id":"` + f.ShowID + `","code":"timeout","message":"The feed timed out."}`},
+	} {
+		job := bridge.Job{ID: int64(i + 1), Kind: bridge.KindPodcastPoll, LibraryID: &b.lib.ID, Path: &show, State: j.state,
+			Params: json.RawMessage(`{"show_id":"` + f.ShowID + `"}`), Result: json.RawMessage(j.result)}
+		if err := b.cat.FoldPodcastJob(ctx, job); err != nil {
+			t.Fatal(err)
+		}
+	}
 	return &wireEpisodeEnv{bridgeEnv: b, episode: f.Episodes[1].Path}
 }
 

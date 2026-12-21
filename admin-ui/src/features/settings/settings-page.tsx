@@ -1,5 +1,4 @@
 import { Link, useLocation, useNavigate, useSearch } from '@tanstack/react-router';
-import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
@@ -23,8 +22,14 @@ import {
   Waypoints,
   type LucideIcon,
 } from 'lucide-react';
-import { api } from '@/api/client';
-import { keys, useLibraries, useMirrorPoll, useSettings, useSystem } from '@/api/hooks';
+import {
+  matchRunActive,
+  useLibraries,
+  useMatchRuns,
+  useMirrorPoll,
+  useSettings,
+  useSystem,
+} from '@/api/hooks';
 import type { AdminSettings, ReportStatus, UpcomingStatus } from '@/api/types';
 import { Notice } from '@/components/notice';
 import { Page } from '@/components/page';
@@ -36,12 +41,18 @@ import { Badge } from '@/components/ui/badge';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { Card, CardHeader } from '@/components/ui/card';
 import { counted, formatDate, formatNumber, formatRecent } from '@/lib/format';
-import { toastError } from '@/lib/errors';
+import { markOverflowEdges } from '@/lib/overflow-edges';
 import { regionOptions } from '@/lib/regions';
 import { DEFAULT_SERVER_NAME } from '@/lib/server-label';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import { activeMirror, mirrorLook } from '@/features/health/system-model';
+import {
+  autoCardRun,
+  autoRetryText,
+  heldForReview,
+  stoppedRunText,
+} from '@/features/health/bulk-match-model';
 import { AudibleTopic } from '@/features/audible/audible-topic';
 import { BridgeTopic } from '@/features/bridge/bridge-topic';
 import { ImportTopic } from '@/features/imports/import-topic';
@@ -58,15 +69,15 @@ import {
   certificateLook,
   lockOf,
   METADATA_MODES,
-  awaitingRun,
   pollsReport,
   SESSION_DAYS_RANGE,
   SETTINGS_PAGES,
   visiblePages,
   type CertStatus,
-  type ReportWatch,
+  type RunWatch,
   type SettingsPage,
 } from './settings-model';
+import { useUpcomingCheck } from './use-upcoming-check';
 
 const PAGE_ICONS: Record<SettingsPage, LucideIcon> = {
   general: Settings2,
@@ -131,9 +142,11 @@ function SettingsContent() {
     <Page>
       <PageHead title={t('settings.title')} description={t('settings.description')} />
       <div className="grid grid-cols-1 gap-6 md:grid-cols-[210px_minmax(0,1fr)]">
+        {/* On a phone the topics scroll sideways: an edge with more fades out. */}
         <nav
+          ref={markOverflowEdges}
           aria-label={t('settings.topics')}
-          className="-mx-4 flex gap-1 overflow-x-auto px-4 pb-1 md:mx-0 md:flex-col md:overflow-visible md:p-0"
+          className="fade-edges -mx-4 flex gap-1 overflow-x-auto px-4 pb-1 md:mx-0 md:flex-col md:overflow-visible md:p-0"
         >
           {pages.map((p) => {
             const Icon = PAGE_ICONS[p];
@@ -434,9 +447,10 @@ function MetadataTopic({ settings }: { settings: AdminSettings }) {
   // A switch-on saved here: its run (at once, unless one ran within the day)
   // is watched for a few minutes; otherwise only a report that never ran is
   // polled (pollsReport, server#335).
-  const [watch, setWatch] = useState<ReportWatch | null>(null);
+  const [watch, setWatch] = useState<RunWatch | null>(null);
   const watchRun = () => setWatch({ at: Date.now(), lastRun: m.report_status?.last_run_at });
   useSettings((s) => pollsReport(s.metadata, watch, Date.now()));
+  const upcoming = useUpcomingCheck(m);
   return (
     <>
       <Card aria-labelledby="metadata-title">
@@ -476,7 +490,8 @@ function MetadataTopic({ settings }: { settings: AdminSettings }) {
               settings={settings}
               field="upcoming"
               name="upcoming"
-              runText={<UpcomingRunText status={m.upcoming_status} />}
+              runText={<UpcomingRunText status={m.upcoming_status} checking={upcoming.checking} />}
+              action={<CheckUpcoming checking={upcoming.checking} check={upcoming.check} />}
             />
           ) : null}
           {m.upcoming_window_days !== undefined && m.available ? (
@@ -491,6 +506,16 @@ function MetadataTopic({ settings }: { settings: AdminSettings }) {
                 )}
               </span>
             </SettingRow>
+          ) : null}
+          {m.auto_match !== undefined && m.available ? (
+            <JobRow
+              settings={settings}
+              field="auto_match"
+              name="auto_match"
+              runText={<AutoMatchRunText on={m.auto_match} />}
+              runTextWhenOff
+              turnedOnBody={t('settings.metadata.auto_matchOnBody')}
+            />
           ) : null}
           {m.report_unknown !== undefined && m.available ? (
             <JobRow
@@ -563,24 +588,31 @@ function MetadataTopic({ settings }: { settings: AdminSettings }) {
 }
 
 /**
- * A daily metadata job's switch (absent from an older server), which works
- * only while the lookup is on, and how its last run went: the upcoming-releases
- * check (`upcoming`) and the opt-in unknown-ASIN report (`report_unknown`).
+ * A metadata job's switch and the result of its last run.
  */
 function JobRow({
   settings,
   field,
   name,
   runText,
+  runTextWhenOff,
+  turnedOnBody,
   onTurnedOn,
+  action,
 }: {
   settings: AdminSettings;
-  field: 'upcoming' | 'report_unknown';
+  field: 'upcoming' | 'auto_match' | 'report_unknown';
   /** The i18n key and element id stem: settings.metadata.<name>, <name>-switch. */
-  name: 'upcoming' | 'report';
+  name: 'upcoming' | 'auto_match' | 'report';
   runText: ReactNode;
+  /** Show runText while metadata is on even with the job off (runs it starts regardless). */
+  runTextWhenOff?: boolean;
+  /** The turned-on toast's description. */
+  turnedOnBody?: string;
   /** Called once a save has turned the job on. */
   onTurnedOn?: () => void;
+  /** Beside the switch while the job is on (Check now). */
+  action?: ReactNode;
 }) {
   const { t } = useTranslation();
   const m = settings.metadata;
@@ -596,14 +628,12 @@ function JobRow({
           {!m.enabled ? (
             <span className="mt-1 block">{t('settings.metadata.needsMetadata')}</span>
           ) : null}
-          {on ? runText : null}
+          {on || (runTextWhenOff && m.enabled) ? runText : null}
         </>
       }
       descriptionId={`${name}-switch-desc`}
     >
-      {field === 'upcoming' && on ? (
-        <CheckUpcoming lastRun={m.upcoming_status?.last_run_at} />
-      ) : null}
+      {on ? action : null}
       <InstantSwitch
         id={`${name}-switch`}
         checked={on}
@@ -615,6 +645,7 @@ function JobRow({
           if (v) onTurnedOn?.();
           toast.add({
             title: v ? t(`settings.metadata.${name}On`) : t(`settings.metadata.${name}Off`),
+            description: v ? turnedOnBody : undefined,
             type: 'success',
           });
         }}
@@ -623,38 +654,56 @@ function JobRow({
   );
 }
 
-/** Watch the last-check line until the server records the requested run. */
-function CheckUpcoming({ lastRun }: { lastRun?: string }) {
-  const { t } = useTranslation();
-  const qc = useQueryClient();
-  const [busy, setBusy] = useState(false);
-  const [watch, setWatch] = useState<ReportWatch | null>(null);
-  useSettings(
-    (s) =>
-      s.metadata.enabled &&
-      !!s.metadata.upcoming &&
-      awaitingRun(watch, s.metadata.upcoming_status?.last_run_at, Date.now()),
-  );
-  const check = async () => {
-    setBusy(true);
-    try {
-      await api.checkUpcoming();
-      setWatch({ at: Date.now(), lastRun });
-      toast.add({ title: t('settings.metadata.upcomingQueued'), type: 'success' });
-    } catch (err) {
-      toastError(t('health.toast.checkFailed'), err, {
-        upcoming_off: 'settings.metadata.upcomingOff',
+/** LibriVox imports can also produce an automatic run while match-on-add is off. */
+function AutoMatchRunText({ on }: { on: boolean }) {
+  const { t, i18n } = useTranslation();
+  const lang = i18n.resolvedLanguage ?? 'en';
+  const runs = useMatchRuns();
+  if (!runs.data) return null;
+  // The run Health's card would pick among automatic runs: the two agree on what
+  // waits for review.
+  const run = autoCardRun(runs.data.runs);
+  if (!run && !on) return null;
+  const retry = on ? autoRetryText(runs.data.auto_match, t, lang) : undefined;
+  let text: string;
+  if (!run) text = t('settings.metadata.auto_matchNever');
+  else if (matchRunActive(run)) text = t('health.bulkMatch.matchingNew');
+  else
+    text =
+      stoppedRunText(run, t, lang) ??
+      t('settings.metadata.auto_matchLast', {
+        applied: formatNumber(run.counts.applied, lang),
+        held: formatNumber(heldForReview(run), lang),
+        when: formatRecent(run.applied_at ?? run.finished_at ?? run.started_at, lang, t),
       });
-    } finally {
-      setBusy(false);
-      void qc.invalidateQueries({ queryKey: keys.settings });
-    }
-  };
+  return (
+    <>
+      {retry ? <span className="mt-1 block">{retry}</span> : null}
+      <span className="mt-1 block">
+        {text}{' '}
+        <Link
+          to="/health/{-$section}"
+          params={{ section: undefined }}
+          search={{ issue: 'unmatched' }}
+          className="font-semibold text-brand-ink hover:underline"
+        >
+          {t('health.kind.unmatched')}
+        </Link>
+      </span>
+    </>
+  );
+}
+
+/** Starts an upcoming releases check; held while one is awaited (useUpcomingCheck). */
+function CheckUpcoming({ checking, check }: { checking: boolean; check: () => Promise<void> }) {
+  const { t } = useTranslation();
   return (
     <Button
       variant="outline"
       size="sm"
-      disabled={busy}
+      disabled={checking}
+      // Held for a run's length: a press by keyboard keeps its place meanwhile.
+      focusableWhenDisabled
       onClick={() => void check()}
       // "Check now" alone doesn't say what it checks: the row's description does.
       aria-describedby="upcoming-switch-desc"
@@ -711,14 +760,18 @@ function ReportRunText({ status }: { status?: ReportStatus }) {
   );
 }
 
-/** The check's last run in words: not yet, failed, or when and what it found. */
-function UpcomingRunText({ status }: { status?: UpcomingStatus }) {
+/**
+ * The check's last run in words: not yet, failed, or when and what it found;
+ * "Checking..." while the run Check now asked for is awaited.
+ */
+function UpcomingRunText({ status, checking }: { status?: UpcomingStatus; checking: boolean }) {
   const { t, i18n } = useTranslation();
   const lang = i18n.resolvedLanguage ?? 'en';
-  const text = upcomingRunText(t, status, lang);
+  const text = checking ? t('common.checking') : upcomingRunText(t, status, lang);
+  const failed = !checking && status?.last_error && !isLastRunOK(status);
   return (
     <span className="mt-1 block" data-testid="upcoming-run">
-      {status?.last_error && !isLastRunOK(status) ? (
+      {failed ? (
         <StatusText tone="bad" colored>
           {text}
         </StatusText>

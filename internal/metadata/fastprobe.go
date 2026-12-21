@@ -48,15 +48,17 @@ const (
 	ffNone ffRules = 0  // an ffprobe whose rules the probe doesn't know
 	ff7    ffRules = 71 // FFmpeg 7.1
 	ff8    ffRules = 81 // FFmpeg 8.1: MP3 gapless durations, empty UTF-16 ID3 strings
+	ff9    ffRules = 91 // FFmpeg 9.1: 8.1's rules
 )
 
 // knownRules are the releases the probe answers for, by the version ffprobe
 // names (its first line: "ffprobe version 8.1.3 Copyright ...").
-var knownRules = map[string]ffRules{"7.1": ff7, "8.1": ff8}
+var knownRules = map[string]ffRules{"7.1": ff7, "8.1": ff8, "9.1": ff9}
 
 // noFFprobeRules is the rules the probe answers by with no ffprobe configured
-// (SCAN-SPIKE decision 2, server#269): the Docker image's release, the newest
-// known. No ffprobe means no fallback: a file the probe is unsure of has no
+// (SCAN-SPIKE decision 2, server#269): the newest rules, those of the Docker
+// image's release (9.1 since Alpine 3.25, which reads every fixture as 8.1
+// does). No ffprobe means no fallback: a file the probe is unsure of has no
 // duration, as every file had before.
 const noFFprobeRules = ff8
 
@@ -283,12 +285,7 @@ func (b *blockFile) boundedBy(ctx context.Context, budget int64, fn func()) (why
 // VBR guess, so one file can be held to another's (a watch rendition to its
 // source).
 func ExactDuration(ctx context.Context, r io.ReaderAt, size int64, format string) (float64, bool) {
-	b := newBlockFile(r, size)
-	if f, ok := r.(interface{ Name() string }); ok {
-		// A named file's reads given up on count on its mount (a rendition's
-		// source on a share that stopped answering), as a scan's do.
-		b.stuck = stuckByMount.For(f.Name())
-	}
+	b := newNamedBlockFile(r, size)
 	b.ff = ff8
 	p, reason, _ := fastProbe(ctx, b, strings.ToLower(format), maxProbeTime)
 	if reason != "" {
@@ -965,4 +962,15 @@ func result(durUS int64, codec string, d *avDict, chaps []Chapter) *probeResult 
 		p.Duration = printTime(durUS, 1, 1000000)
 	}
 	return p
+}
+
+// newNamedBlockFile is newBlockFile for a request's read of r: a named file's
+// reads given up on count on its mount (a rendition's source on a share that
+// stopped answering), as a scan's do.
+func newNamedBlockFile(r io.ReaderAt, size int64) *blockFile {
+	b := newBlockFile(r, size)
+	if f, ok := r.(interface{ Name() string }); ok {
+		b.stuck = stuckByMount.For(f.Name())
+	}
+	return b
 }

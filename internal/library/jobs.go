@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/kodestar/audiosilo-server/internal/catalog"
+	"github.com/kodestar/audiosilo-server/internal/fsaccess"
 )
 
 // The job queue: every library scan the server starts (on startup, on a schedule,
@@ -144,6 +145,13 @@ func (s *Scanner) Enqueue(lib catalog.Library, trigger string, startedBy *int64)
 	default:
 	}
 	return j.snapshot()
+}
+
+// Busy reports whether any scan is running or queued.
+func (s *Scanner) Busy() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.jobs.running != nil || len(s.jobs.queued) > 0
 }
 
 // Jobs returns the running job (nil when idle) and the queued ones, in order.
@@ -380,6 +388,13 @@ func closingEvent(status string, err error, res *ScanResult) catalog.RunEvent {
 		// The cause alone: the console words "stopped, nothing was removed" itself.
 		return newEvent("error", "unavailable", func(e *catalog.RunEvent) {
 			e.Detail = strings.TrimPrefix(err.Error(), ErrLibraryUnavailable.Error()+": ")
+			// A permission error already says who owns the folder. An empty,
+			// missing or unresponsive root can still name the accounts we know.
+			if failure, ok := errors.AsType[*fsaccess.Error](err); !ok || failure.Access == nil {
+				if detail := fsaccess.IdentityOf(res.rootInfo).Description("folder"); detail != "" {
+					e.Detail += ". " + detail
+				}
+			}
 		})
 	case catalog.RunCancelled, catalog.RunInterrupted:
 		return newEvent("warn", status, nil)

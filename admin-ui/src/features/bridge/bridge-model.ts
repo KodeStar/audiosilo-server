@@ -4,7 +4,7 @@ import type { BridgeJob, BridgeJobState, BridgeMapping, BridgeStatus } from '@/a
 import type { StatusTone } from '@/components/status-text';
 import type { Badge } from '@/components/ui/badge';
 import { isLoopbackUrl } from '@/features/setup/setup-model';
-import { formatNumber } from '@/lib/format';
+import { formatNumber, type Translate } from '@/lib/format';
 import { absoluteBaseName } from '@/lib/paths';
 import type { Phrase } from '@/lib/phrase';
 
@@ -13,7 +13,6 @@ import type { Phrase } from '@/lib/phrase';
 // page passes the keys these return to t(), or passes t in.
 
 /** i18next's t as far as these rules use it. */
-type Translate = (key: string, opts?: Record<string, unknown>) => string;
 
 /** Every job state, in the order the filter lists them. */
 export const BRIDGE_JOB_STATES = [
@@ -297,6 +296,7 @@ export const PROGRESS_CODES = {
   reading_recording: [],
   metadata_retrying: [],
   placing_book: [],
+  asr_turn_wait: [],
 } as const satisfies Record<string, readonly string[]>;
 
 type ProgressCode = keyof typeof PROGRESS_CODES;
@@ -365,6 +365,34 @@ export function progressText(
     ]),
   );
   return t(p.said.key, values);
+}
+
+/**
+ * "7 of 61" for a job's progress, else undefined: none without a total, nor
+ * when the step it shows already counts to it ("Downloading section 8 of 61",
+ * server#671: the total and the item done or the one under way), so the line
+ * says the count once. A step naming the total alone ("Checking 61 files")
+ * keeps it.
+ */
+export function progressCount(
+  t: Translate,
+  p: { done?: number; total?: number },
+  step: string | undefined,
+  lang: string,
+): string | undefined {
+  if (!p.total) return undefined;
+  const done = p.done ?? 0;
+  // The step's numbers, grouping marks dropped ("1,234" and "1.234" are 1234).
+  const nums = (step?.match(/\d[\d.,'\u00a0\u202f]*/g) ?? []).map((n) =>
+    Number(n.replace(/\D/g, '')),
+  );
+  const at = nums.indexOf(p.total);
+  const counted = at >= 0 && nums.some((n, i) => i !== at && (n === done || n === done + 1));
+  if (counted) return undefined;
+  return t('bridge.jobs.count', {
+    done: formatNumber(p.done ?? 0, lang),
+    total: formatNumber(p.total, lang),
+  });
 }
 
 /**

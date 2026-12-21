@@ -358,8 +358,9 @@ func (d DemoConfig) IdleTTLDuration() time.Duration {
 // GET /libraries/{id}/meta. Disabling it stops all outbound calls with one key,
 // and the `metadata` capability flag then reports false so clients hide the UI.
 type MetadataConfig struct {
-	Enabled bool   `yaml:"enabled"`  // activate the meta lookup (default true)
-	BaseURL string `yaml:"base_url"` // metaserve base URL; site at / and API at /api/v1
+	Enabled   bool   `yaml:"enabled"`    // activate the meta lookup (default true)
+	AutoMatch bool   `yaml:"auto_match"` // match new books after indexing
+	BaseURL   string `yaml:"base_url"`   // metaserve base URL; site at / and API at /api/v1
 	// Region is the Audible marketplace whose ASIN a match takes when a recording
 	// sells in several (one of Regions; "" = no preference, the US store's first).
 	Region string `yaml:"region"`
@@ -512,7 +513,7 @@ type Config struct {
 	PublicURL      string          `yaml:"public_url"` // externally reachable base URL, used in QR payloads
 	LANURL         string          `yaml:"lan_url"`    // the server's home-network address, the apps' home address ("" = derived per request; see Addresses)
 	TLS            TLSConfig       `yaml:"tls"`
-	TrustedProxies []string        `yaml:"trusted_proxies"`  // CIDRs whose X-Forwarded-For is trusted
+	TrustedProxies []string        `yaml:"trusted_proxies"`  // proxy CIDRs trusted for client IPs and external HTTPS
 	CORSOrigins    []string        `yaml:"cors_origins"`     // allowed web origins ("*" to disable check)
 	MaxUploadBytes int64           `yaml:"max_upload_bytes"` // reserved for Phase B uploads; not yet enforced (JSON bodies use a fixed 1 MiB cap)
 	WebDir         string          `yaml:"web_dir"`          // directory of the prebuilt web player served at /web; empty disables it
@@ -606,6 +607,7 @@ func Load(dataDir string) (cfg *Config, firstRun bool, err error) {
 		cfg.DataDir = dataDir
 	case errors.Is(readErr, os.ErrNotExist):
 		firstRun = true
+		cfg.Metadata.AutoMatch = true
 	default:
 		return nil, false, fmt.Errorf("read config: %w", readErr)
 	}

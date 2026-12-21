@@ -115,17 +115,26 @@ func TestAdminSetupGet(t *testing.T) {
 		t.Errorf("mount_hints is not a list: %s", body)
 	}
 
-	get(map[string]string{"X-Forwarded-For": "203.0.113.9", "Host": "books.example.com"})
+	// An untrusted proxy's X-Forwarded-Proto changes nothing: the scheme stays
+	// the direct connection's.
+	get(map[string]string{"X-Forwarded-For": "203.0.113.9", "X-Forwarded-Proto": "https", "Host": "books.example.com"})
 	if env.Request["proxied"] != true || env.Request["peer"] != "127.0.0.1" || env.Request["peer_trusted"] != false ||
-		env.Request["host"] != "books.example.com" {
-		t.Errorf("proxied request = %v, want the untrusted peer 127.0.0.1", env.Request)
+		env.Request["host"] != "books.example.com" || env.Request["scheme"] != "http" {
+		t.Errorf("proxied request = %v, want the untrusted peer 127.0.0.1 over http", env.Request)
 	}
 
 	trusted := newTestEnvWith(t, func(c *config.Config) { c.TrustedProxies = []string{"127.0.0.0/8"} })
 	adminTok, _ = opsTokens(t, trusted)
 	resp, raw := trusted.doHeaders(t, "GET", "/api/v1/admin/setup", adminTok, "", map[string]string{"X-Forwarded-For": "203.0.113.9"})
-	if resp.StatusCode != http.StatusOK || !strings.Contains(raw, `"peer":"127.0.0.1","peer_trusted":true`) {
+	if resp.StatusCode != http.StatusOK || !strings.Contains(raw, `"scheme":"http"`) ||
+		!strings.Contains(raw, `"peer":"127.0.0.1","peer_trusted":true`) {
 		t.Errorf("trusted proxy = %d %s", resp.StatusCode, raw)
+	}
+	// A trusted proxy that reports HTTPS: the scheme the links now use.
+	resp, raw = trusted.doHeaders(t, "GET", "/api/v1/admin/setup", adminTok, "",
+		map[string]string{"X-Forwarded-For": "203.0.113.9", "X-Forwarded-Proto": "https", "Host": "books.example.com"})
+	if resp.StatusCode != http.StatusOK || !strings.Contains(raw, `"host":"books.example.com","scheme":"https"`) {
+		t.Errorf("trusted TLS proxy = %d %s, want scheme https", resp.StatusCode, raw)
 	}
 	if !strings.Contains(raw, `"config_libraries":[]`) {
 		t.Errorf("no config libraries is not []: %s", raw)

@@ -3,6 +3,9 @@ package metadata
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io/fs"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -78,6 +81,172 @@ func TestDirNamesKeepsAFolderForItsTTL(t *testing.T) {
 	c.mu.Unlock()
 	if size != 0 || held != 0 {
 		t.Errorf("after expiry: %d bytes in %d entries, want none", size, held)
+	}
+}
+
+// TestDirNamesReadsAChangedFolderAgain: a kept folder whose modification time
+// has moved since its read (a name added) is read again at once, one read for
+// every request asking meanwhile (server#715); one that hasn't moved is read
+// once in the TTL however often it is asked, and one that can't be stat'd is
+// kept for its TTL.
+func TestDirNamesReadsAChangedFolderAgain(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	now := time.Unix(1000, 0)
+	c, f := newFakeDirNames(map[string][]string{dir: {"a"}, "/gone": {"x"}}, &now)
+	ask := func(d string) []string {
+		t.Helper()
+		got, err := c.Names(t.Context(), d, 10*time.Second)
+		if err != nil {
+			t.Fatalf("names of %s: %v", d, err)
+		}
+		return got
+	}
+	for range 5 {
+		ask(dir)
+	}
+	if n := f.count(dir); n != 1 {
+		t.Fatalf("an unchanged folder read %d times within the TTL, want 1", n)
+	}
+
+	f.mu.Lock()
+	f.names[dir] = []string{"a", "b"}
+	f.gate = make(chan struct{})
+	f.mu.Unlock()
+	moved := time.Now().Add(time.Minute)
+	if err := os.Chtimes(dir, moved, moved); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	var bad atomic.Int32
+	for range 8 {
+		wg.Go(func() {
+			if got, err := c.Names(t.Context(), dir, 10*time.Second); err != nil || !slices.Equal(got, []string{"a", "b"}) {
+				bad.Add(1)
+			}
+		})
+	}
+	for end := time.Now().Add(5 * time.Second); f.count(dir) < 2 && time.Now().Before(end); {
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(20 * time.Millisecond) // the others reach the wait
+	f.mu.Lock()
+	close(f.gate)
+	f.gate = nil
+	f.mu.Unlock()
+	wg.Wait()
+	if n := f.count(dir); n != 2 || bad.Load() != 0 {
+		t.Errorf("8 requests after a change: %d reads in all, %d stale answers, want one more read", n, bad.Load())
+	}
+	for range 5 {
+		ask(dir)
+	}
+	if n := f.count(dir); n != 2 {
+		t.Errorf("the folder unchanged since its new read: %d reads, want 2", n)
+	}
+
+	for range 3 {
+		ask("/gone")
+	}
+	if n := f.count("/gone"); n != 1 {
+		t.Errorf("a folder that can't be stat'd read %d times within the TTL, want 1", n)
+	}
+}
+
+// TestDirNamesReadsAgainAChangeDuringItsRead: a request that joins a read in
+// flight which began before the folder changed reads the folder again once
+// that read is done, rather than take the names from before the change.
+func TestDirNamesReadsAgainAChangeDuringItsRead(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	now := time.Unix(1000, 0)
+	c, f := newFakeDirNames(map[string][]string{dir: {"a"}}, &now)
+	f.gate = make(chan struct{})
+	first := make(chan []string, 1)
+	go func() {
+		got, _ := c.Names(t.Context(), dir, 10*time.Second)
+		first <- got
+	}()
+	for f.count(dir) == 0 { // the read is in flight, its folder stat'd
+		time.Sleep(time.Millisecond)
+	}
+	moved := time.Now().Add(time.Minute)
+	if err := os.Chtimes(dir, moved, moved); err != nil {
+		t.Fatal(err)
+	}
+	later := make(chan []string, 1)
+	go func() {
+		got, _ := c.Names(t.Context(), dir, 10*time.Second)
+		later <- got
+	}()
+	time.Sleep(20 * time.Millisecond) // the later request reaches the wait
+	f.mu.Lock()
+	close(f.gate) // the read in flight answers the names from before the change
+	again := make(chan struct{})
+	f.gate = again // a read after it waits until the names have changed
+	f.mu.Unlock()
+	if got := <-first; !slices.Equal(got, []string{"a"}) {
+		t.Fatalf("the first request got %v, want its own read's names", got)
+	}
+	f.mu.Lock()
+	f.names[dir] = []string{"a", "b"}
+	f.gate = nil
+	f.mu.Unlock()
+	close(again)
+	if got := <-later; !slices.Equal(got, []string{"a", "b"}) {
+		t.Errorf("a request after the change, joining the read begun before it, got %v, want the folder read again", got)
+	}
+	if n := f.count(dir); n != 2 {
+		t.Errorf("%d reads, want the one in flight and one after the change", n)
+	}
+}
+
+// TestDirNamesStatGivenUpOnSkipsTheRead: a read whose stat was given up on (a
+// share that stopped answering, the time spent) is that stat's error and is
+// never made, so a hung share leaves no second look hanging.
+func TestDirNamesStatGivenUpOnSkipsTheRead(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(1000, 0)
+	c, f := newFakeDirNames(map[string][]string{"/r": {"a"}}, &now)
+	c.stat = func(context.Context, string, time.Duration) (fs.FileInfo, error) {
+		return nil, fmt.Errorf("/r: %w", ErrNotAnswered)
+	}
+	if _, err := c.Names(t.Context(), "/r", time.Second); !GaveUp(err) {
+		t.Errorf("a stat given up on: %v, want ErrNotAnswered", err)
+	}
+	if n := f.count("/r"); n != 0 {
+		t.Errorf("the folder read %d times after its stat was given up on, want none", n)
+	}
+	c.stat = StatBounded // the share answers again: the folder is read
+	if got, err := c.Names(t.Context(), "/r", time.Second); err != nil || !slices.Equal(got, []string{"a"}) {
+		t.Errorf("once the share answers: %v %v, want the folder read", got, err)
+	}
+}
+
+// TestDirNamesKeptStatGivenUpOnIsTheError: a kept listing whose folder's stat
+// is given up on (a share that stopped answering) is that error, not the kept
+// names after the wait, so a walk down kept folders waits once; the entry is
+// left to its TTL and answers again once the share does.
+func TestDirNamesKeptStatGivenUpOnIsTheError(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	now := time.Unix(1000, 0)
+	c, f := newFakeDirNames(map[string][]string{dir: {"a"}}, &now)
+	if _, err := c.Names(t.Context(), dir, time.Second); err != nil {
+		t.Fatal(err)
+	}
+	c.stat = func(context.Context, string, time.Duration) (fs.FileInfo, error) {
+		return nil, fmt.Errorf("%s: %w", dir, ErrNotAnswered)
+	}
+	if got, err := c.Names(t.Context(), dir, time.Second); !GaveUp(err) {
+		t.Errorf("a kept listing whose stat was given up on: %v %v, want ErrNotAnswered", got, err)
+	}
+	c.stat = StatBounded
+	if got, err := c.Names(t.Context(), dir, time.Second); err != nil || !slices.Equal(got, []string{"a"}) {
+		t.Errorf("once the share answers: %v %v, want the kept names", got, err)
+	}
+	if n := f.count(dir); n != 1 {
+		t.Errorf("%d reads, want the kept one only", n)
 	}
 }
 

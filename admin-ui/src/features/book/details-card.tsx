@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { Undo2 } from 'lucide-react';
@@ -9,6 +9,7 @@ import {
   OVERRIDE_FIELDS,
   isLabelField,
   type AdminBookDetail,
+  type BookEditRequest,
   type FieldValue,
   type OverrideField,
 } from '@/api/types';
@@ -21,7 +22,7 @@ import { toastError } from '@/lib/errors';
 import { encodeLabels, parseLabels } from '@/lib/labels';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
-import { displayValue, shownValue, undoRevertRequest, type Drafts } from './book-model';
+import { changedSince, displayValue, shownValue, undoRequest, type Drafts } from './book-model';
 
 /** How much of a value a toast quotes. */
 const QUOTE = 60;
@@ -31,7 +32,7 @@ const quote = (s: string) => (s.length > QUOTE ? `${s.slice(0, QUOTE - 3)}...` :
  * The Details card (STYLEGUIDE.md "Provenance marker + Field row"): one row per
  * overridable field, edited in place. A commit only drafts the change (the
  * save bar saves them together); a locked field's Revert saves at once, with
- * an Undo.
+ * an Undo, as does "No number" under a series number read from the title.
  */
 export function DetailsCard({
   detail,
@@ -55,29 +56,39 @@ export function DetailsCard({
     after: Record<OverrideField, FieldValue>,
   ) => {
     const label = t(`book.field.${field}`);
+    const request = undoRequest(field, before, after);
     try {
-      settleBookEdit(
-        qc,
-        await api.editBook(b.library_id, b.path, undoRevertRequest(field, before, after)),
-      );
+      // The toast outlives the change: an edit made since is never undone with it.
+      const now = await api.adminBook(b.library_id, b.path);
+      if (changedSince(request, after, now.fields)) {
+        settleBookEdit(qc, now);
+        toast.add({
+          title: t('book.revert.undoFailed', { field: label }),
+          description: t('book.revert.changedSince'),
+          type: 'error',
+        });
+        return;
+      }
+      settleBookEdit(qc, await api.editBook(b.library_id, b.path, request));
       toast.add({ title: t('book.revert.undone', { field: label }), type: 'success' });
     } catch (err) {
       toastError(t('book.revert.undoFailed', { field: label }), err);
     }
   };
 
-  const revert = async (field: OverrideField) => {
+  // A change to one field saved at once, its toast offering to undo it.
+  const saveNow = async (
+    field: OverrideField,
+    request: BookEditRequest,
+    done: (fields: Record<OverrideField, FieldValue>) => { title: string; description?: string },
+    failed: string,
+  ) => {
     const before = detail.fields;
-    const label = t(`book.field.${field}`);
     try {
-      const next = await api.editBook(b.library_id, b.path, { revert: [field] });
+      const next = await api.editBook(b.library_id, b.path, request);
       settleBookEdit(qc, next);
-      const now = shownValue(t, field, next.fields[field]?.value ?? '');
       toast.add({
-        title: t('book.revert.done', { field: label }),
-        description: now
-          ? t('book.revert.doneBody', { value: quote(now) })
-          : t('book.revert.doneEmpty'),
+        ...done(next.fields),
         type: 'success',
         actionProps: {
           children: t('book.revert.undo'),
@@ -85,9 +96,50 @@ export function DetailsCard({
         },
       });
     } catch (err) {
-      toastError(t('book.revert.failed', { field: label }), err);
+      toastError(failed, err);
     }
   };
+
+  const revert = (field: OverrideField) => {
+    const label = t(`book.field.${field}`);
+    return saveNow(
+      field,
+      { revert: [field] },
+      (fields) => {
+        const now = shownValue(t, field, fields[field]?.value ?? '');
+        return {
+          title: t('book.revert.done', { field: label }),
+          description: now
+            ? t('book.revert.doneBody', { value: quote(now) })
+            : t('book.revert.doneEmpty'),
+        };
+      },
+      t('book.revert.failed', { field: label }),
+    );
+  };
+
+  // The number is empty already, so a draft would change nothing: the blank is
+  // saved as an edit, which stops players reading one from the title.
+  const clearNumber = () =>
+    saveNow(
+      'series_index',
+      { set: { series_index: '' } },
+      () => ({ title: t('book.titleNumber.cleared') }),
+      t('book.titleNumber.failed'),
+    );
+
+  const titleNumber = detail.title_position ? (
+    <>
+      {t('book.titleNumber.hint', { number: detail.title_position })}{' '}
+      <button
+        type="button"
+        onClick={() => void clearNumber()}
+        className="rounded-[6px] px-1.5 py-0.5 font-semibold underline underline-offset-2 hover:bg-accent hover:text-foreground"
+      >
+        {t('book.titleNumber.clear')}
+      </button>
+    </>
+  ) : undefined;
 
   return (
     <Card aria-labelledby="details-title">
@@ -106,6 +158,7 @@ export function DetailsCard({
             error={errors[f]}
             onCommit={(raw) => onCommit(f, raw)}
             onRevert={() => void revert(f)}
+            note={f === 'series_index' ? titleNumber : undefined}
           />
         ))}
       </div>
@@ -140,6 +193,7 @@ function FieldRow({
   error,
   onCommit,
   onRevert,
+  note,
 }: {
   field: OverrideField;
   value: FieldValue;
@@ -147,6 +201,8 @@ function FieldRow({
   error: string | undefined;
   onCommit: (raw: string) => void;
   onRevert: () => void;
+  /** A line under the saved value, hidden while the value is a draft. */
+  note?: ReactNode;
 }) {
   const { t } = useTranslation();
   const [editing, setEditing] = useState(false);
@@ -289,6 +345,9 @@ function FieldRow({
           </button>
         ) : null}
       </span>
+      {note && !dirty ? (
+        <p className="col-span-full text-[12.5px] text-muted-foreground md:col-start-2">{note}</p>
+      ) : null}
       {error ? (
         <p
           id={`${id}-error`}

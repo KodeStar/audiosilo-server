@@ -75,6 +75,7 @@ const (
 	maxAudibleRuntime   = 1_000_000 // seconds, over eleven days
 	maxAudibleQueryText = 200
 	maxAudibleSiblings  = 100_000
+	maxAudibleElsewhere = 5  // series folders a plan names (series_elsewhere)
 	maxAudibleContest   = 10 // a contest's other titles listed
 )
 
@@ -591,8 +592,11 @@ var (
 // AudiblePlan is where the Bridge would place a backup of a title, as it
 // planned it at its last poll: the file's library-relative path, its name,
 // the kind of place, how many books of the series are there already, the
-// state, what is in the way (or, for state error, why the plan failed) and
-// the template the plan used ("" for the automatic placement).
+// state, what is in the way (or, for state error, why the plan failed), the
+// template the plan used ("" for the automatic placement) and the series
+// folders already holding its series under another author folder, which the
+// Bridge did not place it beside (bridge#67: a pen name, or another author's
+// series of the same name; the console offers each as the destination).
 type AudiblePlan struct {
 	LibraryID int64  `json:"library_id"`
 	Path      string `json:"path"`
@@ -602,6 +606,9 @@ type AudiblePlan struct {
 	State     string `json:"state"`
 	Conflict  string `json:"conflict"`
 	Template  string `json:"template"`
+	// SeriesElsewhere: library-relative series folders ("Author/Series"),
+	// at most maxAudibleElsewhere; omitted when none (an older Bridge's).
+	SeriesElsewhere []string `json:"series_elsewhere,omitempty"`
 }
 
 // AudibleContest is a contested title's book and the account's other titles
@@ -717,9 +724,10 @@ func checkAudibleTitle(t *AudibleTitleInput) error {
 
 // checkAudiblePlan checks a title's planned destination strictly (a Bridge's
 // mistake): a library, a clean file path and name (both "" allowed only for a
-// failed plan), a known kind and state, a sibling count in range and a
-// template within MaxAudibleTemplate. Its conflict is a known one, or for a
-// failed plan the reason, cleaned and bounded.
+// failed plan), a known kind and state, a sibling count in range, a
+// template within MaxAudibleTemplate and at most maxAudibleElsewhere clean
+// series folders elsewhere. Its conflict is a known one, or for a failed plan
+// the reason, cleaned and bounded.
 func checkAudiblePlan(p *AudiblePlan) error {
 	if p == nil {
 		return nil
@@ -747,6 +755,10 @@ func checkAudiblePlan(p *AudiblePlan) error {
 		return audibleInvalid("planned.siblings out of range")
 	case !bridge.AudibleTemplateBounded(p.Template):
 		return audibleInvalid("planned.template must be at most %d bytes", bridge.MaxAudibleTemplate)
+	case len(p.SeriesElsewhere) > maxAudibleElsewhere:
+		return audibleInvalid("planned.series_elsewhere must list at most %d folders", maxAudibleElsewhere)
+	case slices.ContainsFunc(p.SeriesElsewhere, func(f string) bool { return !cleanLibPath(f) }):
+		return audibleInvalid("planned.series_elsewhere must list clean library-relative folders")
 	}
 	if failed {
 		p.Conflict = textclean.Line(p.Conflict, maxAudibleReason)
@@ -1321,7 +1333,7 @@ func (c *Catalog) BridgeBooks(ctx context.Context, libraryID int64, after string
 	defer func() { _ = rows.Close() }()
 	out := []Book{}
 	for rows.Next() {
-		b, err := scanBook(rows)
+		b, err := scanBook(ctx, rows)
 		if err != nil {
 			return nil, "", err
 		}

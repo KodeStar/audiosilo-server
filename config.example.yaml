@@ -73,8 +73,10 @@ tls:
   cert_file: ""      # selfsigned: optional explicit cert path
   key_file: ""       # selfsigned: optional explicit key path
 
-# CIDRs whose X-Forwarded-For header is trusted. Set this when running behind a
-# reverse proxy so client IPs (used for rate limiting) are accurate.
+# Reverse proxy CIDRs. The server trusts their X-Forwarded-For for client IPs
+# and their X-Forwarded-Proto (or Forwarded proto=) https for pairing and invite
+# links when public_url is unset. Those links use the request's Host, so a proxy
+# that rewrites Host should pass the original (nginx: proxy_set_header Host $host).
 trusted_proxies: []                                 # [AUDIOSILO_TRUSTED_PROXIES]
 # e.g. ["127.0.0.1/32", "10.0.0.0/8"]
 
@@ -255,6 +257,11 @@ metadata:
   # no reports (an older one, or intake off) is left alone for a week. Never on
   # a demo server. [AUDIOSILO_METADATA_REPORT_UNKNOWN]
   report_unknown: false
+  # Match new books after a scan (Settings > Community metadata). The default
+  # is on only when the server starts with no config.yaml (a new install); a
+  # config.yaml without the key, an upgraded server's or a copy of this file,
+  # reads off. [AUDIOSILO_METADATA_AUTO_MATCH]
+  # auto_match: true
 
 # Upcoming releases: once a day the server reads the community metadata for the
 # series it holds and works out, for each listener, the preorders, recent

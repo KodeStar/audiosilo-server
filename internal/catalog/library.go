@@ -41,6 +41,9 @@ func (c *Catalog) CreateLibrary(ctx context.Context, lib Library) (*Library, err
 	if !KnownKind(lib.Kind) {
 		return nil, ErrInvalidKind
 	}
+	if lib.ReadalongFromNarration && lib.Kind != KindBooks {
+		return nil, ErrNarrationKind
+	}
 	resolved, err := c.resolveRoots(ctx, lib)
 	if err != nil {
 		return nil, err
@@ -52,9 +55,11 @@ func (c *Catalog) CreateLibrary(ctx context.Context, lib Library) (*Library, err
 		}
 		// A new library lands after every other in the display order (ADMIN-12),
 		// where an order of 0 would put it among them by name.
-		return tx.QueryRowContext(ctx, `INSERT INTO libraries(name,root,default_view,scan_schedule,ignore_patterns,metadata_source,created_at,kind,sort_order)
-			VALUES(?,?,?,?,?,?,?,?,(SELECT COALESCE(MAX(sort_order) + 1, 0) FROM libraries)) RETURNING id, sort_order`,
-			lib.Name, lib.Root, lib.DefaultView, lib.ScanSchedule, joinPatterns(lib.IgnorePatterns), lib.MetadataSource, c.ts(), lib.Kind).Scan(&id, &lib.SortOrder)
+		return tx.QueryRowContext(ctx, `INSERT INTO libraries(name,root,default_view,scan_schedule,ignore_patterns,metadata_source,created_at,kind,
+			    readalong_from_narration,sort_order)
+			VALUES(?,?,?,?,?,?,?,?,?,(SELECT COALESCE(MAX(sort_order) + 1, 0) FROM libraries)) RETURNING id, sort_order`,
+			lib.Name, lib.Root, lib.DefaultView, lib.ScanSchedule, joinPatterns(lib.IgnorePatterns), lib.MetadataSource, c.ts(), lib.Kind,
+			lib.ReadalongFromNarration).Scan(&id, &lib.SortOrder)
 	})
 	if err != nil {
 		if store.IsUniqueViolation(err) {
@@ -99,6 +104,8 @@ type LibraryPatch struct {
 	ScanSchedule            *string
 	IgnorePatterns          *[]string
 	MetadataSource          *string
+	// ReadalongFromNarration is a books library's only (ErrNarrationKind).
+	ReadalongFromNarration *bool
 }
 
 // Apply writes the patch's fields onto l (a zero Library for a new one).
@@ -124,27 +131,39 @@ func (p LibraryPatch) Apply(l *Library) {
 	if p.MetadataSource != nil {
 		l.MetadataSource = *p.MetadataSource
 	}
+	if p.ReadalongFromNarration != nil {
+		l.ReadalongFromNarration = *p.ReadalongFromNarration
+	}
 }
 
-// UpdateLibrary applies an edit and returns the result, and whether it made the
-// index stale (a new root or new ignore rules), in which case the caller should
+// LibraryChanges describes the work due after a successful library edit.
+type LibraryChanges struct {
+	Scan, SourceChanged, ResolvePending bool
+}
+
+// UpdateLibrary applies an edit and returns the result and the background work due. A stale
+// index (a new root or new ignore rules) means the caller should
 // rescan. A new metadata source is no reason to: the library's books are
 // re-resolved from what the scan stored, by ResolveSources, which the edit's own
 // transaction marks due (a large library takes longer than a request may,
 // server#213). Whether the source changed is read inside that transaction, not
 // from the earlier read: an edit that raced this one may have switched it since.
-func (c *Catalog) UpdateLibrary(ctx context.Context, id int64, in LibraryPatch) (*Library, bool, error) {
+func (c *Catalog) UpdateLibrary(ctx context.Context, id int64, in LibraryPatch) (*Library, LibraryChanges, error) {
+	var changes LibraryChanges
 	existing, err := c.GetLibrary(ctx, id)
 	if err != nil {
-		return nil, false, err
+		return nil, LibraryChanges{}, err
 	}
 	if in.Kind != nil && *in.Kind != existing.Kind {
-		return nil, false, ErrKindImmutable
+		return nil, LibraryChanges{}, ErrKindImmutable
+	}
+	if in.ReadalongFromNarration != nil && *in.ReadalongFromNarration && existing.Kind != KindBooks {
+		return nil, LibraryChanges{}, ErrNarrationKind
 	}
 	before := *existing
 	in.Apply(existing)
 	if err := checkMetadataSource(existing); err != nil {
-		return nil, false, err
+		return nil, LibraryChanges{}, err
 	}
 	// Only a new root is checked for overlaps: the kind never changes, so an
 	// edit keeping its root (a rename, a setting, config sync's every start)
@@ -157,7 +176,7 @@ func (c *Catalog) UpdateLibrary(ctx context.Context, id int64, in LibraryPatch) 
 	var resolved map[string]string
 	if existing.Root != before.Root {
 		if resolved, err = c.resolveRoots(ctx, *existing); err != nil {
-			return nil, false, err
+			return nil, LibraryChanges{}, err
 		}
 	}
 	err = c.db.WithTx(ctx, "UpdateLibrary", func(tx *sql.Tx) error {
@@ -178,28 +197,37 @@ func (c *Catalog) UpdateLibrary(ctx context.Context, id int64, in LibraryPatch) 
 		}
 		if _, err := tx.ExecContext(ctx,
 			`UPDATE libraries SET name = ?, root = ?, default_view = ?, scan_schedule = ?, ignore_patterns = ?,
-			     metadata_source = ?
+			     metadata_source = ?, readalong_from_narration = ?
 			  WHERE id = ?`,
 			existing.Name, existing.Root, existing.DefaultView, existing.ScanSchedule,
-			joinPatterns(existing.IgnorePatterns), existing.MetadataSource, id); err != nil {
+			joinPatterns(existing.IgnorePatterns), existing.MetadataSource, existing.ReadalongFromNarration, id); err != nil {
 			return err
 		}
 		// A podcast library's episodes come from feed.json, never from tags or
 		// the path, and have no scanned snapshot: re-resolving them would blank
 		// what IndexPodcastShow wrote (their descriptions among it).
-		if existing.MetadataSource == stored || existing.Kind == KindPodcasts {
+		if existing.Kind == KindPodcasts {
 			return nil
 		}
+		if existing.MetadataSource == stored {
+			if in.MetadataSource != nil {
+				due, err := getServerState[map[int64]int64](ctx, tx, resolveKey)
+				_, changes.ResolvePending = due[id]
+				return err
+			}
+			return nil
+		}
+		changes.SourceChanged = true
 		return c.markResolve(ctx, tx, id)
 	})
 	if err != nil {
 		if store.IsUniqueViolation(err) {
-			return nil, false, ErrNameTaken
+			return nil, LibraryChanges{}, ErrNameTaken
 		}
-		return nil, false, err
+		return nil, LibraryChanges{}, err
 	}
-	stale := existing.Root != before.Root || !slices.Equal(existing.IgnorePatterns, before.IgnorePatterns)
-	return existing, stale, nil
+	changes.Scan = existing.Root != before.Root || !slices.Equal(existing.IgnorePatterns, before.IgnorePatterns)
+	return existing, changes, nil
 }
 
 // resolveKey is the server_state row of the libraries whose books are due a
@@ -236,69 +264,83 @@ func (c *Catalog) markResolve(ctx context.Context, tx *sql.Tx, id int64) error {
 // the pass returns its errors rather than starting again (it would fail the
 // same way).
 func (c *Catalog) ResolveSources(ctx context.Context) error {
+	// A library's failure is kept with the generation it failed at: one
+	// switched again since starts over, and its earlier failure is no longer
+	// the pass's error.
+	type cursor struct {
+		generation, after int64
+		err               error
+	}
+	progress := map[int64]cursor{}
 	for {
 		due, err := getServerState[map[int64]int64](ctx, c.db, resolveKey)
-		if err != nil || len(due) == 0 {
+		if err != nil {
 			return err
 		}
 		var errs []error
+		ran := false
 		for lib, gen := range due {
-			if err := c.resolveLibrary(ctx, lib, gen); err != nil {
-				if ctx.Err() != nil {
-					return err
-				}
-				errs = append(errs, fmt.Errorf("library %d: %w", lib, err))
+			at := progress[lib]
+			if at.generation != gen {
+				at = cursor{generation: gen}
 			}
+			if at.err != nil {
+				errs = append(errs, fmt.Errorf("library %d: %w", lib, at.err))
+				continue
+			}
+			ran = true
+			if at.after, err = c.resolveLibraryBatch(ctx, lib, gen, at.after); err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				at.err = err
+			}
+			progress[lib] = at
 		}
-		if len(errs) > 0 {
+		if !ran {
 			return errors.Join(errs...)
 		}
 	}
 }
 
-// resolveLibrary re-resolves library lib's books (refreshEffective) for the
-// change of generation gen, then marks it done and tells the OnBookChange
-// listeners, unless a later change has come meanwhile (ResolveSources then
-// starts it again).
-func (c *Catalog) resolveLibrary(ctx context.Context, lib, gen int64) error {
-	for after := int64(0); ; {
-		var ids []int64
-		done := false
-		err := c.db.WithTx(ctx, "ResolveSources", func(tx *sql.Tx) error {
-			due, err := getServerState[map[int64]int64](ctx, tx, resolveKey)
-			if err != nil || due[lib] != gen {
-				return err // overtaken: ids stays empty
-			}
-			ids, err = queryRows(ctx, tx, func(r *sql.Rows, id *int64) error { return r.Scan(id) },
-				`SELECT id FROM books WHERE library_id = ? AND id > ? ORDER BY id LIMIT ?`, lib, after, resolveBatch)
-			if err != nil {
-				return err
-			}
-			for _, id := range ids {
-				if _, err := refreshOrSkip(ctx, tx, id); err != nil {
-					return err
-				}
-			}
-			if len(ids) < resolveBatch {
-				// The last batch: the library is done, in the same transaction.
-				done = true
-				delete(due, lib)
-				return putServerState(ctx, tx, resolveKey, due, c.stamp())
-			}
-			return nil
-		})
+// resolveLibraryBatch gives this library one transaction before the others
+// take their turns. A new generation starts again at the first book.
+func (c *Catalog) resolveLibraryBatch(ctx context.Context, lib, gen, after int64) (int64, error) {
+	var ids []int64
+	done := false
+	err := c.db.WithTx(ctx, "ResolveSources", func(tx *sql.Tx) error {
+		due, err := getServerState[map[int64]int64](ctx, tx, resolveKey)
+		if err != nil || due[lib] != gen {
+			return err // a later pass picks up the new generation
+		}
+		ids, err = queryRows(ctx, tx, func(r *sql.Rows, id *int64) error { return r.Scan(id) },
+			`SELECT id FROM books WHERE library_id = ? AND id > ? ORDER BY id LIMIT ?`, lib, after, resolveBatch)
 		if err != nil {
 			return err
 		}
-		if done {
-			c.changed()
-			return nil
+		for _, id := range ids {
+			if _, err := refreshOrSkip(ctx, tx, id); err != nil {
+				return err
+			}
 		}
-		if len(ids) == 0 {
-			return nil // overtaken by a later change
+		if len(ids) < resolveBatch {
+			// The last batch: the library is done, in the same transaction.
+			done = true
+			delete(due, lib)
+			return putServerState(ctx, tx, resolveKey, due, c.stamp())
 		}
-		after = ids[len(ids)-1]
+		return nil
+	})
+	if err != nil {
+		return 0, err
 	}
+	if done {
+		c.changed()
+	}
+	if done || len(ids) == 0 {
+		return 0, nil
+	}
+	return ids[len(ids)-1], nil
 }
 
 // scannedUnreadableDetail is the detail of a book's read problem when its
@@ -455,13 +497,14 @@ func (c *Catalog) DeleteLibrary(ctx context.Context, id int64) error {
 }
 
 // libraryCols is what scanLibrary reads.
-const libraryCols = `id, name, root, default_view, sort_order, scan_schedule, ignore_patterns, metadata_source, kind`
+const libraryCols = `id, name, root, default_view, sort_order, scan_schedule, ignore_patterns, metadata_source, kind,
+	readalong_from_narration`
 
 func scanLibrary(row interface{ Scan(...any) error }) (*Library, error) {
 	var l Library
 	var patterns string
 	if err := row.Scan(&l.ID, &l.Name, &l.Root, &l.DefaultView, &l.SortOrder, &l.ScanSchedule, &patterns,
-		&l.MetadataSource, &l.Kind); err != nil {
+		&l.MetadataSource, &l.Kind, &l.ReadalongFromNarration); err != nil {
 		return nil, err
 	}
 	l.IgnorePatterns = splitPatterns(patterns)
@@ -560,6 +603,10 @@ const (
 
 var ErrInvalidKind = errors.New("invalid library kind")
 var ErrKindImmutable = errors.New("library kind is immutable")
+
+// ErrNarrationKind refuses read-along from the narration on a library that
+// isn't a books library (a podcast's episodes have no ebook).
+var ErrNarrationKind = errors.New("read-along from the narration is for a books library")
 var ErrRootOverlaps = errors.New("podcast library roots must not overlap other libraries")
 
 // checkLibraryRoot runs with the writer held (q a writer transaction) so

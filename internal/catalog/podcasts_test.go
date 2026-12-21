@@ -331,7 +331,7 @@ func TestPodcastFoldingOddOutcomes(t *testing.T) {
 		t.Fatalf("state %+v %v", st, err)
 	}
 	var p bridge.PollParams
-	if err := json.Unmarshal(st.PollParams(true), &p); err != nil || len(p.ETag) > bridge.MaxPollValidator {
-		t.Fatalf("params %s %v", st.PollParams(true), err)
+	if err := json.Unmarshal(st.PollParams(bridge.PollParams{Scheduled: true}), &p); err != nil || len(p.ETag) > bridge.MaxPollValidator {
+		t.Fatalf("params %s %v", st.PollParams(bridge.PollParams{Scheduled: true}), err)
 	}
 }

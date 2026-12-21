@@ -14,6 +14,7 @@ import (
 	"github.com/kodestar/audiosilo-server/internal/auth"
 	"github.com/kodestar/audiosilo-server/internal/catalog"
 	"github.com/kodestar/audiosilo-server/internal/config"
+	"github.com/kodestar/audiosilo-server/internal/fsaccess"
 	"github.com/kodestar/audiosilo-server/internal/library"
 	"github.com/kodestar/audiosilo-server/internal/metadata"
 )
@@ -151,7 +152,8 @@ func (a *API) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 // access included), the shares granted to it, its issued auth codes (metadata
 // only - the plaintext codes are never stored), its own household members,
 // whether it has a calendar feed link (calendar_link: {active, created_at},
-// never the secret) and, for a member on "collections", the owner's
+// never the secret), how many live e-reader tokens it holds (reader_tokens,
+// for the End keys button) and, for a member on "collections", the owner's
 // collections shared with it. A
 // member's detail also carries what their owner reaches (owner_libraries,
 // owner_is_admin), so the console's Access tab needs no second detail.
@@ -210,6 +212,12 @@ func (a *API) handleGetUserDetail(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not load the calendar link")
 		return
 	}
+	readers, err := a.auth.CountReaderTokens(r.Context(), id)
+	if err != nil {
+		a.log.Warn("list e-reader tokens failed", "user", id, "err", err)
+		writeError(w, http.StatusInternalServerError, "could not load the e-reader tokens")
+		return
+	}
 	active, sso := a.oidcIssuer(), false
 	ids := make([]adminIdentity, len(identities))
 	for i, ident := range identities {
@@ -227,6 +235,7 @@ func (a *API) handleGetUserDetail(w http.ResponseWriter, r *http.Request) {
 		"member_collections":   shared,
 		"identities":           ids,
 		"calendar_link":        feed,
+		"reader_tokens":        readers,
 	}
 	if u.IsMember() {
 		ownerLibs, ownerAdmin := []catalog.Library{}, false
@@ -722,12 +731,13 @@ func (a *API) handleSignOutEverywhere(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]int64{"signed_out": n})
 }
 
-// handleEndKeys ends a person's API keys and their calendar feed link (the
-// console's "End API keys and calendar link" on People > a person > Devices,
-// server#285): every live key revoked and the link deleted in one write, so
-// neither works on the next request. Their sessions stay (Sign out everywhere
-// is the other lever). Answers {"api_keys": n, "calendar_link": bool}, what it
-// ended; audit user.end_keys with the same.
+// handleEndKeys ends a person's API keys, e-reader tokens and calendar feed
+// link (the console's End keys button on People > a person > Devices,
+// server#285, the e-reader tokens since server#234): every live key and token
+// revoked and the link deleted in one write, so none works on the next request.
+// Their sessions stay (Sign out everywhere is the other lever). Answers
+// {"api_keys": n, "reader_tokens": n, "calendar_link": bool}, what it ended;
+// audit user.end_keys with the same.
 func (a *API) handleEndKeys(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathInt(r, "id")
 	if !ok {
@@ -745,7 +755,7 @@ func (a *API) handleEndKeys(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.audit(r, "user.end_keys", a.userName(r, id),
-		map[string]any{"api_keys": ended.APIKeys, "calendar_link": ended.CalendarLink})
+		map[string]any{"api_keys": ended.APIKeys, "reader_tokens": ended.ReaderTokens, "calendar_link": ended.CalendarLink})
 	writeJSON(w, http.StatusOK, ended)
 }
 
@@ -755,16 +765,20 @@ func (a *API) handleEndKeys(w http.ResponseWriter, r *http.Request) {
 // list shows every library's state.
 type adminLibrary struct {
 	catalog.Library
-	BookCount int                  `json:"book_count"`
-	Available bool                 `json:"available"`
-	Scan      library.ScanProgress `json:"scan"`
+	FolderAccess *fsaccess.Identity   `json:"folder_access,omitempty"`
+	BookCount    int                  `json:"book_count"`
+	Available    bool                 `json:"available"`
+	Scan         library.ScanProgress `json:"scan"`
 	// The admin-only settings (off the player's library wire) and, with a schedule,
 	// when the next scheduled scan is due.
 	FromConfig     bool     `json:"from_config"`
 	ScanSchedule   string   `json:"scan_schedule"`
 	IgnorePatterns []string `json:"ignore_patterns"`
 	MetadataSource string   `json:"metadata_source"`
-	NextScanAt     string   `json:"next_scan_at,omitempty"`
+	// ReadalongFromNarration: the Bridge may make a read-along for a book with
+	// no ebook from its narration (Bridge Phase 3d; false for a podcasts library).
+	ReadalongFromNarration bool   `json:"readalong_from_narration"`
+	NextScanAt             string `json:"next_scan_at,omitempty"`
 }
 
 func (a *API) handleAdminListLibraries(w http.ResponseWriter, r *http.Request) {
@@ -788,7 +802,7 @@ func (a *API) adminLibraries(ctx context.Context) ([]adminLibrary, error) {
 	if err != nil {
 		return nil, err
 	}
-	available := a.scanner.RootsAvailable(libs, counts)
+	statuses := a.scanner.RootStatuses(libs, counts)
 	next, err := a.scanner.NextScans(ctx, libs)
 	if err != nil {
 		return nil, err
@@ -798,12 +812,15 @@ func (a *API) adminLibraries(ctx context.Context) ([]adminLibrary, error) {
 		out[i] = adminLibrary{
 			Library:        l,
 			BookCount:      counts[l.ID],
-			Available:      available[l.ID],
+			Available:      statuses[l.ID].Available,
+			FolderAccess:   statuses[l.ID].Access,
 			Scan:           a.scanner.Progress(l.ID),
 			FromConfig:     a.configLibrary(l.Name),
 			ScanSchedule:   l.ScanSchedule,
 			IgnorePatterns: l.IgnorePatterns,
 			MetadataSource: l.MetadataSource,
+
+			ReadalongFromNarration: l.ReadalongFromNarration,
 		}
 		if at, ok := next[l.ID]; ok {
 			out[i].NextScanAt = at.UTC().Format(time.RFC3339)
@@ -856,7 +873,15 @@ func writeFolderError(w http.ResponseWriter, err error) {
 		writeErrorCode(w, http.StatusBadRequest, codePathNotAbsolute, "path must be absolute")
 		return
 	}
-	writeErrorCode(w, http.StatusNotFound, codeFolderUnreadable, "folder not found or not readable")
+	access := fsaccess.IdentityOf(nil)
+	if e, ok := errors.AsType[*fsaccess.Error](err); ok && e.Access != nil {
+		access = e.Access
+	}
+	body := map[string]any{"error": "folder not found or not readable", "code": codeFolderUnreadable}
+	if access != nil {
+		body["folder_access"] = access
+	}
+	writeJSON(w, http.StatusNotFound, body)
 }
 
 // libraryRequest is the body of a library create or edit. The scan settings are
@@ -869,6 +894,8 @@ type libraryRequest struct {
 	ScanSchedule   *string   `json:"scan_schedule"`
 	IgnorePatterns *[]string `json:"ignore_patterns"`
 	MetadataSource *string   `json:"metadata_source"`
+	// ReadalongFromNarration is a books library's only (400 invalid_library_kind).
+	ReadalongFromNarration *bool `json:"readalong_from_narration"`
 }
 
 // changes are the fields an edit sent, for the audit log.
@@ -888,16 +915,24 @@ func (req libraryRequest) changes() map[string]any {
 	if req.MetadataSource != nil {
 		d["metadata_source"] = *req.MetadataSource
 	}
+	if req.ReadalongFromNarration != nil {
+		d["readalong_from_narration"] = *req.ReadalongFromNarration
+	}
 	return d
 }
 
 // patch is the request as a validated edit (library.ValidatePatch's errors).
 func (req libraryRequest) patch() (catalog.LibraryPatch, error) {
 	p := catalog.LibraryPatch{Kind: req.Kind, Name: req.Name, Root: req.Root, DefaultView: req.DefaultView,
-		ScanSchedule: req.ScanSchedule, IgnorePatterns: req.IgnorePatterns, MetadataSource: req.MetadataSource}
+		ScanSchedule: req.ScanSchedule, IgnorePatterns: req.IgnorePatterns, MetadataSource: req.MetadataSource,
+		ReadalongFromNarration: req.ReadalongFromNarration}
 	return p, library.ValidatePatch(&p)
 }
 
+// handleCreateLibrary adds a library and queues its first scan. A podcasts
+// library on a folder that already holds audiobooks is 409 folder_has_books,
+// nothing created; one that overlaps another library's is 409 root_overlaps
+// whatever it holds (library.CheckPodcastRoot).
 func (a *API) handleCreateLibrary(w http.ResponseWriter, r *http.Request) {
 	var req libraryRequest
 	if err := decodeJSON(r, &req, 0); err != nil {
@@ -923,6 +958,10 @@ func (a *API) handleCreateLibrary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p.Apply(&lib)
+	if err := a.scanner.CheckPodcastRoot(r.Context(), lib); err != nil {
+		a.writeCatalogError(w, err, "create library: check folder", "could not check the folder", "name", lib.Name)
+		return
+	}
 	created, err := a.cat.CreateLibrary(r.Context(), lib)
 	if err != nil {
 		a.writeCatalogError(w, err, "create library failed", "could not create library", "name", lib.Name)
@@ -931,11 +970,17 @@ func (a *API) handleCreateLibrary(w http.ResponseWriter, r *http.Request) {
 	a.audit(r, "library.create", created.Name, map[string]any{"root": created.Root})
 	// Kick off an initial scan in the background; browsing works immediately.
 	a.startScan(r, *created, library.TriggerManual)
-	writeJSON(w, http.StatusCreated, created)
+	// The switch is json:"-" on catalog.Library (no player sees it), so the
+	// answer names it as the PATCH's does.
+	writeJSON(w, http.StatusCreated, struct {
+		*catalog.Library
+		ReadalongFromNarration bool `json:"readalong_from_narration"`
+	}{Library: created, ReadalongFromNarration: created.ReadalongFromNarration})
 }
 
 // handleUpdateLibrary edits a library: name, root, default view, scan schedule,
-// ignore rules and metadata source. A new root or new ignore rules make the index
+// ignore rules, metadata source and read-along from the narration (a books
+// library's only: 400 invalid_library_kind). A new root or new ignore rules make the index
 // stale, so either queues a rescan, returned as `job`; browsing still works
 // immediately. A new metadata source re-resolves the books before it answers.
 // A library config.yaml declares keeps the name and folder declared there: every
@@ -945,7 +990,9 @@ func (a *API) handleCreateLibrary(w http.ResponseWriter, r *http.Request) {
 // the same values resent write nothing (a respelled folder would be stored as
 // typed and rescanned); its other settings stay editable. Another library
 // renamed to a declared name with another folder is 409 name_taken, as the next
-// start would give it the declared folder.
+// start would give it the declared folder. A podcasts library moved to a folder
+// that already holds audiobooks is 409 folder_has_books, nothing changed; an
+// edit keeping the folder is never checked, whatever it holds by now.
 func (a *API) handleUpdateLibrary(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathInt(r, "id")
 	if !ok {
@@ -962,8 +1009,9 @@ func (a *API) handleUpdateLibrary(w http.ResponseWriter, r *http.Request) {
 		a.writeCatalogError(w, err, "update library failed", "could not update library", "library", id)
 		return
 	}
-	// Only a server whose config declares libraries needs the current row.
-	if (req.Name != "" || req.Root != "") && len(a.config().Libraries) > 0 {
+	// Only a folder sent, or a name on a server whose config declares
+	// libraries, needs the current row.
+	if req.Root != "" || (req.Name != "" && len(a.config().Libraries) > 0) {
 		cur, err := a.cat.GetLibrary(r.Context(), id)
 		if errors.Is(err, catalog.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "library not found")
@@ -985,8 +1033,16 @@ func (a *API) handleUpdateLibrary(w http.ResponseWriter, r *http.Request) {
 			writeConfigNameTaken(w)
 			return
 		}
+		if p.Root != "" && !sameRoot(p.Root, cur.Root) {
+			moved := *cur
+			moved.Root = p.Root
+			if err := a.scanner.CheckPodcastRoot(r.Context(), moved); err != nil {
+				a.writeCatalogError(w, err, "update library: check folder", "could not check the folder", "library", id)
+				return
+			}
+		}
 	}
-	updated, stale, err := a.cat.UpdateLibrary(r.Context(), id, p)
+	updated, changes, err := a.cat.UpdateLibrary(r.Context(), id, p)
 	if errors.Is(err, catalog.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "library not found")
 		return
@@ -996,19 +1052,24 @@ func (a *API) handleUpdateLibrary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.audit(r, "library.update", updated.Name, req.changes())
-	resolving := false
-	if req.MetadataSource != nil {
+	resolving := changes.ResolvePending
+	if changes.SourceChanged {
 		resolving = !awaitResolve(r.Context(), a.resolveSources()) || a.resolvePending()
+	} else if resolving && !a.resolvePending() {
+		// A previous run exhausted its retries. A re-save can restart it
+		// without making the caller wait on the same change.
+		a.resolveSources()
 	}
 	// Resolving: the books are still taking the new metadata source when this
 	// answers (a large library finishes in the background, a run that failed
 	// is run again later), so the console says so rather than "updated".
 	resp := struct {
 		*catalog.Library
-		Job       *library.Job `json:"job,omitempty"`
-		Resolving bool         `json:"resolving,omitempty"`
-	}{Library: updated, Resolving: resolving}
-	if stale {
+		ReadalongFromNarration bool         `json:"readalong_from_narration"`
+		Job                    *library.Job `json:"job,omitempty"`
+		Resolving              bool         `json:"resolving,omitempty"`
+	}{Library: updated, ReadalongFromNarration: updated.ReadalongFromNarration, Resolving: resolving}
+	if changes.Scan {
 		// The folders kept open under its old root are let go of now, not
 		// when they have gone unused a moment: that root can be unmounted
 		// once the reads still under way there end.
@@ -1132,8 +1193,8 @@ func (a *API) handleSetFolderOverride(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "path is required")
 		return
 	}
-	if _, err := library.ContentJoin(lib.Root, path); metadata.GaveUp(err) {
-		writeShareNotAnswering(w) // the join's look a share failed: no answer about the path
+	if _, err := library.ContentJoinBounded(r.Context(), lib.Root, path, a.fileWait); metadata.GaveUp(err) {
+		writeShareNotAnswering(w) // the join's look a share failed or never answered: no answer about the path
 		return
 	} else if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid path")

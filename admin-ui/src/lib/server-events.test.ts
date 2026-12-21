@@ -49,6 +49,18 @@ describe('describeEvent', () => {
     );
   });
 
+  it("keeps the offline scan's details and reads older events without them", () => {
+    const detail = 'The server runs as user 1000:1000 and the folder belongs to 1026:100.';
+    expect(describeEvent(ev('library_unavailable', { detail })).body?.values?.detail).toBe(
+      ' ' + detail,
+    );
+    expect(describeEvent(ev('library_unavailable', {})).body?.values?.detail).toBe('');
+    expect(
+      describeEvent(ev('library_unavailable', { detail: "the server can't read /books" })).body
+        ?.values?.detail,
+    ).toBe(" The server can't read /books");
+  });
+
   it('joins a device and its app, and survives missing or odd data', () => {
     expect(
       describeEvent(ev('new_device', { user: 'sam', device: "Sam's iPhone", app: 'AudioSilo 1.4' }))
@@ -290,6 +302,15 @@ describe('Bridge job events', () => {
     });
     expect(d.tone).toBe('info');
     expect(d.link).toEqual({ destination: 'library', section: 'libraries' });
+  });
+
+  it('links a Bridge internet outage to the Bridge settings', () => {
+    expect(describeEvent(ev('podcast_feed_failing', { code: 'bridge_internet_offline' }))).toEqual({
+      title: { key: 'events.podcast_feed_failing.bridgeOffline' },
+      body: { key: 'events.podcast_feed_failing.feedsPaused' },
+      tone: 'warn',
+      link: { destination: 'server', topic: 'bridge' },
+    });
   });
 
   it("words a failing feed's code, never more", () => {

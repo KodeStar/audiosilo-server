@@ -294,7 +294,7 @@ function BackupList({ env, schedule }: { env: BackupsEnvelope; schedule: string 
         </ul>
       )}
       <p className="border-t px-5 py-3.5 text-[12.5px] text-muted-foreground">
-        {t(schedText.key, schedText.values)}
+        {t(schedText.key, schedText.values ?? {})}
         {status.next
           ? ` ${t('backups.nextAt', { when: formatDateTime(status.next, lang) })}`
           : ''}{' '}

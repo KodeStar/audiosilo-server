@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"net/http"
@@ -191,14 +192,22 @@ func TestCompressLeavesOtherAnswers(t *testing.T) {
 // TestCompressExclusions: the request half of the rule. Only a route registered
 // with compressJSON is compressed, and only its GET (or HEAD) without a Range:
 // never a write (every credential is minted by one), a credential read
-// (/auth/tokens), the media (stream, cover, ebook, /meta/cover, a backup's
-// download, the Upcoming covers and the calendar feed), the Bridge's routes (the
-// long-poll claim) or a path no route opted in for (an unknown one's 404 too),
-// however large the JSON.
+// (/auth/tokens, /me/reader-tokens, a member's e-reader tokens), the media (stream, cover, ebook,
+// /meta/cover, /meta/portrait, a backup's download, the Upcoming covers and the calendar feed),
+// the Bridge's routes (the long-poll claim), KOReader's /kosync routes and the
+// OPDS catalog (an e-reader token's own, never opted in; OPDS is XML and the
+// EPUB) or a path no route opted in for (an
+// unknown one's 404 too), however large the JSON. A kosync row carries a live
+// e-reader key, so it reaches the handler: requireReaderAuth's own 401, 429 or
+// 503 would answer identity whatever the registration wraps.
 func TestCompressExclusions(t *testing.T) {
 	t.Parallel()
 	e := newTestEnv(t)
 	tok := adminSession(t, e)
+	_, secret := mintReader(t, e, tok, "Kobo")
+	reader := map[string]string{"X-Auth-User": "reader", "X-Auth-Key": auth.ReaderKey(secret)}
+	pull := kosyncPath + "/syncs/progress/" + kosyncDoc
+	opds := map[string]string{"Authorization": "Basic " + base64.StdEncoding.EncodeToString([]byte("reader:"+secret))}
 	for _, c := range []struct {
 		method, path string
 		headers      map[string]string
@@ -209,6 +218,7 @@ func TestCompressExclusions(t *testing.T) {
 		{"GET", "/api/v1/server", nil, true},
 		{"GET", "/api/v1/libraries/1/meta", nil, true},
 		{"GET", "/api/v1/me/upcoming", nil, true},
+		{"GET", "/api/v1/people/portraits", nil, true},
 		// The console's big reads compressed before the opt-in, and hold no credential.
 		{"GET", "/api/v1/admin/libraries/1/export", nil, true},
 		{"GET", "/api/v1/admin/logs", nil, true},
@@ -228,17 +238,26 @@ func TestCompressExclusions(t *testing.T) {
 		{"POST", "/api/v1/demo/session", nil, false},
 		{"POST", "/api/v1/admin/covers", nil, false},
 		{"PUT", "/api/v1/me/queue", nil, false},
+		{"POST", "/api/v1/me/reader-tokens", nil, false},
+		{"DELETE", "/api/v1/me/reader-tokens/999999", nil, false},
+		{"POST", "/kosync/users/create", nil, false},
+		{"PUT", "/kosync/syncs/progress", reader, false},
 		{"HEAD", "/api/v1/libraries/1/books", nil, true},
 		{"HEAD", "/api/v1/libraries/1/stream", nil, false},
 		{"HEAD", "/api/v1/libraries/1/ebook", nil, false},
 		{"HEAD", "/api/v1/admin/backups/audiosilo-2026.db", nil, false},
 		{"HEAD", "/api/v1/auth/tokens", nil, false},
+		{"HEAD", "/api/v1/me/reader-tokens", nil, false},
+		{"HEAD", "/api/v1/me/household/members/2/reader-tokens", nil, false},
+		{"HEAD", "/kosync/users/auth", reader, false},
+		{"HEAD", pull, reader, false},
 		{"HEAD", bridgeClaimPath, nil, false},
 		{"HEAD", "/api/v1/me/upcoming/releases.ics", nil, false},
 		{"HEAD", "/api/v1/me/upcoming/cover", nil, false},
 		{"HEAD", "/api/v1/me/upcoming/calendar", nil, false},
 		{"HEAD", "/api/v1/libraries/1/cover", nil, false},
 		{"HEAD", "/api/v1/libraries/1/meta/cover", nil, false},
+		{"HEAD", "/api/v1/meta/portrait", nil, false},
 		{"HEAD", "/api/v1/podcasts/discovery/artwork", nil, false},
 		{"HEAD", "/api/v1/podcasts/opml/export", nil, false},
 		{"HEAD", "/api/v1/bridge/libraries/1/book", nil, false},
@@ -247,12 +266,20 @@ func TestCompressExclusions(t *testing.T) {
 		{"GET", "/api/v1/libraries/1/cover", nil, false},
 		{"GET", "/api/v1/libraries/1/ebook", nil, false},
 		{"GET", "/api/v1/libraries/1/meta/cover", nil, false},
+		{"GET", "/api/v1/meta/portrait", nil, false},
 		{"GET", "/api/v1/me/upcoming/releases.ics", nil, false},
 		{"GET", "/api/v1/me/upcoming/cover", nil, false},
 		{"GET", "/api/v1/me/upcoming/calendar", nil, false},
 		{"GET", "/api/v1/admin/backups/audiosilo-2026.db", nil, false},
 		{"GET", "/api/v1/podcasts/discovery/artwork", nil, false},
 		{"GET", "/api/v1/podcasts/opml/export", nil, false},
+		{"GET", "/api/v1/me/reader-tokens", nil, false},
+		{"GET", "/api/v1/me/household/members/2/reader-tokens", nil, false},
+		{"GET", "/kosync/users/auth", reader, false},
+		{"GET", pull, reader, false},
+		{"GET", "/opds/all", opds, false},
+		{"HEAD", "/opds/all", opds, false},
+		{"GET", "/opds/ebook?library=1&path=x", opds, false},
 		{"GET", "/api/v1/future-credential", nil, false},
 		{"GET", "/api/v1/bridge/jobs/next", nil, false},
 		{"GET", "/api/v1/bridge/libraries/1/book", nil, false},
@@ -262,11 +289,18 @@ func TestCompressExclusions(t *testing.T) {
 		{"GET", "/healthz", nil, false},
 	} {
 		resp, _ := e.raw(t, c.method, c.path, tok, true, c.headers)
+		if (c.headers["X-Auth-Key"] != "" || c.headers["Authorization"] != "") && (resp.StatusCode == http.StatusUnauthorized ||
+			resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable) {
+			t.Errorf("%s %s: the reader token's auth answered %d, the handler was not reached", c.method, c.path, resp.StatusCode)
+		}
 		// Even a small JSON answer on an opted-in route advertises its coding.
 		if got := strings.HasPrefix(resp.Header.Get("Content-Type"), "application/json") && hasVaryAE(resp.Header); got != c.want {
 			t.Errorf("%s %s %v: status %d, headers %v, want compression eligible %v", c.method, c.path, c.headers, resp.StatusCode, resp.Header, c.want)
 		}
-		if !c.want && resp.Header.Get("Content-Encoding") == "gzip" && strings.HasPrefix(c.path, "/api/") {
+		// internal/web gzips its own static documents; every other answer here
+		// stays identity, whatever mount it is under.
+		static := strings.HasPrefix(c.path, "/web/") || strings.HasPrefix(c.path, "/admin/") || c.path == "/setup"
+		if !c.want && !static && resp.Header.Get("Content-Encoding") == "gzip" {
 			t.Errorf("%s %s unexpectedly gzipped", c.method, c.path)
 		}
 	}

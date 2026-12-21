@@ -207,36 +207,40 @@ export function signinLook(s: OIDCStatus): { key: string; tone: StatusTone } {
 }
 
 /**
- * A switch-on of the unknown-ASIN report the Metadata topic watches for its run
- * (server#335): when it was saved, and the last run's time then.
+ * A run the Metadata topic watches for: a switch-on of the unknown-ASIN report's
+ * (server#335), or an upcoming releases Check now's (useUpcomingCheck). When it
+ * was asked for, and the last run's time then.
  */
-export interface ReportWatch {
+export interface RunWatch {
   at: number;
   lastRun: string | undefined;
 }
 
-/** How long a switch-on is watched: its run starts at once unless one ran within the day. */
-export const REPORT_WATCH_MS = 10 * 60_000;
+/**
+ * How long a run is watched for: a switch-on's starts at once unless one ran
+ * within the day, a Check now's at once.
+ */
+export const RUN_WATCH_MS = 10 * 60_000;
 
-/** Whether a watched run is still awaited: no run recorded since, within REPORT_WATCH_MS. */
+/** Whether a watched run is still awaited: no run recorded since, within RUN_WATCH_MS. */
 export function awaitingRun(
-  watch: ReportWatch | null,
+  watch: RunWatch | null,
   lastRun: string | undefined,
   now: number,
 ): boolean {
-  return watch !== null && now - watch.at < REPORT_WATCH_MS && lastRun === watch.lastRun;
+  return watch !== null && now - watch.at < RUN_WATCH_MS && lastRun === watch.lastRun;
 }
 
 /**
  * Whether the Metadata topic asks again for the report's status: only while
  * it is on and a run is near. One that never ran (its first run is due about
  * an hour after the start, or at once once switched on), or a switch-on saved
- * here (watch) less than REPORT_WATCH_MS ago with no run recorded since. A
+ * here (watch) less than RUN_WATCH_MS ago with no run recorded since. A
  * settled status changes once a day, so it isn't polled.
  */
 export function pollsReport(
   m: AdminSettings['metadata'],
-  watch: ReportWatch | null,
+  watch: RunWatch | null,
   now: number,
 ): boolean {
   if (!m.enabled || !m.report_unknown) return false;

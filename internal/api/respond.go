@@ -51,8 +51,12 @@ func credentialFrom(ctx context.Context) auth.Credential {
 }
 
 // withCredential returns ctx carrying the authenticated user and the credential
-// that proved it (userFrom, credentialFrom).
+// that proved it (userFrom, credentialFrom), and whether that credential sees a
+// book's EPUB made from its narration (catalog.WithNarrationEbooks, the
+// old-client gate auth.Credential.Sees), which every catalog read of a book
+// applies.
 func withCredential(ctx context.Context, u *auth.User, cred auth.Credential) context.Context {
+	ctx = catalog.WithNarrationEbooks(ctx, cred.Sees(auth.ContentNarrationEbooks))
 	return context.WithValue(context.WithValue(ctx, userKey, u), credentialKey, cred)
 }
 
@@ -72,10 +76,27 @@ func writeJSONBytes(w http.ResponseWriter, body []byte) {
 
 func jsonHeader(w http.ResponseWriter, status int) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	if status == http.StatusUnauthorized && w.Header().Get(headerUnauthorized) == "" {
-		w.Header().Set(headerUnauthorized, unauthorizedPlain)
-	}
+	markServer401(w.Header(), status)
 	w.WriteHeader(status)
+}
+
+// markServer401 marks a 401 as the server's own (headerUnauthorized), unless
+// a refusal already set its code.
+func markServer401(h http.Header, status int) {
+	if status == http.StatusUnauthorized && h.Get(headerUnauthorized) == "" {
+		h.Set(headerUnauthorized, unauthorizedPlain)
+	}
+}
+
+// writePlain writes msg as a plain-text answer (the OPDS routes', whose
+// clients read no JSON), a 401 marked as jsonHeader marks one.
+func writePlain(w http.ResponseWriter, status int, msg string) {
+	h := w.Header()
+	h.Set("Content-Type", "text/plain; charset=utf-8")
+	h.Set("X-Content-Type-Options", "nosniff")
+	markServer401(h, status)
+	w.WriteHeader(status)
+	_, _ = io.WriteString(w, msg+"\n") //nolint:gosec // G705: text/plain with nosniff, never rendered as markup
 }
 
 // headerUnauthorized marks every 401 the server itself writes (jsonHeader), so
@@ -113,8 +134,9 @@ const (
 	codeUsernameTaken            = "username_taken"
 	codeUsernameRequired         = "username_required"
 	codeCurrentPasswordIncorrect = "current_password_incorrect"
-	codeInviteUsed               = "invite_used"    // redeem, exchange: a real invite with no uses left
-	codeInviteExpired            = "invite_expired" // redeem, exchange: a real invite past its expiry
+	codeInviteUsed               = "invite_used"                // redeem, exchange: a real invite with no uses left
+	codeInviteUsedByDevice       = "invite_used_by_this_device" // exchange: this device_id's session from the invite (through any of its tokens) still lives and no retry applies: spent or late, its invite expired, or the session was used
+	codeInviteExpired            = "invite_expired"             // redeem, exchange: a real invite past its expiry
 	codeNameTaken                = "name_taken"
 	codeConfigLibrary            = "config_library" // a library the config declares: renamed, moved or deleted here
 	codeLastAdmin                = "last_admin"
@@ -166,7 +188,8 @@ const (
 	codeCollectionsFull          = "collections_full"
 	codeNoRegion                 = "no_region"
 	codeMatchRunBusy             = "match_run_busy"
-	codeReportOff                = "report_off" // an unknown_asin match run while the unknown-ASIN report is off
+	codeBookChanged              = "book_changed" // 409: a match accept whose proposal's basis the book no longer has (catalog.ErrBookChanged)
+	codeReportOff                = "report_off"   // an unknown_asin match run while the unknown-ASIN report is off
 	codeMatchRunNotReady         = "match_run_not_ready"
 	codeMatchRunNotRunning       = "match_run_not_running"
 	codeInvalidRequest           = "invalid_request"    // a malformed field the message names (also sent as a literal by older handlers)
@@ -273,6 +296,8 @@ func (a *API) writeCatalogError(w http.ResponseWriter, err error, op, genericMsg
 		writeErrorCode(w, 400, "invalid_kind", "Kind must be books or podcasts.")
 	case errors.Is(err, catalog.ErrKindImmutable):
 		writeErrorCode(w, 400, "kind_immutable", "Library kind cannot be changed.")
+	case errors.Is(err, catalog.ErrNarrationKind):
+		writeErrorCode(w, 400, "invalid_library_kind", "Read-along from the narration is for a books library.")
 	case errors.Is(err, catalog.ErrLibraryGrant):
 		// A path edit on a library grant's share (server#254): its folders change
 		// by granting or revoking the library on the person's page.
@@ -280,6 +305,9 @@ func (a *API) writeCatalogError(w http.ResponseWriter, err error, op, genericMsg
 			"this share gives a whole library; grant or revoke the library instead of editing its folders")
 	case errors.Is(err, catalog.ErrRootOverlaps):
 		writeErrorCode(w, 409, "root_overlaps", "A podcast library root cannot overlap another library.")
+	case errors.Is(err, library.ErrFolderHasBooks):
+		writeErrorCode(w, http.StatusConflict, "folder_has_books",
+			"The folder already holds audiobooks or other audio files. A podcast library needs an empty folder, or one that only holds podcasts a Bridge saved.")
 	case errors.Is(err, catalog.ErrInvalidMetadataSource):
 		writeErrorCode(w, http.StatusBadRequest, codeInvalidMetaSource, err.Error())
 	case errors.Is(err, catalog.ErrNameTaken):
@@ -353,8 +381,8 @@ func (a *API) writeCatalogError(w http.ResponseWriter, err error, op, genericMsg
 		writeShareNotAnswering(w)
 	case errors.Is(err, context.DeadlineExceeded):
 		// A bounded lookup that ran out of time (a stalled writer) is the
-		// timeout middleware's 503, also on the one route it doesn't wrap that
-		// bounds its lookup (the ebook's: handleEbook).
+		// timeout middleware's 503, also on the routes it doesn't wrap that
+		// bound their lookups (boundLookup: the ebook's and the cover's).
 		a.log.Warn(op, append([]any{"err", err}, logKV...)...)
 		writeError(w, http.StatusServiceUnavailable, "request timed out")
 	default:

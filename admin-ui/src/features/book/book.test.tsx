@@ -1,5 +1,6 @@
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { focusManager } from '@tanstack/react-query';
 import { keys } from '@/api/hooks';
 import { setToken } from '@/api/token';
 import type {
@@ -441,10 +442,12 @@ describe('book page', () => {
       source: 'tag',
       locked: false,
     };
+    let saved = detail;
     const calls = mockFetch(
       routes(detail, {
+        'GET /admin/libraries/1/book': () => ({ body: saved }),
         'PATCH /admin/libraries/1/book': (req) => ({
-          body: (req.body as BookEditRequest).revert ? reverted : detail,
+          body: (saved = (req.body as BookEditRequest).revert ? reverted : detail),
         }),
       }),
     );
@@ -464,6 +467,82 @@ describe('book page', () => {
       { revert: ['title'] },
       { set: { title: 'Kings' }, source: 'edited' },
     ]);
+  });
+
+  it('clears a series number players read from the title, with an undo', async () => {
+    const detail = bookDetail();
+    const empty = { value: '', source: '', scanned: '', locked: false } as const;
+    detail.fields.series_index = { ...empty };
+    detail.title_position = 8;
+    const cleared = structuredClone(detail);
+    cleared.fields.series_index = { ...empty, source: 'edited', locked: true };
+    delete cleared.title_position;
+    let saved = detail;
+    const calls = mockFetch(
+      routes(detail, {
+        'GET /admin/libraries/1/book': () => ({ body: saved }),
+        'PATCH /admin/libraries/1/book': (req) => ({
+          body: (saved = (req.body as BookEditRequest).revert ? detail : cleared),
+        }),
+      }),
+    );
+    renderApp(URL);
+    const user = userEvent.setup();
+    const hint = 'Players show this as book 8, from its title.';
+    await waitFor(() => expect(row('Series number')).toHaveTextContent(hint));
+    await user.click(screen.getByRole('button', { name: 'No number' }));
+    expect(await screen.findByText('Series number cleared')).toBeInTheDocument();
+    await waitFor(() => expect(row('Series number')).not.toHaveTextContent(hint));
+    expect(screen.queryByRole('button', { name: 'No number' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Revert Series number' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Undo' }));
+    await waitFor(() => expect(row('Series number')).toHaveTextContent(hint));
+    expect(patches(calls).map((c) => c.body)).toEqual([
+      { set: { series_index: '' } },
+      { revert: ['series_index'] },
+    ]);
+  });
+
+  it('undoes nothing of a series number edited again since it was cleared', async () => {
+    const detail = bookDetail();
+    const empty = { value: '', source: '', scanned: '', locked: false } as const;
+    detail.fields.series_index = { ...empty };
+    detail.title_position = 8;
+    const at = (value: string) => {
+      const d = structuredClone(detail);
+      d.fields.series_index = { ...empty, value, source: 'edited', locked: true };
+      delete d.title_position;
+      return d;
+    };
+    let saved = detail;
+    const calls = mockFetch(
+      routes(detail, {
+        'GET /admin/libraries/1/book': () => ({ body: saved }),
+        'PATCH /admin/libraries/1/book': () => ({ body: (saved = at('')) }),
+      }),
+    );
+    renderApp(URL);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'No number' }));
+    expect(await screen.findByText('Series number cleared')).toBeInTheDocument();
+    saved = at('3'); // another admin's
+    await user.click(screen.getByRole('button', { name: 'Undo' }));
+    expect(await screen.findByText("Series number wasn't restored")).toBeInTheDocument();
+    await waitFor(() => expect(row('Series number')).toHaveTextContent('3'));
+    expect(patches(calls).map((c) => c.body)).toEqual([{ set: { series_index: '' } }]);
+  });
+
+  it('says nothing of the title while the series number is being changed', async () => {
+    const detail = bookDetail();
+    detail.fields.series_index = { value: '', source: '', scanned: '', locked: false };
+    detail.title_position = 8;
+    mockFetch(routes(detail));
+    renderApp(URL);
+    const user = userEvent.setup();
+    await waitFor(() => expect(row('Series number')).toHaveTextContent('from its title'));
+    await user.click(within(row('Series number')).getByRole('button', { name: /^Series number/ }));
+    await user.type(screen.getByRole('textbox', { name: 'Series number' }), '3{Enter}');
+    expect(row('Series number')).not.toHaveTextContent('from its title');
   });
 
   it('renames a chapter in place and saves it at once', async () => {
@@ -656,7 +735,7 @@ describe('a book matched to a store listing (server#320)', () => {
     expect(link).toHaveAttribute('href', 'https://meta.audiosilo.app/work?id=a-guild-book');
     // Once its /meta answer shows the recording is no LibriVox one.
     expect(
-      await screen.findByText(/No ASIN or ISBN: matched to its store listing by a bulk match/),
+      await screen.findByText(/No ASIN or ISBN\. Matched automatically to its store listing \d/),
     ).toBeInTheDocument();
     const user = userEvent.setup();
     await user.click(screen.getByRole('button', { name: 'Unlink' }));
@@ -710,7 +789,7 @@ describe('a book matched to a store listing (server#320)', () => {
 
   it.each([
     ['accepted', /^Matched to its LibriVox recording \d/],
-    ['auto', /^Matched to its LibriVox recording by a bulk match/],
+    ['auto', /^Matched automatically to its LibriVox recording \d/],
   ] as const)(
     'says a %s LibriVox match is matched to its LibriVox recording',
     async (how, line) => {
@@ -785,12 +864,12 @@ describe('a book matched to a store listing (server#320)', () => {
     expect(screen.getByRole('button', { name: 'Unlink' })).toBeInTheDocument();
   });
 
-  it('says a bulk match matched a book with an ASIN', async () => {
+  it('says a book with an ASIN was matched automatically', async () => {
     const detail = matchedDetail({ asin: 'B00ASIN001' });
     detail.community_match!.how = 'auto';
     mockFetch(routes(detail));
     renderApp(URL);
-    expect(await screen.findByText(/^Matched by a bulk match \d/)).toBeInTheDocument();
+    expect(await screen.findByText(/^Matched automatically \d/)).toBeInTheDocument();
   });
 
   it('leaves out the recording row when the match names none', async () => {
@@ -1118,6 +1197,108 @@ describe('match with community metadata', () => {
     });
   });
 
+  describe('a series rename that splits a series (server#669)', () => {
+    const renameTo = (current: string, next: string) => {
+      const detail = bookDetail();
+      detail.fields.series = { ...detail.fields.series, value: current };
+      const proposal: BookMatchProposal = {
+        work_id: candidate.work_id,
+        recording_id: 'r1',
+        cover_url: '',
+        cover: false,
+        match: true,
+        match_alone: false,
+        values: { series: next, series_index: '16', published: '2021' },
+        set: { series: next, series_index: '16', published: '2021' },
+        alternate_series: { values: {}, set: {} },
+      };
+      return { detail, proposal };
+    };
+
+    it('starts unticked, saying so, when other books are in the current series', async () => {
+      const { detail, proposal } = renameTo('Primal Hunter', 'The Primal Hunter');
+      const calls = mockFetch(
+        matchRoutes(detail, {
+          'GET /admin/books/match-proposal': { body: proposal },
+          'GET /admin/books/facets': { body: { total: 16 } },
+        }),
+      );
+      const { user, compare } = await openCompare();
+      expect(
+        await within(compare).findByText(
+          '15 other books are in “Primal Hunter”. Ticking moves this one to “The Primal Hunter” on its own.',
+        ),
+      ).toBeInTheDocument();
+      const count = calls.find((c) => c.path === '/admin/books/facets');
+      expect(count?.query.get('only')).toBe('total');
+      expect(count?.query.get('series')).toBe('Primal Hunter');
+      expect(count?.query.get('library_id')).toBe('1');
+      expect(within(compare).getByRole('checkbox', { name: 'Accept Series' })).not.toBeChecked();
+      // The plan that keeps the series: no new number for the new one.
+      expect(within(compare).queryByRole('checkbox', { name: 'Accept Series number' })).toBeNull();
+      await user.click(within(compare).getByRole('button', { name: 'Accept 1 field' }));
+      await waitFor(() =>
+        expect(patches(calls)[0]?.body).toEqual(
+          expect.objectContaining({ set: { published: '2021' } }),
+        ),
+      );
+    });
+
+    it('stays ticked when the book is alone in its series', async () => {
+      const { detail, proposal } = renameTo('Primal Hunter', 'The Primal Hunter');
+      mockFetch(
+        matchRoutes(detail, {
+          'GET /admin/books/match-proposal': { body: proposal },
+          'GET /admin/books/facets': { body: { total: 1 } },
+        }),
+      );
+      const { compare } = await openCompare();
+      expect(await within(compare).findByRole('button', { name: 'Accept 3 fields' })).toBeEnabled();
+      expect(within(compare).getByRole('checkbox', { name: 'Accept Series' })).toBeChecked();
+      expect(within(compare).queryByText(/other books? (is|are) in/)).toBeNull();
+    });
+
+    it('starts unticked, saying it could not check, when the count fails', async () => {
+      const { detail, proposal } = renameTo('Primal Hunter', 'The Primal Hunter');
+      mockFetch(
+        matchRoutes(detail, {
+          'GET /admin/books/match-proposal': { body: proposal },
+          'GET /admin/books/facets': { status: 400, body: { error: 'bad filter' } },
+        }),
+      );
+      const { compare } = await openCompare();
+      expect(
+        await within(compare).findByText(
+          "Couldn't check for other books in “Primal Hunter”. Ticking moves this one to “The Primal Hunter” on its own.",
+        ),
+      ).toBeInTheDocument();
+      expect(within(compare).getByRole('checkbox', { name: 'Accept Series' })).not.toBeChecked();
+      expect(within(compare).getByRole('button', { name: 'Accept 1 field' })).toBeEnabled();
+    });
+
+    it('stays ticked, asking nothing, for another spelling of the same series', async () => {
+      const { detail, proposal } = renameTo('The Primal-Hunter', 'The Primal Hunter');
+      const calls = mockFetch(
+        matchRoutes(detail, { 'GET /admin/books/match-proposal': { body: proposal } }),
+      );
+      const { compare } = await openCompare();
+      expect(within(compare).getByRole('checkbox', { name: 'Accept Series' })).toBeChecked();
+      expect(calls.some((c) => c.path === '/admin/books/facets')).toBe(false);
+    });
+  });
+
+  it('stacks each compare row with small labels for a narrow screen (server#668)', async () => {
+    mockFetch(matchRoutes(bookDetail()));
+    const { compare } = await openCompare();
+    const box = await within(compare).findByRole('checkbox', { name: 'Accept Published' });
+    const row = box.closest('tr') as HTMLElement;
+    // The tick, the field and both values are one row block, each value labelled.
+    expect(within(row).getByRole('rowheader', { name: 'Published' })).toBeInTheDocument();
+    expect(within(row).getByText('On your server')).toBeInTheDocument();
+    expect(within(row).getByText('Community')).toBeInTheDocument();
+    expect(within(row).getByText('2010')).toBeInTheDocument();
+  });
+
   it('accepts nothing until the server plan answers, and asks again after a failure', async () => {
     let fail = true;
     let release!: () => void;
@@ -1202,6 +1383,171 @@ describe('match with community metadata', () => {
     release();
     expect(await within(again).findByText('2011')).toBeInTheDocument();
     expect(within(again).getByRole('button', { name: 'Accept 1 field' })).toBeEnabled();
+  });
+
+  // A plan setting the published year, the narrator offered unticked, against basis.
+  const basisPlan = (published: string, basis: string): BookMatchProposal => ({
+    work_id: candidate.work_id,
+    recording_id: 'r1',
+    cover_url: '',
+    cover: false,
+    match: true,
+    match_alone: false,
+    values: { published, narrator: 'Michael Kramer' },
+    set: { published },
+    basis,
+  });
+
+  it('refuses a stale plan without writing over the edit made since: says so and asks again (server#607)', async () => {
+    let asked = 0;
+    let refuse = true;
+    // The book's read after the refusal is held until released.
+    let releaseBook: (() => void) | undefined;
+    const detail = bookDetail();
+    const calls = mockFetch(
+      matchRoutes(detail, {
+        'GET /admin/libraries/1/book': () =>
+          refuse || releaseBook
+            ? { body: detail }
+            : new Promise<MockReply>((resolve) => {
+                releaseBook = () => resolve({ body: detail });
+              }),
+        'GET /admin/books/match-proposal': () => ({
+          body: ++asked === 1 ? basisPlan('2010', 'b1') : basisPlan('2011', 'b2'),
+        }),
+        'PATCH /admin/libraries/1/book': (req) => {
+          if (refuse) {
+            refuse = false;
+            return {
+              status: 409,
+              body: { error: 'the book changed since the proposal was made', code: 'book_changed' },
+            };
+          }
+          return { body: withFields(detail, (req.body as BookEditRequest).set ?? {}) };
+        },
+      }),
+    );
+    const { user, compare } = await openCompare();
+    const bookReads = () =>
+      calls.filter((c) => c.method === 'GET' && c.path === '/admin/libraries/1/book').length;
+    const readsBefore = bookReads();
+    // The admin ticks a field the plan left alone: after the refusal the ticks start
+    // from the new plan, as that field may be the other tab's edit now.
+    await user.click(within(compare).getByRole('checkbox', { name: 'Accept Narrator' }));
+    await user.click(within(compare).getByRole('button', { name: 'Accept 2 fields' }));
+
+    expect(await within(compare).findByRole('alert')).toHaveTextContent(
+      'This book changed since the proposal was made. Check the proposal again.',
+    );
+    // The plan for the book as it is now, and the book read again: Accept waits
+    // for the book too, as the new plan beside the old fields could offer a field
+    // against its value from before the change.
+    expect(await within(compare).findByText('2011')).toBeInTheDocument();
+    await waitFor(() => expect(bookReads()).toBeGreaterThan(readsBefore));
+    expect(within(compare).getByRole('button', { name: /Accept 1 field/ })).toBeDisabled();
+    act(() => releaseBook!());
+    await waitFor(() =>
+      expect(within(compare).getByRole('button', { name: 'Accept 1 field' })).toBeEnabled(),
+    );
+    expect(calls.filter((c) => c.path === '/admin/books/match-proposal')).toHaveLength(2);
+    expect(within(compare).getByRole('checkbox', { name: 'Accept Narrator' })).not.toBeChecked();
+    expect(screen.queryByText(/^Accepted/)).toBeNull();
+
+    await user.click(within(compare).getByRole('button', { name: 'Accept 1 field' }));
+    expect(await screen.findByText('Accepted 1 field from the community')).toBeInTheDocument();
+    expect(patches(calls).map((c) => (c.body as BookEditRequest).match?.basis)).toEqual([
+      'b1',
+      'b2',
+    ]);
+  });
+
+  it('asks for the plan again when its window is focused again, ticks from the new plan (server#607)', async () => {
+    let asked = 0;
+    mockFetch(
+      matchRoutes(bookDetail(), {
+        'GET /admin/books/match-proposal': () => ({ body: basisPlan('2010', `b${++asked}`) }),
+      }),
+    );
+    const { user, compare } = await openCompare();
+    expect(asked).toBe(1);
+    const narrator = () => within(compare).getByRole('checkbox', { name: 'Accept Narrator' });
+    await user.click(narrator());
+    expect(narrator()).toBeChecked();
+    // Back from another tab that edited the book: the plan is never kept as fresh,
+    // and a tick made against the old one is not kept over the edit.
+    act(() => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
+    try {
+      await waitFor(() => expect(asked).toBe(2));
+      await waitFor(() => expect(narrator()).not.toBeChecked());
+    } finally {
+      focusManager.setFocused(undefined);
+    }
+  });
+
+  // The same basis each time, the cover's version moving: a plan that sees
+  // another cover (server#706).
+  const coverPlan = (cover: boolean, version: string): BookMatchProposal => ({
+    ...basisPlan('2010', 'b1'),
+    cover_url: candidate.cover_url!,
+    cover,
+    cover_version: version,
+  });
+  const coverBox = (compare: HTMLElement) =>
+    within(compare).getByRole('checkbox', { name: 'Accept Cover' });
+  /** Back from another tab: the plan is asked again, the nth time. */
+  async function refocus(asked: () => number, n: number) {
+    act(() => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
+    await waitFor(() => expect(asked()).toBe(n));
+  }
+
+  it('resets a cover ticked over the cover a plan read again no longer sees (server#706)', async () => {
+    let asked = 0;
+    mockFetch(
+      matchRoutes(bookDetail(), {
+        'GET /admin/books/match-proposal': () => ({ body: coverPlan(false, `v${++asked}`) }),
+      }),
+    );
+    const { user, compare } = await openCompare();
+    // The admin ticks the community cover over the book's art, then another tab
+    // uploads one: the tick was made over the old cover, so it goes.
+    await user.click(coverBox(compare));
+    expect(coverBox(compare)).toBeChecked();
+    try {
+      await refocus(() => asked, 2);
+      await waitFor(() => expect(coverBox(compare)).not.toBeChecked());
+    } finally {
+      focusManager.setFocused(undefined);
+    }
+  });
+
+  it('keeps an unticked cover unticked when a plan read again sees another version (server#706)', async () => {
+    let asked = 0;
+    const detail = bookDetail();
+    detail.book.has_cover = false;
+    mockFetch(
+      matchRoutes(detail, {
+        'GET /admin/books/match-proposal': () => ({ body: coverPlan(true, `v${++asked}`) }),
+      }),
+    );
+    const { user, compare } = await openCompare();
+    // A book with no art, its cover ticked by the plan: the admin unticks it, and
+    // a version that moves with no new cover (a rescan) does not tick it again.
+    expect(coverBox(compare)).toBeChecked();
+    await user.click(coverBox(compare));
+    try {
+      await refocus(() => asked, 2);
+      // The new plan has rendered (its version seen) with the untick standing.
+      await waitFor(() => expect(within(compare).getByText('2010')).toBeInTheDocument());
+      expect(coverBox(compare)).not.toBeChecked();
+    } finally {
+      focusManager.setFocused(undefined);
+    }
   });
 
   it('takes the community cover for a book without art', async () => {

@@ -624,7 +624,9 @@ describe('a person', () => {
         'GET /admin/devices': {
           body: { devices: [device(), device({ id: 3, kind: 'api', name: 'Home Assistant' })] },
         },
-        'POST /admin/users/2/end-keys': { body: { api_keys: 1, calendar_link: true } },
+        'POST /admin/users/2/end-keys': {
+          body: { api_keys: 1, reader_tokens: 0, calendar_link: true },
+        },
       }),
     );
     renderApp('/people/user/2?tab=devices');
@@ -648,6 +650,55 @@ describe('a person', () => {
     );
     // Their sessions stay: no sign-out was asked for.
     expect(calls.some((c) => c.path === '/admin/users/2/sign-out')).toBe(false);
+  });
+
+  it('ends their e-reader tokens alone, naming them (v2.8.0)', async () => {
+    const calls = mockFetch(
+      routes({
+        'GET /admin/users/2': {
+          body: samDetail({ calendar_link: { active: false }, reader_tokens: 2 }),
+        },
+        'GET /admin/devices': { body: { devices: [device()] } },
+        'POST /admin/users/2/end-keys': {
+          body: { api_keys: 0, reader_tokens: 2, calendar_link: false },
+        },
+      }),
+    );
+    renderApp('/people/user/2?tab=devices');
+    const user = userEvent.setup();
+    const readers = await screen.findByRole('region', { name: 'E-reader tokens' });
+    expect(within(readers).getByText(/2 e-reader tokens let KOReader sync/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'End e-reader tokens' }));
+    const dialog = await screen.findByRole('dialog', { name: "End sam's 2 e-reader tokens?" });
+    expect(
+      within(dialog).getByText(/^Every e-reader token sam made stops working at once/),
+    ).toBeInTheDocument();
+    expect(within(dialog).queryByText(/API key/)).not.toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: 'End e-reader tokens' }));
+    expect(await screen.findByText("Ended sam's 2 e-reader tokens")).toBeInTheDocument();
+    expect(calls.some((c) => c.method === 'POST' && c.path === '/admin/users/2/end-keys')).toBe(
+      true,
+    );
+  });
+
+  it('names keys, tokens and links when they have e-reader tokens and more', async () => {
+    mockFetch(
+      routes({
+        'GET /admin/users/2': {
+          body: samDetail({ calendar_link: { active: true }, reader_tokens: 1 }),
+        },
+        'GET /admin/devices': {
+          body: { devices: [device(), device({ id: 3, kind: 'api', name: 'Home Assistant' })] },
+        },
+      }),
+    );
+    renderApp('/people/user/2?tab=devices');
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'End keys, tokens and links' }));
+    const dialog = await screen.findByRole('dialog', { name: "End sam's keys, tokens and links?" });
+    expect(
+      within(dialog).getByText(/^Every API key, e-reader token and calendar link sam has/),
+    ).toBeInTheDocument();
   });
 
   it('offers End calendar link alone when they have no API key', async () => {
@@ -707,7 +758,9 @@ describe('a person', () => {
             ],
           },
         },
-        'POST /admin/users/1/end-keys': { body: { api_keys: 1, calendar_link: true } },
+        'POST /admin/users/1/end-keys': {
+          body: { api_keys: 1, reader_tokens: 0, calendar_link: true },
+        },
       }),
     );
     renderApp('/people/user/1?tab=devices');
@@ -736,6 +789,7 @@ describe('a person', () => {
     expect(await screen.findByText("Sam's iPhone")).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^End / })).not.toBeInTheDocument();
     expect(screen.queryByRole('region', { name: 'Calendar link' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'E-reader tokens' })).not.toBeInTheDocument();
   });
 
   it("offers no sign out everywhere when the console's own session is the only one", async () => {
@@ -939,6 +993,36 @@ describe('devices', () => {
     await waitFor(() =>
       expect(calls.some((c) => c.method === 'DELETE' && c.path === '/admin/devices/7')).toBe(true),
     );
+  });
+
+  it("says what another developer's app can show, not our own player", async () => {
+    const other = { app: 'Earmark', version: '1.0.0', platform: 'ios' };
+    const both = ['podcasts', 'narration-ebooks'];
+    mockFetch(
+      routes({
+        'GET /admin/devices': {
+          body: {
+            devices: [
+              device({ accepts: both }),
+              device({ id: 8, name: 'all', client: other, accepts: both }),
+              device({ id: 9, name: 'one', client: other, accepts: ['podcasts', 'later'] }),
+              device({ id: 10, name: 'none', client: other }),
+            ],
+          },
+        },
+      }),
+    );
+    renderApp('/people/devices');
+    expect(
+      await screen.findByText(
+        /^Earmark 1.0.0 · iOS · can show podcasts and ebooks made from the narration · last seen/,
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/^Earmark 1.0.0 · iOS · can show podcasts · last seen/),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/^Earmark 1.0.0 · iOS · last seen/)).toBeInTheDocument();
+    expect(screen.getByText(/^AudioSilo 1.4.2 · iOS · last seen/)).toBeInTheDocument();
   });
 
   it('has an empty state', async () => {

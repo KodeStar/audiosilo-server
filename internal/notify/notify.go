@@ -764,6 +764,9 @@ func compose(ev catalog.ServerEvent, srv Server) message {
 	case KindLibraryUnavailable:
 		m.Title = str("library") + " is offline"
 		m.Text = "Its folder can't be read, so the scan stopped. Nothing was removed: books and progress are kept until it is back."
+		if detail := str("detail"); detail != "" {
+			m.Text += " " + upperFirst(detail) // a sentence of its own
+		}
 		m.Link, m.Tags, m.Priority, m.Color = link("/library/libraries"), []string{"electric_plug"}, 4, colorWarn
 	case KindNewDevice:
 		m.Title = "New sign-in: " + str("user")
@@ -842,9 +845,12 @@ func compose(ev catalog.ServerEvent, srv Server) message {
 		}
 		m.Text, m.Link, m.Tags = titleLines(ev, n), link("/library/libraries"), []string{"studio_microphone"}
 	case KindPodcastFeedFailing:
-		m.Title = feedTitle("failing")
-		m.Text = feedFailingText(str("code"), num("failures"))
-		m.Link, m.Tags, m.Priority, m.Color = link("/library/libraries"), []string{"warning"}, 4, colorWarn
+		m.Tags, m.Priority, m.Color = []string{"warning"}, 4, colorWarn
+		if str("code") == catalog.PodcastBridgeOffline {
+			m.Title, m.Text, m.Link = "The Bridge cannot reach the internet", "Podcast feeds are not being checked.", link("/server?topic=bridge")
+		} else {
+			m.Title, m.Text, m.Link = feedTitle("failing"), feedFailingText(str("code"), num("failures")), link("/library/libraries")
+		}
 	case KindPodcastFeedRecovered:
 		m.Title = feedTitle("back")
 		m.Text = "The feed answered again, so new episodes arrive as before."
@@ -1046,7 +1052,8 @@ func webhookBody(ev catalog.ServerEvent, m message, srv Server) map[string]any {
 // internalData are event facts the console's bell shows but no destination is
 // sent as data: a failed scan's detail is the tool's or the OS's own message,
 // which can name a folder on the server. (A failed backup's detail is the
-// message's own text when its folder refused the server: backupReason.)
+// message's own text when its folder refused the server: backupReason; an
+// offline library's folder detail is appended to its message: compose.)
 var internalData = []string{"detail"}
 
 // outbound is an event's data without its internal facts.
@@ -1138,7 +1145,7 @@ func (s *Service) ScanFinished(ctx context.Context, r library.RunReport) {
 			return
 		}
 		s.Emit(ctx, Event{Kind: KindLibraryUnavailable, Data: map[string]any{
-			"library": lib, "library_id": r.Library.ID,
+			"library": lib, "library_id": r.Library.ID, "detail": r.Detail,
 		}})
 	}
 }
@@ -1173,6 +1180,9 @@ func SetDigest(ids []string) string {
 // A private show is hidden from admins who don't follow it, so its notice
 // says `private` instead of its title, folder and episode titles.
 func PodcastEvent(n catalog.PodcastNotice) (kind string, data map[string]any, dedup string) {
+	if n.Kind == catalog.PodcastBridgeOffline {
+		return KindPodcastFeedFailing, map[string]any{"code": catalog.PodcastBridgeOffline}, ""
+	}
 	data = map[string]any{"library": n.Library, "library_id": n.LibraryID, "show_id": n.ShowID}
 	if n.Private {
 		data["private"] = true

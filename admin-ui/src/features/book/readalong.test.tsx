@@ -9,7 +9,7 @@ import type {
   ServerInfo,
 } from '@/api/types';
 import { mockFetch, type MockRequest, type MockRoute } from '@/test/fetch-mock';
-import { serverInfo } from '@/test/fixtures';
+import { libraries, serverInfo } from '@/test/fixtures';
 import { bookDetail, books } from '@/test/library-fixtures';
 import { renderApp } from '@/test/render-app';
 import { signedInRoutes } from '@/test/routes';
@@ -102,6 +102,18 @@ function routes(
   });
 }
 
+// Bridge Phase 3d: a Bridge that makes a read-along from the narration, and a
+// library whose switch lets it.
+const narrationOn: ServerInfo = {
+  ...bridgeOn,
+  bridge: { version: '0.8.0', features: [...bridgeOn.bridge!.features, 'readalong_narration'] },
+};
+const narrationLibrary = {
+  'GET /admin/libraries': {
+    body: { libraries: libraries([{ readalong_from_narration: true }]) },
+  },
+};
+
 const queued = (calls: MockRequest[]) =>
   calls.filter((c) => c.method === 'POST' && c.path === '/admin/bridge/jobs');
 
@@ -109,6 +121,89 @@ beforeEach(() => setToken('stored'));
 afterEach(() => vi.unstubAllGlobals());
 
 describe('the Read-along card', () => {
+  it('offers Make from the narration for a book with no ebook, saying whether the transcript is kept', async () => {
+    const user = userEvent.setup();
+    const calls = mockFetch(
+      routes(
+        {},
+        {
+          'GET /server': { body: narrationOn },
+          ...narrationLibrary,
+          'POST /admin/bridge/jobs': { status: 201, body: job({ state: 'queued' }) },
+        },
+        readalongEstimate({
+          ebook: null,
+          from_narration: true,
+          transcripts: { held: true, until: '2027-01-05T00:00:00Z' },
+        }),
+      ),
+    );
+    renderApp(URL);
+    expect(await screen.findByText(/No ebook and no read-along yet/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Make read-along' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Make a read-along' });
+    expect(
+      await within(dialog).findByText('Uses the kept transcript (until Jan 5, 2027)'),
+    ).toBeInTheDocument();
+    expect(within(dialog).getByText('Written from the narration')).toBeInTheDocument();
+    expect(within(dialog).getByText(/writes an ebook from the transcript/)).toBeInTheDocument();
+    // Neither the no-ebook refusal nor the edition warning: the ebook is the narration's.
+    expect(within(dialog).queryByRole('alert')).toBeNull();
+    expect(within(dialog).queryByText(/less than half of the ebook lines up/)).toBeNull();
+    await user.click(within(dialog).getByRole('button', { name: 'Make read-along' }));
+    await waitFor(() => expect(queued(calls)).toHaveLength(1));
+    expect(queued(calls)[0].body).toMatchObject({ kind: 'readalong.align', params: {} });
+  });
+
+  it('quotes the transcription for a book never made before, not "again" (server#705)', async () => {
+    const user = userEvent.setup();
+    mockFetch(
+      routes(
+        {},
+        { 'GET /server': { body: narrationOn }, ...narrationLibrary },
+        readalongEstimate({
+          ebook: null,
+          from_narration: true,
+          transcripts: { held: false, until: null },
+        }),
+      ),
+    );
+    renderApp(URL);
+    await user.click(await screen.findByRole('button', { name: 'Make read-along' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Make a read-along' });
+    expect(await within(dialog).findByText('Transcribes: up to 2.5h')).toBeInTheDocument();
+  });
+
+  it('quotes transcribing again to make one again the Bridge no longer keeps the transcript of', async () => {
+    const user = userEvent.setup();
+    const readalong = { state: 'stale', reason: 'ebook_changed' } as const;
+    mockFetch(
+      routes(
+        { ebook: EBOOK, readalong },
+        {},
+        readalongEstimate({ readalong, transcripts: { held: false, until: null } }),
+      ),
+    );
+    renderApp(URL);
+    await user.click(await screen.findByRole('button', { name: 'Make again' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Make the read-along again' });
+    expect(await within(dialog).findByText('Transcribes again: up to 2.5h')).toBeInTheDocument();
+  });
+
+  it('is not shown for a book with no ebook while the library switch is off', async () => {
+    mockFetch(routes({}, { 'GET /server': { body: narrationOn } }));
+    renderApp(URL);
+    await screen.findByRole('heading', { level: 1, name: 'The Way of Kings' });
+    expect(screen.queryByRole('heading', { name: 'Read-along' })).toBeNull();
+  });
+
+  it('labels an ebook made from the narration on the hero and the files', async () => {
+    mockFetch(routes({ ebook: { ...EBOOK, source: 'transcript' } }));
+    renderApp(URL);
+    await screen.findByRole('heading', { level: 1, name: 'The Way of Kings' });
+    expect(await screen.findAllByText('Ebook · From the narration')).toHaveLength(2);
+  });
+
   it('is not shown for a book with no ebook, and asks for no read-along estimate', async () => {
     const calls = mockFetch(routes({}));
     renderApp(URL);
@@ -268,6 +363,62 @@ describe('the Read-along card', () => {
       ),
     ).toBeVisible();
     expect(within(card).queryByText(/^the ebook/)).toBeNull();
+  });
+
+  it('names the chapters that lost text instead of advising on the edition (server#705)', async () => {
+    const warning = 'The full transcript was unavailable for chapters 3 and 4.';
+    mockFetch(
+      routes(undefined, {
+        'GET /admin/bridge/jobs': {
+          body: {
+            jobs: [
+              job({
+                state: 'failed',
+                error: "the ebook and the narration don't match: 31% lined up",
+                result: { warning },
+              }),
+            ],
+          },
+        },
+      }),
+    );
+    renderApp(URL);
+    const card = await screen.findByRole('region', { name: 'Read-along' });
+    expect(
+      await within(card).findByText(
+        'Only 31% of the ebook lined up with the narration, so nothing was saved.',
+      ),
+    ).toBeVisible();
+    expect(within(card).getByText(warning)).toBeVisible();
+    expect(within(card).queryByText(/same edition/)).toBeNull();
+  });
+
+  it('says a read-along waits for its turn at speech recognition, not its stage (server#705)', async () => {
+    mockFetch(
+      routes(undefined, {
+        'GET /admin/bridge/jobs': {
+          body: {
+            jobs: [
+              job({
+                progress: {
+                  step: 'waiting',
+                  stage: 'readalong_aligning',
+                  message_code: 'asr_turn_wait',
+                  message: 'Waiting for a turn to use speech recognition',
+                  cost_usd: 0,
+                },
+              }),
+            ],
+          },
+        },
+      }),
+    );
+    renderApp(URL);
+    const card = await screen.findByRole('region', { name: 'Read-along' });
+    expect(
+      await within(card).findAllByText('Waiting for a turn to use speech recognition'),
+    ).toHaveLength(1);
+    expect(within(card).queryByText(/Lining up the ebook/)).toBeNull();
   });
 
   it('shows a ready map in one line, without the job that made it (S265-CARD)', async () => {

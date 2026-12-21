@@ -120,19 +120,59 @@ func (q MatchQuery) limit() int {
 	return maxMatchCandidates
 }
 
+// packAskMore is how many more hits a run asks for while the pack rule may leave
+// candidates out: it leaves out every single volume of the book's series, so
+// several can rank above the pack itself.
+const packAskMore = maxMatchCandidates
+
+// askLimit is how many hits Candidates asks works/match for: limit, and for a
+// run's BestOnly more while a rule may leave some out (leftOut): one for the
+// other-language rule, packAskMore for the pack rule. So the work behind a
+// listing left out still stands as the runner-up the best's lead is read from
+// (matchrun.Classify), rather than no runner-up at all, which reads as a lead
+// of the best's whole score. The answer is cut back to limit.
+func (q MatchQuery) askLimit() int {
+	if !q.BestOnly {
+		return q.limit()
+	}
+	if _, ok := q.bookPack(); ok {
+		return q.limit() + packAskMore
+	}
+	if q.titleLanguage() != "" {
+		return q.limit() + 1
+	}
+	return q.limit()
+}
+
+// leftOut is the rule Candidates leaves a candidate out by, in the dialog and
+// for a run's best alike: the other-language rule (otherLanguageListing) and
+// the pack rule (packVolume), as far as q's own facts call for them. nil when
+// neither does.
+func (q MatchQuery) leftOut() func(*MatchCandidate) bool {
+	lang := q.titleLanguage()
+	pack, isPack := q.bookPack()
+	if lang == "" && !isPack {
+		return nil
+	}
+	return func(c *MatchCandidate) bool {
+		return otherLanguageListing(c, lang) || isPack && packVolume(c, pack)
+	}
+}
+
 // MatchCandidate is one community work a book might be.
 type MatchCandidate struct {
-	WorkID         string           `json:"work_id"`
-	Title          string           `json:"title"`
-	Subtitle       string           `json:"subtitle,omitempty"`
-	Authors        []MetaPersonRef  `json:"authors"`
-	Language       string           `json:"language,omitempty"`
-	FirstPublished string           `json:"first_published,omitempty"`
-	Description    string           `json:"description,omitempty"`
-	Series         []MatchSeries    `json:"series"`
-	CoverURL       string           `json:"cover_url,omitempty"`
-	WebURL         string           `json:"web_url"`
-	Recordings     []MatchRecording `json:"recordings"`
+	WorkID          string           `json:"work_id"`
+	Title           string           `json:"title"`
+	AlternateTitles []string         `json:"alternate_titles,omitempty"`
+	Subtitle        string           `json:"subtitle,omitempty"`
+	Authors         []MetaPersonRef  `json:"authors"`
+	Language        string           `json:"language,omitempty"`
+	FirstPublished  string           `json:"first_published,omitempty"`
+	Description     string           `json:"description,omitempty"`
+	Series          []MatchSeries    `json:"series"`
+	CoverURL        string           `json:"cover_url,omitempty"`
+	WebURL          string           `json:"web_url"`
+	Recordings      []MatchRecording `json:"recordings"`
 	// RecordingID names the recording an ASIN/ISBN lookup resolved to.
 	RecordingID string `json:"recording_id,omitempty"`
 	// PlainBook says the book's own text doesn't state it is a dramatized production,
@@ -306,7 +346,7 @@ var (
 	// bracketed group.
 	adaptationLabelRE = regexp.MustCompile(`(?i)[(\[]\s*(?:full[- ]cast\s+)?dramati[sz]ed\s+adaptation\s*[)\]]`)
 	// splitPartRE is a split-release part, whose title keeps the label.
-	splitPartRE = regexp.MustCompile(`(?i)[(\[]\s*(?:(?:part|pt\.?|teil)\s+)?[0-9]+\s+(?:of|von)\s+[0-9]+\s*[)\]]|,?\s*vol\.\s*[0-9]+\s+of\s+[0-9]+|\b(?:parts?|pts?\.?)\s*(?:[0-9]+|one|two|three|four|five|six|seven|eight|nine|ten)\b`)
+	splitPartRE = regexp.MustCompile(`(?i)[(\[]\s*(?:(?:part|pt\.?|teil)\s+)?[0-9]+\s+(?:of|von)\s+[0-9]+\s*[)\]]|,?\s*vol\.\s*[0-9]+\s+of\s+[0-9]+|\b(?:parts?|pts?\.?)\s*(?:[0-9]+|` + strings.Join(numberWords[:10], "|") + `)\b`)
 )
 
 // titleSpeaksFor reports whether a work's title or subtitle speaks for a recording of
@@ -660,8 +700,8 @@ func (s *Service) Candidates(ctx context.Context, q MatchQuery) ([]MatchCandidat
 	if !matched {
 		hits, legErrs = s.searchHits(ctx, q, text, asin, isbn, identifierOnly)
 	}
-	if len(hits) > q.limit() {
-		hits = hits[:q.limit()]
+	if n := q.askLimit(); len(hits) > n {
+		hits = hits[:n]
 	}
 	if q.BestOnly && matched {
 		return s.bestCandidates(ctx, q, hits, asin)
@@ -708,10 +748,132 @@ func (s *Service) Candidates(ctx context.Context, q MatchQuery) ([]MatchCandidat
 			}
 		}
 	}
+	if drop := q.leftOut(); drop != nil {
+		cands = slices.DeleteFunc(cands, func(c MatchCandidate) bool { return drop(&c) })
+	}
 	slices.SortStableFunc(cands, func(a, b MatchCandidate) int {
 		return compareMatches(a.Score, a.IdentifierHit(), b.Score, b.IdentifierHit())
 	})
+	if len(cands) > q.limit() {
+		cands = cands[:q.limit()] // the more askLimit asked for, when none was left out
+	}
 	return cands, nil
+}
+
+// titleSharesNothing is metaserve's seriesDistrustLow: a title agreement under it
+// shares nothing with the book's title, so a work scoring well with one won on
+// its series listing (the series, the position and the runtime agreeing).
+const titleSharesNothing = 0.3
+
+// titleLanguage is the language q's title clearly says the book is in
+// (match.TitleLanguage), for otherLanguageListing: "" when the book says its own
+// language (metaserve then judges every work's), or the admin typed a search.
+func (q MatchQuery) titleLanguage() string {
+	if q.Language != "" || strings.TrimSpace(q.Text) != "" {
+		return ""
+	}
+	return match.TitleLanguage(q.Title)
+}
+
+// otherLanguageListing reports whether c is a work in another language than lang,
+// the one the book's title is in, that scored on its series listing alone: listed
+// at the book's position, its title sharing nothing with the book's. Candidates
+// leaves it out (server#608): a series' translation, or another language's series
+// of the same name, lists its own volume at the book's position, and with no
+// language stated metaserve lets that listing vouch for it. "The Sign of the Four"
+// (Sherlock Holmes 2) was proposed as "Der Avalon-Ritus", the second volume of a
+// German "Sherlock Holmes", at 83. A typed search, an identifier hit, a work whose
+// title agrees or whose language is unknown is kept, and with lang "" every work.
+func otherLanguageListing(c *MatchCandidate, lang string) bool {
+	if lang == "" || c.Reasons == nil || c.IdentifierHit() {
+		return false
+	}
+	r := c.Reasons
+	if r.Series != "position" || r.Title == nil || *r.Title >= titleSharesNothing {
+		return false
+	}
+	cl := NormalizeLanguage(c.Language)
+	return cl != "" && cl != lang
+}
+
+// bookPack is the pack of volumes the book states (match.PackOf): its title's or
+// its folder's ("Dragon Heart 1-3", "The Complete Collection"), or a range its
+// series position is (books 1-3), for packVolume. ok is false when it states
+// none, or the admin typed a search (the dialog then lists what it finds).
+func (q MatchQuery) bookPack() (match.Pack, bool) {
+	if strings.TrimSpace(q.Text) != "" {
+		return match.Pack{}, false
+	}
+	if metadata.ValidSeriesRange(q.SeriesIndex, q.SeriesIndexEnd) {
+		return match.Pack{Span: [2]float64{q.SeriesIndex, q.SeriesIndexEnd}, HasSpan: true}, true
+	}
+	p := metadata.ReadPathLayout(q.Path, q.IsFolder)
+	_, folderSeries := metadata.SplitSeriesIndex(p.Series)
+	for _, title := range []string{q.Title, p.Title} {
+		if pack, ok := match.PackOf(title, q.Series, folderSeries); ok {
+			return pack, true
+		}
+	}
+	return match.Pack{}, false
+}
+
+// packVolume reports whether c is a single volume of the series of a book that
+// states pack, a pack of its volumes (bookPack). Candidates leaves it out
+// (server#608): metaserve reads the span's first number as the book's volume, so
+// "Dragon Heart 1-3" at volume 1's length was proposed as "Dragon Heart - Book
+// 1: Stone Will" at 91, its series position credited and its runtime exact. A
+// candidate that is itself the same pack (its title, subtitle or series position
+// stating it), an identifier hit, one metaserve does not tie to the book's
+// series, one tied by the series' name alone that holds no single position in
+// it, or a stub whose details were not read is kept.
+func packVolume(c *MatchCandidate, pack match.Pack) bool {
+	if c.Reasons == nil || c.IdentifierHit() || c.Title == "" {
+		return false
+	}
+	switch c.Reasons.Series {
+	case "position", "conflict":
+	case "name":
+		// The series' name alone: a volume only when it holds a single position.
+		// A work it lists with none may be the pack itself under a title
+		// candidatePacks does not read as one ("The Mistborn Trilogy").
+		if !singlePosition(c) {
+			return false
+		}
+	default:
+		return false
+	}
+	return !slices.ContainsFunc(candidatePacks(c), pack.Same)
+}
+
+// singlePosition reports whether c holds a single volume's position in one of
+// its series ("1", not "1-3" or none).
+func singlePosition(c *MatchCandidate) bool {
+	for _, s := range c.Series {
+		if start, end, ok := metadata.ParseSeriesPosition(strings.TrimSpace(s.Position)); ok && end == 0 && start > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// candidatePacks are the packs of volumes c is, as bookPack reads a book: a range
+// position in any of its series, its title or subtitle stating one. Each counts,
+// as they may disagree ("Books 1-6 and the Prequel Novella" at "0.5-6").
+func candidatePacks(c *MatchCandidate) []match.Pack {
+	var packs []match.Pack
+	names := make([]string, 0, len(c.Series))
+	for _, s := range c.Series {
+		if start, end, ok := metadata.ParseSeriesRange(s.Position); ok {
+			packs = append(packs, match.Pack{Span: [2]float64{start, end}, HasSpan: true})
+		}
+		names = append(names, s.Name)
+	}
+	for _, t := range []string{c.Title, c.Subtitle} {
+		if pack, ok := match.PackOf(t, names...); ok {
+			packs = append(packs, pack)
+		}
+	}
+	return packs
 }
 
 // workCandidates is Candidates' answer for MatchQuery.WorkID: the work id names,
@@ -788,15 +950,16 @@ func setDefaultRecording(c *MatchCandidate, q MatchQuery) {
 // hits: what it answers without the flag, as far as the caller reads it, for the
 // fewest requests, except that a failed read is an outage. The hits are put in
 // Candidates' order first, as the best is the one the details are for. A best that
-// is gone (ErrNotFound: a work dropped since the index was built) gives way to the
-// next; a best that can't be read for any other reason is an outage at once
-// (server#306). Standing the next in for it would record a weaker work as the
+// is gone (ErrNotFound: a work dropped since the index was built), or one
+// Candidates leaves out (leftOut), gives way to the next; a best that
+// can't be read for any other reason is an outage at once (server#306). Standing the next in for it would record a weaker work as the
 // book's match while the service is down: the run would read an outage as a match,
 // or, the next being a stub that asks nothing, as no match.
 func (s *Service) bestCandidates(ctx context.Context, q MatchQuery, hits []matchHit, asin string) ([]MatchCandidate, error) {
 	slices.SortStableFunc(hits, func(a, b matchHit) int {
 		return compareMatches(a.score, a.reasons.Identifier != "", b.score, b.reasons.Identifier != "")
 	})
+	drop := q.leftOut()
 	for i, h := range hits {
 		best, err := s.bestCandidate(ctx, q, h, asin)
 		if errors.Is(err, ErrNotFound) {
@@ -805,10 +968,17 @@ func (s *Service) bestCandidates(ctx context.Context, q MatchQuery, hits []match
 		if err != nil {
 			return nil, err
 		}
-		cands := make([]MatchCandidate, 0, len(hits)-i)
+		if drop != nil && drop(best) {
+			continue // as Candidates leaves it out; the next is the best
+		}
+		// At most limit: the more askLimit asked for stand in only for a best
+		// left out.
+		rest := hits[i+1:]
+		rest = rest[:min(len(rest), q.limit()-1)]
+		cands := make([]MatchCandidate, 0, 1+len(rest))
 		cands = append(cands, *best)
-		for _, rest := range hits[i+1:] {
-			cands = append(cands, rest.stub())
+		for _, h := range rest {
+			cands = append(cands, h.stub())
 		}
 		return cands, nil
 	}
@@ -983,7 +1153,7 @@ func matchParams(q MatchQuery, text, asin, isbn string) url.Values {
 			add("narrator", n)
 		}
 	}
-	v.Set("limit", strconv.Itoa(q.limit()))
+	v.Set("limit", strconv.Itoa(q.askLimit()))
 	if q.BestOnly {
 		// lean leaves the work's CC BY-SA sidecars (characters, recaps, their
 		// summary and position scale) out of the inlined work: most of a long
@@ -1021,7 +1191,7 @@ func hasMatchFacts(v url.Values) bool {
 func (s *Service) toCandidate(d *upstreamWorkDetail, facts map[string]*seriesFacts, cover, region, foundBy string) *MatchCandidate {
 	series := newWorkSeries(d, facts)
 	c := &MatchCandidate{
-		WorkID: d.ID, Title: d.Title, Subtitle: d.Subtitle, Authors: toPersonRefs(d.Authors),
+		WorkID: d.ID, Title: d.Title, AlternateTitles: d.AlternateTitles, Subtitle: d.Subtitle, Authors: toPersonRefs(d.Authors),
 		Language: d.Language, FirstPublished: d.FirstPublished, Description: d.Description,
 		Series: series.of(""), CoverURL: cover, WebURL: s.workURL(d.ID), Recordings: []MatchRecording{},
 	}
@@ -1125,8 +1295,8 @@ func authorSimilarity(credit, name string) float64 {
 	if f := match.Fold(name); f != "" && f == match.Fold(credit) {
 		return 1
 	}
-	if nw := words(name); len(nw) > 1 {
-		cw := words(credit)
+	if nw := Words(name); len(nw) > 1 {
+		cw := Words(credit)
 		all := true
 		for w := range nw {
 			all = all && cw[w]
@@ -1140,7 +1310,7 @@ func authorSimilarity(credit, name string) float64 {
 
 // tokenSimilarity is the Jaccard overlap of two strings' lowercase words.
 func tokenSimilarity(a, b string) float64 {
-	ta, tb := words(a), words(b)
+	ta, tb := Words(a), Words(b)
 	if len(ta) == 0 || len(tb) == 0 {
 		return 0
 	}
@@ -1153,9 +1323,9 @@ func tokenSimilarity(a, b string) float64 {
 	return float64(inter) / float64(len(ta)+len(tb)-inter)
 }
 
-// words is a string's set of lowercase words: runs of letters and digits, in any
+// Words is a string's set of lowercase words: runs of letters and digits, in any
 // script.
-func words(s string) map[string]bool {
+func Words(s string) map[string]bool {
 	out := map[string]bool{}
 	for _, w := range strings.FieldsFunc(strings.ToLower(s), func(r rune) bool {
 		return !unicode.IsLetter(r) && !unicode.IsDigit(r)

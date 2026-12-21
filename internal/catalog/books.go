@@ -308,8 +308,10 @@ func (c *Catalog) NoteUnreadablePath(ctx context.Context, lib Library, relPath, 
 // ScanErrorDetail) on the stored row at b's path and nothing else: every field
 // a scan wrote (names, duration, codec, chapters, cover flag, mtime and size,
 // indexed_at) stays as the last full read left it, and since the stored mtime
-// and size are the old ones, the next scan reads the book again. ok is false
-// when the book has no row yet (a new book is written whole).
+// and size are the old ones, the next scan reads the book again (but for one
+// whose lengths recordLengths takes, with this reading's mtime and size: the
+// problem recorded brings the next scan back to its file). ok is false when
+// the book has no row yet (a new book is written whole).
 func recordReadProblem(ctx context.Context, tx *sql.Tx, b *Book) (id int64, ok bool, err error) {
 	err = tx.QueryRowContext(ctx,
 		`UPDATE books SET scan_error = ?, scan_error_file = ?, scan_error_detail = ?
@@ -339,7 +341,8 @@ func scannedChaptersJSON(chs []metadata.Chapter) (string, error) {
 // recordReadProblem kept (Book.LengthsRead): its duration, codec and chapters
 // (the scan's own, books.scanned_chapters, with what stands over them put back
 // by refreshEffective, as UpsertBook does) and each file's duration and codec,
-// the rest of the row as stored. Only while b's files are the stored ones by
+// along with the sizes and mtime of that reading. The recorded read problem
+// brings the scanner back for the tags. Only while the files match by
 // path, in order: a list that differs is the next scan's, which reads the
 // book whole once its tags answer, and b.LengthsRead is cleared to say nothing
 // was written.
@@ -364,13 +367,14 @@ func recordLengths(ctx context.Context, tx *sql.Tx, id int64, b *Book) error {
 	// The lengths are today's revision's (LengthsRead: none left uncounted).
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE books SET duration = ?, codec = ?, scanned_chapters = ?, chapters_hash = ?,
+		        mtime = ?, size = ?,
 		        `+setDurationRev+`
-		  WHERE id = ?`, b.Duration, b.Codec, raw, chaptersHash(raw), id); err != nil {
+		  WHERE id = ?`, b.Duration, b.Codec, raw, chaptersHash(raw), b.MTime, b.Size, id); err != nil {
 		return err
 	}
 	for _, f := range b.Files {
-		if _, err := tx.ExecContext(ctx, `UPDATE book_files SET duration = ?, codec = ? WHERE book_id = ? AND rel_path = ?`,
-			f.Duration, f.Codec, id, f.RelPath); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE book_files SET duration = ?, codec = ?, size = ? WHERE book_id = ? AND rel_path = ?`,
+			f.Duration, f.Codec, f.Size, id, f.RelPath); err != nil {
 			return err
 		}
 	}
@@ -446,7 +450,7 @@ func (c *Catalog) booksByPaths(ctx context.Context, out map[string]Book, q strin
 	}
 	defer rows.Close()
 	for rows.Next() {
-		b, err := scanBook(rows)
+		b, err := scanBook(ctx, rows)
 		if err != nil {
 			return err
 		}
@@ -571,6 +575,7 @@ type Signature struct {
 	// indexes once more though its files are unchanged, so a VBR MP3 with no
 	// Xing or VBRI header has its frames counted (SRV-16).
 	DurationStale bool
+	ProbeUnsure   bool // this snapshot recorded an inconclusive read without ffprobe
 	// TagReadFailed: a scan's backfill read of the book's primary file for its
 	// names or tag hints found ffprobe rejecting the file, where the index had
 	// not, or found the last file of a book whose title turns on it
@@ -688,6 +693,22 @@ func fileOrderKey(joined string) uint64 {
 // Signatures returns the stored mtime/size for every book in a library, keyed
 // by rel_path. The scanner uses it to skip re-extracting unchanged books.
 func (c *Catalog) Signatures(ctx context.Context, libraryID int64) (map[string]Signature, error) {
+	return c.bookSignatures(ctx, libraryID, "")
+}
+
+// SignatureAt reloads the signature of one book indexed on demand during a scan.
+func (c *Catalog) SignatureAt(ctx context.Context, libraryID int64, path string) (Signature, error) {
+	rows, err := c.bookSignatures(ctx, libraryID, path)
+	return rows[path], err
+}
+
+func (c *Catalog) bookSignatures(ctx context.Context, libraryID int64, path string) (map[string]Signature, error) {
+	where := "library_id = ?"
+	args := []any{libraryID}
+	if path != "" {
+		where += " AND rel_path = ?"
+		args = append(args, path)
+	}
 	rows, err := c.db.QueryContext(ctx,
 		`SELECT rel_path, mtime, size, duration, codec, content_hash, cover_path, cover_art, has_cover,
 		        is_folder, suspect_parts IS NULL, scan_error, scan_error_file, scan_error_detail, split_parent,
@@ -696,8 +717,10 @@ func (c *Catalog) Signatures(ctx context.Context, libraryID int64) (map[string]S
 		        CASE WHEN is_folder AND `+fileOrderExpr+` IS NULL THEN
 		             (SELECT group_concat(f.rel_path, char(10) ORDER BY f.seq)
 		                FROM book_files f WHERE f.book_id = books.id) END, ebook_sig, indexed_at,
-		        `+snapshotNamesExpr+`, `+durationStaleExpr+`, IFNULL(tag_read_failed_at = indexed_at, 0)
-		   FROM books WHERE library_id = ?`, libraryID)
+		        `+snapshotNamesExpr+`, `+durationStaleExpr+`, IFNULL(tag_read_failed_at = indexed_at, 0),
+		        CASE WHEN (duration <= 0 OR codec = '') AND json_valid(scanned) THEN
+		          json_extract(scanned, '$."`+probeUnsureKey+`"') IS '1' AND json_extract(scanned, '$."`+scannedStampKey+`"') IS indexed_at ELSE 0 END
+		   FROM books WHERE `+where, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -715,7 +738,7 @@ func (c *Catalog) Signatures(ctx context.Context, libraryID int64) (map[string]S
 			&sig.ScanError, &sig.ScanErrorFile, &sig.ScanErrorDetail, &sig.SplitParent, &sig.ReleasedUnchecked, &sig.GenresUnchecked,
 			&sig.HintsUnchecked, &sig.PathCheck, &sig.ABSSig, &sig.ABSUnchecked, &sig.AttachmentsSig, &sig.AttachmentsUnchecked,
 			&stored, &format, &files, &sig.EbookSig, &sig.IndexedAt, &rev, &title, &series, &narrator, &revOlder, &severalFiles,
-			&sig.DurationStale, &sig.TagReadFailed); err != nil {
+			&sig.DurationStale, &sig.TagReadFailed, &sig.ProbeUnsure); err != nil {
 			return nil, err
 		}
 		if rev.String != scannedRev {
@@ -1061,18 +1084,31 @@ func deleteBook(ctx context.Context, tx *sql.Tx, id int64) error {
 }
 
 // bookBaseCols are the books table's own columns a Book reads; bookCols and
-// prefixCols add its community work id.
+// prefixCols add what is worked out beside them: its community work id and
+// whether its number was cleared.
 const bookBaseCols = `id, library_id, rel_path, is_folder, title, author, series, series_key,
 	series_index, series_index_end, more_series, narrator, duration, asin, isbn, cover_path, format, codec, size, mtime,
 	added_at, content_hash, published, has_cover, cover_art, cover_color, attachments_sig,
-	subtitle, publisher, language, abridged, genres, tags, ebook_path, ebook_size`
+	subtitle, publisher, language, abridged, genres, tags, ebook_path, ebook_size, narration_ebook_path, narration_ebook_size`
 
-// bookCols is a Book's columns selected FROM books (unaliased), work_id last.
+// bookCols is a Book's columns selected FROM books (unaliased), work_id and
+// series_unnumbered last.
 var bookCols = prefixCols("books.")
 
 // derivedBookCols is bookCols read off a derived table (a subquery in FROM)
-// that selected prefixCols: the work id is already its work_id column.
-const derivedBookCols = bookBaseCols + `, work_id`
+// that selected prefixCols: the work id is already its work_id column, and the
+// cleared number its series_unnumbered.
+const derivedBookCols = bookBaseCols + `, work_id, series_unnumbered`
+
+// unnumberedExpr is the SQL of whether an admin cleared book t's number in its
+// main series (Book.SeriesUnnumbered): a blank series_index of source edited,
+// never a community match's blank, nor a number simply not known. One
+// primary-key read, of a book in a series with no number alone (the CASE).
+func unnumberedExpr(t string) string {
+	return `CASE WHEN ` + t + `.series <> '' AND ` + t + `.series_index = 0
+		THEN EXISTS(SELECT 1 FROM book_overrides un WHERE un.library_id = ` + t + `.library_id AND un.path = ` + t + `.rel_path
+		   AND un.field = '` + FieldSeriesIndex + `' AND un.value = '' AND un.source = '` + SourceEdited + `') ELSE 0 END`
+}
 
 // workIDExpr is the SQL of a book's community work id, the key its other
 // recordings share (server#241): its recorded match (book_matches: the
@@ -1129,18 +1165,20 @@ func idKeyExpr(t string) string {
 
 // bookDest returns the scan destinations for bookCols, in order, so every query
 // selecting bookCols (plain, prefixed or derived) scans it the same way; finish,
-// called after the scan, derives the cover fields, the series list and the
-// labels from the columns behind them.
-func bookDest(b *Book) (dest []any, finish func()) {
-	var more, art, color, attachments, genres, tags, ebookPath string
-	var ebookSize int64
+// called after the scan, derives the cover fields, the series list, the labels
+// and the ebook from the columns behind them (effectiveEbook: a narration EPUB
+// only for a caller ctx says sees one).
+func bookDest(ctx context.Context, b *Book) (dest []any, finish func()) {
+	var more, art, color, attachments, genres, tags, ebookPath, narrationPath string
+	var ebookSize, narrationSize int64
 	return []any{&b.ID, &b.LibraryID, &b.RelPath, &b.IsFolder, &b.Title, &b.Author,
 			&b.Series, &b.SeriesKey, &b.SeriesIndex, &b.SeriesIndexEnd, &more, &b.Narrator, &b.Duration, &b.ASIN, &b.ISBN,
 			&b.CoverPath, &b.Format, &b.Codec, &b.Size, &b.MTime, &b.AddedAt, &b.ContentHash,
 			&b.Published, &b.HasCover, &art, &color, &attachments,
-			&b.Subtitle, &b.Publisher, &b.Language, &b.Abridged, &genres, &tags, &ebookPath, &ebookSize, &b.WorkID},
+			&b.Subtitle, &b.Publisher, &b.Language, &b.Abridged, &genres, &tags, &ebookPath, &ebookSize,
+			&narrationPath, &narrationSize, &b.WorkID, &b.SeriesUnnumbered},
 		func() {
-			b.Ebook = ebookOf(ebookPath, ebookSize)
+			b.Ebook = effectiveEbook(ebookPath, ebookSize, narrationPath, narrationSize, NarrationEbooksVisible(ctx))
 			b.Genres, b.Tags = ParseLabels(genres), ParseLabels(tags)
 			b.CoverVersion = CoverVersion(art)
 			b.GeneratedParts = sigParts(attachments)
@@ -1156,19 +1194,22 @@ func bookDest(b *Book) (dest []any, finish func()) {
 		}
 }
 
-func scanBook(row interface{ Scan(...any) error }) (*Book, error) {
+func scanBook(ctx context.Context, row interface{ Scan(...any) error }) (*Book, error) {
 	var b Book
-	if err := scanBookInto(row, &b); err != nil {
+	if err := scanBookInto(ctx, row, &b); err != nil {
 		return nil, err
 	}
 	return &b, nil
 }
 
-// scanBookRow scans one row of bookCols into b: queryRows' callback for books.
-func scanBookRow(r *sql.Rows, b *Book) error { return scanBookInto(r, b) }
+// bookRows is queryRows' callback for books read for ctx's caller: it scans one
+// row of bookCols into b.
+func bookRows(ctx context.Context) func(r *sql.Rows, b *Book) error {
+	return func(r *sql.Rows, b *Book) error { return scanBookInto(ctx, r, b) }
+}
 
-func scanBookInto(row interface{ Scan(...any) error }, b *Book) error {
-	dest, finish := bookDest(b)
+func scanBookInto(ctx context.Context, row interface{ Scan(...any) error }, b *Book) error {
+	dest, finish := bookDest(ctx, b)
 	if err := row.Scan(dest...); err != nil {
 		return err
 	}
@@ -1340,7 +1381,7 @@ func (c *Catalog) bookPathAt(ctx context.Context, libraryID int64, relPath strin
 // single-book read loads).
 func (c *Catalog) GetBook(ctx context.Context, id int64) (*Book, error) {
 	var b Book
-	dest, finish := bookDest(&b)
+	dest, finish := bookDest(ctx, &b)
 	err := c.db.QueryRowContext(ctx,
 		`SELECT `+bookCols+`, description, chapters_source, tag_asin, tag_isbn, tag_language,
 		        COALESCE((SELECT h.asin FROM book_hints h `+bookHintWhere+`), ''),
@@ -1532,7 +1573,7 @@ func (c *Catalog) ListBooks(ctx context.Context, opt ListOptions) (*Page, error)
 
 	page := &Page{}
 	for rows.Next() {
-		b, err := scanBook(rows)
+		b, err := scanBook(ctx, rows)
 		if err != nil {
 			return nil, err
 		}
@@ -1619,7 +1660,7 @@ func (c *Catalog) RecentBooks(ctx context.Context, scopes []Scope, limit int) ([
 	defer rows.Close()
 	var cands []candidate
 	for rows.Next() {
-		cand, err := scanCandidate(rows, len(cands))
+		cand, err := scanCandidate(ctx, rows, len(cands))
 		if err != nil {
 			return nil, err
 		}

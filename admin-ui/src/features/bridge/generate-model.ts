@@ -63,6 +63,11 @@ export const KIND_READALONG = 'readalong.align';
 /** The read-along job's stage that lines up the ebook with the narration (after transcription). */
 export const READALONG_ALIGNING = 'readalong_aligning';
 export const FEATURE_READALONG = 'readalong';
+/**
+ * The Bridge makes a read-along from a book's narration when it has no ebook
+ * (Bridge Phase 3d: it writes an EPUB from the transcript too).
+ */
+export const FEATURE_READALONG_NARRATION = 'readalong_narration';
 
 /**
  * A read-along's coverage (0 to 1) rounded down to a whole percent, as the
@@ -604,6 +609,12 @@ export interface GenerateProgress {
   message?: string;
   /** The message by its code, which the card words in the admin's language (progressText). */
   said?: Phrase;
+  /**
+   * The job has the book but waits for its turn at the Bridge's one speech
+   * recognition slot, at whatever stage (`asr_turn_wait`): the sentence to show
+   * instead of the stage, which isn't moving, with no message, count or ETA.
+   */
+  wait?: Phrase;
   done?: number;
   total?: number;
   etaSeconds?: number;
@@ -627,20 +638,25 @@ export function generateProgress(progress: unknown): GenerateProgress {
     text(p.stage) ??
     step;
   if (stage) out.stage = stage;
-  // The step alone is no message: it is the stage when there is none. Nor is the
-  // Bridge's wording of a stage this console labels (an English restatement of
-  // the stage and its count, already shown in the admin's language).
-  const labelled = stage !== undefined && (KNOWN_STAGES as readonly string[]).includes(stage);
-  if (words && words !== step && !labelled) {
-    out.message = words;
-    if (said) out.said = said;
+  // Nothing but a wait is said of a job waiting for its turn: the stage isn't moving.
+  if (said?.key === 'bridge.progress.asr_turn_wait') {
+    out.wait = said;
+  } else {
+    // The step alone is no message: it is the stage when there is none. Nor is the
+    // Bridge's wording of a stage this console labels (an English restatement of
+    // the stage and its count, already shown in the admin's language).
+    const labelled = stage !== undefined && (KNOWN_STAGES as readonly string[]).includes(stage);
+    if (words && words !== step && !labelled) {
+      out.message = words;
+      if (said) out.said = said;
+    }
+    if (done !== undefined && total !== undefined) {
+      out.done = done;
+      out.total = total;
+    }
+    const eta = amount(p.eta_seconds);
+    if (eta !== undefined) out.etaSeconds = eta;
   }
-  if (done !== undefined && total !== undefined) {
-    out.done = done;
-    out.total = total;
-  }
-  const eta = amount(p.eta_seconds);
-  if (eta !== undefined) out.etaSeconds = eta;
   const cost = amount(p.cost_usd);
   if (cost !== undefined) out.costUsd = cost;
   if (p.park && typeof p.park === 'object') {
@@ -687,6 +703,10 @@ export interface GenerateResult {
   coverage?: number;
   /** A read-along job transcribed the audio (false: it reused the Bridge's transcript). */
   transcribed?: boolean;
+  /** A read-along job's ebook was written from the narration. */
+  fromNarration?: boolean;
+  /** A read-along job's warning, as the Bridge wrote it: the chapters that lost text. */
+  warning?: string;
 }
 
 /** A list of non-blank strings from an opaque result, else undefined. */
@@ -740,6 +760,9 @@ export function generateResult(result: unknown): GenerateResult | null {
       : undefined;
   if (coverage !== undefined && coverage <= 1) out.coverage = coverage;
   if (typeof r.transcribed === 'boolean') out.transcribed = r.transcribed;
+  if (r.from_narration === true) out.fromNarration = true;
+  const warning = text(r.warning);
+  if (warning) out.warning = warning;
   const any =
     out.characters !== undefined ||
     out.recaps !== undefined ||
@@ -752,7 +775,9 @@ export function generateResult(result: unknown): GenerateResult | null {
     out.issue !== undefined ||
     out.changes !== undefined ||
     out.coverage !== undefined ||
-    out.transcribed !== undefined;
+    out.transcribed !== undefined ||
+    out.fromNarration !== undefined ||
+    out.warning !== undefined;
   return any ? out : null;
 }
 
@@ -1020,13 +1045,24 @@ export async function settleLimited<T, R>(
  * A failed read-along job's error as a sentence for the card (S265-CARD): the
  * Bridge's "the ebook and the narration don't match: N% lined up" becomes the
  * key and percent of one that says what to do; anything else is shown as the
- * Bridge wrote it, from a capital.
+ * Bridge wrote it, from a capital. The refusal's result says when the edition
+ * isn't what to blame, so that advice isn't given: the ebook was written from
+ * the narration itself (`fromNarration`), or chapters of the narration lost
+ * text (`warning`, which names them and is shown after the sentence).
  */
 export function readalongFailure(
   error: string,
-): { key: string; percent: number } | { text: string } | undefined {
+  result: Pick<GenerateResult, 'fromNarration' | 'warning'> | null = null,
+): { key: string; percent: number; warning?: string } | { text: string } | undefined {
   const text = error.trim();
   const m = /^the ebook and the narration don't match: (\d+)% lined up$/.exec(text);
-  if (m) return { key: 'book.readalong.failed.noMatch', percent: Number(m[1]) / 100 };
+  if (m) {
+    const why = result?.fromNarration ? 'narration' : result?.warning ? 'lostText' : 'noMatch';
+    return {
+      key: `book.readalong.failed.${why}`,
+      percent: Number(m[1]) / 100,
+      ...(result?.warning ? { warning: result.warning } : {}),
+    };
+  }
   return text ? { text: text.charAt(0).toUpperCase() + text.slice(1) } : undefined;
 }

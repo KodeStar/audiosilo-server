@@ -39,7 +39,8 @@ every session. CLAUDE.md keeps a one-line index of these topics.
 - **Wire goldens (`internal/api/wire_golden_test.go`, `internal/api/testdata/wire/`, audiosilo#96, server#347)**: the
   shape of each important player envelope (`/server`, the session and pairing envelopes, `/me`, the library
   lists, `/item`, `/chapters`, progress, `/me/listening/sync`, bookmarks, favourites, `/meta`, `/me/upcoming`,
-  `/household/listening`), produced by the real handlers against seeded envs: each field's JSON type, never a
+  `/household/listening`, the e-reader tokens `/me/reader-tokens` and a member's as their owner sees them, `/admin/modules`,
+  which the player's Add shows page reads for an admin), produced by the real handlers against seeded envs: each field's JSON type, never a
   value, so ids and times never churn it. `TestWireGolden` fails on any change: a field removed or retyped
   breaks shipped clients (CROSS-REPO.md §15), and an addition must show in the diff. After an intended change
   run `go test ./internal/api -run TestWireGolden -update`; the player keeps a copy (`src/api/__wire__/`,
@@ -51,7 +52,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   coverage guard (`wire_coverage_test.go`) fails on a field of those types, or a key those functions write,
   that no golden carries: seed it, in a variant case of its own (`wire_variants_test.go`) when it would change
   another case's shape, or list it in `wireUnseen` with the reason.
-- **Migrations are append-only**: add `internal/store/migrations/000N_*.sql`;
+- **Migrations are append-only**: add `internal/store/migrations/NNNN_*.sql`;
   never edit an applied migration. Applied names are tracked in `schema_migrations`.
   The executor sorts filenames and skips exact recorded names, allowing a missing lower-numbered
   migration to arrive later. Phase F1 owns 0053 and podcast downloads own 0054; neither depends on the other.
@@ -64,7 +65,9 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   `progress`: 0066, 0085; `audible_titles`: 0066, 0071, 0093). It also drops first, and recreates
   after, the triggers on other tables that name the rebuilt one (those on `books` and `book_matches`
   name each other's table; those on `progress` and `audible_titles` name `progress_change_counter`,
-  and those on `audible_titles` also `progress` and `audible_accounts`). Left in place, they fail
+  and those on `audible_titles` also `progress` and `audible_accounts`; `invite_exchanges`' insert
+  trigger (0100, keying a rolled-back server's pairing-token insert on its code) names `tokens`; `tokens`' own
+  revoke trigger (0103, deleting a revoked e-reader token's places) names `kosync_places`). Left in place, they fail
   the rebuild: the new table's rename fails while one names the dropped table, and renaming the old
   table first rewrites them to name it, so once it is dropped every write that fires them fails
   (`no such table`).
@@ -108,7 +111,12 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   `index.html` (shown before any redeem) and in the payload's `links` (`ios`,
   `android`, additive `apk`; `qr.go` `appStoreURL` etc.,
   `TestConnectPageStoreLinks` keeps the two the same). `buildPairing`
-  emits two carriers for the pairing token: `web_url`
+  uses `public_url` as its base when set. Otherwise a peer in `trusted_proxies`
+  that reports HTTPS (a single `X-Forwarded-Proto: https`, else one RFC 7239
+  `Forwarded` element with `proto=https`: `trustedProxyHTTPS`, shared with the
+  invite's `external_https`) gives an https base at the request's own Host and port (never
+  `X-Forwarded-Host`, so a proxy that rewrites Host must pass `Host $host`); the Bridge's
+  pairing `server_url` ignores it (`directBaseURL`). The payload carries the pairing token in `web_url`
   (`<base>/web/connect?token=` - encoded in the QR; the app's own scanner (Scan a QR
   code) reads it, a phone's camera opens the embedded web player: the store apps claim
   no domain, so a Universal/App Link only works for a build named in `app_links`) and `uri`
@@ -136,9 +144,9 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   request's own `Host` when that is a home-network host). The pure core is
   `config.Addresses(scheme, host)` + `config.isHomeNetworkHost` (private RFC 1918 / ULA
   `fc00::/7` / link-local IPs, `.local` / `.lan` / `.home.arpa` / `.internal` names, single-label names;
-  NOT loopback, `localhost` or CGNAT `100.64.0.0/10`); a home equal to the away is dropped;
-  `X-Forwarded-*` is not trusted (like `baseURL`), and a proxied request (any forwarding
-  header) derives no home (its Host is the proxy's upstream). `api.addresses(r)` wraps it. It rides on
+  NOT loopback, `localhost` or CGNAT `100.64.0.0/10`); a home equal to the away is dropped.
+  A proxied request (any forwarding header) derives no home (its Host is the proxy's upstream).
+  `api.addresses(r)` wraps it. It rides on
   every pairing payload (`addresses`, nil when both empty) and as `home=`/`away=` params
   APPENDED after the existing ones on `uri` and `web_url` (only when non-empty), on the exchange / login / demo session
   envelopes (`sessionEnvelope`), and at `GET /addresses` (any signed-in user, `{}` when
@@ -173,9 +181,41 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   stamp into one atomic UPDATE, in the transaction that mints the device's session,
   and rejects a disabled/deleted user or a signed-out token first, so a
   rejected attempt never burns a use or marks an invite accepted (`uses` counts
-  devices that actually paired). Linked pairing tokens die with their code: delete/
+  devices that actually paired). A client recovering a lost exchange answer can resend
+  the same invite-derived pairing token and optional `device_id` (the random per-server
+  sign-in key, `signInKeyPattern`; an older server's strict decoder refuses the field
+  with 400 before spending anything, and the player resends without it). For 60
+  seconds the server can rotate the original live session's bearer once, with its
+  device row and invite use intact, while that bearer has never been presented
+  (`last_seen` NULL: a lost answer was never used, so a session in use is never taken
+  from its device). Presented and rotated are exclusive: a never-presented session's
+  request is authorized only once its touch wrote the row under the bearer it checked
+  (`resolve`, `touchRowSQL`'s bearer hash; a failed touch is the 503 of a token not
+  checked, a rotated bearer a 401), and the rotation is a compare-and-set on
+  `last_seen IS NULL`, so nothing is minted by row id through a bearer a replay ends (`Peek`,
+  `GET /server`, writes nothing, so a bearer only peeked can still be rotated, and of two
+  exchanges in flight at once from one device the later answer's bearer is the session). It records
+  the hashed device key and retry deadline per invite code and device in `invite_exchanges`
+  (0097, keyed on the code since 0100) in the same transaction as the claim, so the replay
+  works through any pairing token of the invite: a player that reloads, redeems the code
+  again and exchanges the new token with the same key gets its session back, never a second
+  use (server#621). `ResolveAuthCode` lets a used-up invite redeem while one of its exchanges
+  can still be replayed (`replayOpen`; `uses_remaining` 0, which the connect page leaves unsaid),
+  so a single-use invite recovers too; any other device's claim through that token is refused as
+  used up, and a kid's never redeems (a switch to kid revoked its pairing tokens). A redeem the database
+  fails to answer is a 500, uncharged; only a refused code charges `redeemLimiter`. Outside a
+  replay, a further or late exchange
+  by that device gets 401 `invite_used_by_this_device` while its session from the invite
+  lives; once that session has ended (signed out, revoked, expired) the device claims a use
+  like any other and the record follows the new session.
+  Linked pairing tokens die with their code: delete/
   supersede/recovery-regeneration cascade (`ON DELETE CASCADE`), rotate revokes
-  them explicitly. Recovery decouples
+  them explicitly and drops the code's `invite_exchanges` with its uses (a renewed invite
+  starts afresh for every device; 0100 carried over no record of a revoked pairing token).
+  `invite_exchanges.pairing_id` (the latest exchange's token, `ON DELETE SET NULL`) is kept for
+  a rolled-back v2.7.x server, which reads, prunes and writes by it; its insert names no code,
+  so a trigger keys that row on its token's code (`TestMigration0100RolledBackServerSQL`).
+  Recovery decouples
   re-auth from invitation: a signed-out/password-less user mints a recovery code from
   the player's Settings (`POST /auth/recovery`) and re-pairs without an admin. Recovery
   mint/redeem and `POST /auth/password` are gated by `accountLimiter` and **refused for
@@ -217,25 +257,26 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   and their recovery code (its linked pairing tokens
   cascade). Their household members go the same way where the person put them (server#285): a member's
   session made on any of the person's devices but the kept one (`created_on_token_id`, the device
-  revoke's `also_members` rule, a device signed out earlier included), with the API keys and the
-  calendar feed link the member made from such a session (D5, server#361: `IssueAPIToken` and
+  revoke's `also_members` rule, a device signed out earlier included), with the API keys, the e-reader
+  tokens and the calendar feed link the member made from such a session (D5, server#361: `IssueAPIToken` and
   `IssueFeedToken` record the session's device, `auth.madeOn`, which refuses a mint from a session signed
   out since the request's check, `ErrInvalidToken`, a 401: the pass has already run; a key made before
   v2.7.0 recorded none and stays), and every member's open pairing code. Every credential a session asks
   for reads the asking session in its own write (server#444: `auth.madeOn`, and `auth.signedIn` where no
   device is recorded; signed out, another person's or a disabled account is the same 401,
   `writeSessionEnded`): a pairing code and a member's sign-in on the person's device (`POST /auth/pair`,
-  `POST /me/household/members[/{id}/session|pair]`), an API key, the calendar link, a recovery code
+  `POST /me/household/members[/{id}/session|pair]`), an API key, an e-reader token, the calendar link, a recovery code
   (`POST /auth/recovery`: it never expires, and one minted after the pass would outlive it) and a cast or
   editor token (`POST /cast/token`: dead as minted otherwise). A member's own paired device stays, with what was
-  made on it, and `signed_out` counts the person's sessions only. The person's own API keys stay (listed
-  and revoked on their own: the device lists, `/auth/tokens`), and so
+  made on it, and `signed_out` counts the person's sessions only. The person's own API keys and e-reader tokens stay (listed
+  and revoked on their own: the device lists, `/auth/tokens`, `/me/reader-tokens`), and so
   do their calendar `feed` token (the person's to end, `DELETE /me/upcoming/calendar`) and Bridge tokens
-  (the Bridge's). The admin's lever for the first two is **End API keys and calendar link**
+  (the Bridge's). The admin's lever for all three is **End API keys** (the console's button names what the
+  person has: keys, e-reader tokens, the calendar link)
   (`POST /admin/users/{id}/end-keys`, `auth.EndKeys`, server#285: every live key revoked and the feed
-  row deleted in one durable write, sessions kept; answers `{"api_keys": n, "calendar_link": bool}`,
+  row deleted in one durable write, sessions kept; answers `{"api_keys": n, "reader_tokens": n, "calendar_link": bool}`,
   audit `user.end_keys`; `GET /admin/users/{id}` says whether there is a link, `calendar_link
-  {active, created_at}`, never the secret); an invite is the admin's (listed and revoked in the
+  {active, created_at}`, never the secret, and how many live e-reader tokens, `reader_tokens`); an invite is the admin's (listed and revoked in the
   console). A cast token needs no write (its parent is checked on every request, `castGrant`). The
   write moves the content generation, so the token cache refuses an ended token on the very next
   request, media `?token=` included. A password sign-in racing the change gets no session:
@@ -264,7 +305,110 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   key cuts off everything it could reach (it cannot spawn another key/recovery
   code/pairing token/password that outlives its own revocation - GitHub's "a token
   cannot create tokens"). It may still list/revoke keys and clear a recovery code
-  (those only reduce access). Surfaced by the `api_keys` capability.
+  (those only reduce access). Surfaced by the `api_keys` capability. An e-reader token
+  (`tokens.kind='reader'`, KOReader sync below) is a kind of its own: `requireAuth` never lists it, and
+  an API key may not mint, list or revoke one (`denyAPIKey` on `/me/reader-tokens`).
+- **KOReader sync (v2.8.0 B1, capability `kosync`, `auth/reader.go`, `internal/kosync`, `catalog/kosync.go`,
+  `api/handlers_kosync.go`, `api/handlers_reader_tokens.go`, `0103`)**: KOReader's "custom sync server" at
+  `/kosync`, outside `/api/v1`: `GET /users/auth` (200 `{"authorized":"OK"}`), `POST /users/create` (402
+  `{"code":2002,"message"}`: no account is made there; KOReader shows the message only for 201 or 402),
+  `PUT /syncs/progress`, `GET /syncs/progress/{document}`. **The credential** is an e-reader token
+  (`tokens.kind='reader'`): 20 characters of lower-case Crockford base32, shown once, stored as the SHA-256 of its MD5 (KOReader's
+  `x-auth-key` is the MD5 of the password it was given) and resolved through the token cache like any
+  token (`ResolveReaderKey`: a key not 32 lower-case hex, an empty username or one over 200 bytes is a 401
+  before any lookup; the username is required, never checked). `requireReaderAuth` takes that kind only,
+  from `x-auth-user` and `x-auth-key` only (never Authorization or `?token=`), and no other route lists
+  the kind but the OPDS catalog's (`requireOPDSAuth`, HTTP Basic, see OPDS catalog): a session, API key,
+  cast, feed or Bridge token is a 401 on kosync, an e-reader token a 401 everywhere else. It is `requireAuth`'s sequence (`limitedBy`: the address refused while its bucket is
+  empty and charged for a failure, then the credential's `tokenLimiter` bucket; the `authHandler`
+  marker keeps `rateLimit` off it). Every answer is JSON and no-store, every 401 `{"message":"Unauthorized"}`
+  (marked); an authenticated, valid PUT is always 200 `{"document","timestamp"}`, stored or not (KOReader
+  queues anything but 200 or 401 for weeks), an invalid body 400 `{"message"}`, a GET with nothing to give
+  200 `{}` (a 404 shows a generic error). **The owner's routes**: `GET`/`POST /me/reader-tokens`, `DELETE
+  /me/reader-tokens/{id}` (session only, `denyAPIKey`; create and revoke through `gateSelfService`, the
+  list `nonDemoAccount`; a kid may, owner answers 2026-12-15; 10 live at most, 409 `reader_limit`; a name of
+  1 to 100 characters; the mint reads its session in its write, `madeOn`; the answers carry `username`,
+  the relative `kosync_path` and `opds_path` (B2), which the player prefixes with the address it reaches the server at;
+  the player's You > Account > E-readers, B3). A household member's are also listed and ended by their owner
+  (`GET /me/household/members/{id}/reader-tokens` -> `{readers}`, `DELETE .../reader-tokens/{token_id}`, B3,
+  server#702: see Household members). A
+  reader token is not a device (the device lists, a device revoke by id and Sign out everywhere leave it).
+  It ends with its owner's revoke, their household owner's, the admin's End API keys, a member's made on a device that ends and a
+  member leaving their household (the `KindAPI` sites: `endSessions`, `revokeDeviceTx`, `leaveOwners`); a
+  disabled account's is refused while it is disabled; a switch to kid keeps it (`clearKidCredentials`)
+  and its requests then act as the kid (their own grants). **The book** is the document id's
+  (`BooksByEbookHash`: every effective ebook's partial MD5 in `ebook_hashes`, the narration EPUB included,
+  which an e-reader token sees, `auth.Credential.Sees`) kept where the owner's scope allows (`PickKosyncBook`:
+  a book holding the owner's reading place first, the newest, then the current ebook, the newest
+  `last_seen`, the lowest library and path); none, and the PUT stores nothing, the GET is `{}`. **A push**
+  (one `WithUserStateTx`, `SaveKosyncPush`) converts KOReader's XPointer to a CFI (`epubpos` over the
+  book's ebook, `library.OpenBookEbookBounded`, then each read a `metadata.Bounded` call too,
+  `kosync.OpenEbook`; within `epubpos`' caps, a document's nodes and attributes included; else its
+  spine item's start; else no reading place) and
+  saves it as the owner's reading place by Sync v2's rule (`saveReadingTx`, `ResolvePlace`) as device
+  `koreader:<device_id>` (reserved: a player's save naming one is 400), the token's name its device name,
+  the base the token's `seen_version` (0 without a row: diverged, the further place kept), stamped with
+  the server's clock but after the stored place (`kosyncStamp`: a player's clock may run ahead, and a push
+  ordered by time came after the place it saw). Either way the
+  token's `kosync_places` row keeps KOReader's words (progress, percentage, device); `wrote_version` and
+  `seen_version` advance only when the push was applied (KOReader never reads the PUT's answer). **A
+  pull** gives KOReader its own XPointer back while the reading place is still that push (a place row of
+  the owner's with that device id, `wrote_version` the place's version and the same document; the id
+  without `koreader:`), else the place's CFI converted (exact, else its spine item's start, else its
+  progression as a position), else `{}`, never a CFI or an empty progress; it then sets the token's
+  `seen_version` (written only on a change). The listening `progress` is never read or written.
+  `kosync_places` is a sync cache in `userStateTables`, not durable state: deleted with its token (the
+  FK's cascade, and `0103`'s trigger on a revoke), never carried by a move; a lost row only makes the
+  next push diverge. Reading places KOReader wrote carry `source: "koreader"` (omitempty).
+- **OPDS catalog (v2.8.0 B2, capability `opds`, `api/handlers_opds.go`, `api/opds_feed.go`, `catalog/opds.go`)**:
+  an OPDS 1.2 (Atom) catalog of the books with an ebook at `/opds`, outside `/api/v1`, for an e-reader app
+  (KOReader first). Routes (all `GET`, `HEAD` too): `/opds` (and `/opds/`) navigation (Recently added, All ebooks,
+  Authors, Series, then one entry per library when the caller reaches books with an ebook in more than one, each
+  `/opds?library={id}` with the same four), `/opds/new` (newest `added_at` first), `/opds/all` (by title, any
+  case), `/opds/authors` and `/opds/series` (navigation, each name with "N ebooks"), `/opds/authors/books?name=`
+  (the whole credit or one person it names, by series then title), `/opds/series/books?name=` (any spelling, its
+  `more_series` members too, by the position in it), `/opds/search.xml` (OpenSearch, template
+  `/opds/search?q={searchTerms}`), `/opds/search?q=` (the catalog search's words, by rank; a `q` with none, an empty one too, finds no book), `/opds/ebook` and
+  `/opds/cover` (`?library=&path=`, the cover `&size=` one of `thumbSizes`). Every list takes `?library=` (one
+  the caller can't reach, a podcasts library or not a number is 404) and `?page=` (1-based, 50 a page,
+  `opdsPageSize`; 400 for anything but 1 to 10000), with `first`, `previous` (past page 1) and `next` (while
+  more follow) links; the books are paged by OFFSET (an app pages by number, and the ebook filter has no index
+  of its own, so a page reads the books in scope whatever its offset; the authors and series are paged in
+  Go). Every feed has `self`, `start` (`/opds`, or the library's root), `up` where there is one, and two
+  `search` links (the OpenSearch description, and the templated Atom URL for an app that reads none).
+  **The credential** is an e-reader token (KOReader sync's) as HTTP Basic: the password is the secret as
+  minted (one not of a minted secret's form, `auth.ValidReaderSecret`, a 401 before any lookup), hashed as
+  `auth.ReaderKey` and resolved by `ResolveReaderKey` (the username required, never checked),
+  so one token serves sync and the catalog. `requireOPDSAuth` reads Basic only (never Bearer, `?token=` or a
+  cookie), is `requireReaderAuth`'s sequence (`limitedBy`) on the API's per-credential bucket, or the media
+  bucket for `/opds/cover` (a list loads one a book; marked `mediaHandler`), and answers a refused or missing
+  credential with 401 `WWW-Authenticate: Basic realm="AudioSilo", charset="UTF-8"` and a short text
+  (`writePlain`, marked), one it could not check with an unmarked 503. No other route takes the kind, and these
+  take no other. **What a feed shows** is `catalog.ebookScope`, the one filter: the token owner's
+  `CallerScopes` (podcasts off), as their session's (a kid's grants, a household member's rule, shares), books
+  libraries only, and a book with an effective ebook the caller sees (`hasEbookSQL`; an e-reader token sees the
+  narration EPUB, `auth.Credential.Sees`); the authors and series lists are `People` and `Series` over it
+  (`people`, `series`), so a name with no reachable ebook book is not listed and every count is of reachable
+  ones. A book outside it, with no ebook, a part path, a folder above or a path that isn't exactly the book's is
+  404 on `/opds/ebook` and `/opds/cover` (`opdsBookAt`: no 403, an unreachable book is no different from none;
+  a path over the cap 400); both then serve through the player's own code (`serveEbook`, `serveBookCover`: Range,
+  validators, the bounded open), the ebook as `Content-Disposition: attachment` named "<Title> - <Author>.epub"
+  (`media.SetAttachment`, `filename*` past ASCII), and both outlive the request timeout (`isStreamingPath`)
+  while their lookup is bounded by it (`boundLookup`, `opdsBookAt` on the cover as on the ebook): past it, the
+  plain 503 "request timed out" (`opdsTimedOut`; `TestOPDSLookupBounded`). The bound covers `opdsBookAt` and,
+  on the ebook, `serveEbook`'s own `bookAt` (its timeout the player's JSON 503); on the cover, `serveBookCover`'s
+  lookups after it, under the same bound (their timeout the player's JSON 503, as on the player's cover route:
+  `TestCoverLookupBounded`).
+  **Entries**: the title as stored (KOReader names the file from it), one `<author>` per person
+  (`names.Split`), `updated` (the files' mtime, else `added_at`), `dc:issued` (the published year),
+  `dc:language`, a series `<category scheme="https://audiosilo.app/opds/series" term="Name" label="Name #n">` per
+  series, `<summary>` (the description, plain text, bounded), the image and thumbnail links when the book may have
+  art, and the acquisition (`application/epub+zip`, `length`); a narration EPUB adds `<category
+  term="from-the-narration" label="From the narration"/>` and its summary starts "Written from the narration."
+  The id is `urn:audiosilo:book:{library}:{escaped path}`, never a book id. Documents are built with
+  `encoding/xml` after `textclean` (control characters become spaces), the XML declaration first (an app tells
+  Atom from JSON by the first byte), `Cache-Control: private, no-cache`, `Vary: Authorization`; hrefs are
+  absolute paths. `GET`/`POST /me/reader-tokens` carry `opds_path` (`/opds`) beside `kosync_path`.
 - **Web player at `/web`** (`web.go`, served from `cfg.WebDir`): a separate Expo
   Router project (`~/dev/audiosilo/audiosilo-frontend`) exported as a static site. It is
   **not vendored** in this repo or the binary - the server serves it at runtime
@@ -289,7 +433,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   **The reader document** (Bridge Phase 3b, `web.readerDocument`): `GET /web/reader.html` is the
   export's `reader.html` (the frontend's `public/reader.html`: foliate-js and the reader in ONE inline
   script plus an inline style, no subresources), which the player's reader screen frames. The `/web/`
-  handler sends every path that would name it (`web.isReaderPath`: `reader.html` or `reader`, any
+  handler sends every path that would name it (`web.IsReaderPath`: `reader.html` or `reader` under `/web/`, any
   case, a trailing slash) to it, so it is never served under the player's policy, and a player route
   must never be named `reader`. It gets its own policy (`web.readerCSP`, READ-ALONG-RESEARCH "Reader
   recipe"; `TestReaderCSP` pins it): `default-src 'none'`, `script-src` only the sha256 of the
@@ -297,6 +441,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   none), `style-src 'unsafe-inline' blob:`, `img-src`/`font-src blob: data:`, `frame-src blob:` (the
   EPUB's section frames, which inherit it), `media-src`/`connect-src`/`object-src`/`base-uri`/`form-action
   'none'`, `frame-ancestors 'self'`; `X-Frame-Options: SAMEORIGIN` replaces the site-wide `DENY`;
+  the "is starting" page allows the same frame at those paths alone, `server.startingCSP`, server#513;
   `Cache-Control: no-cache` with the ETag (`spa.Files.ServeDocument`). No `reader.html` in the export
   (an older web build) is a 404, never the app shell. `/web/`'s own policy is unchanged
   (`TestHTMLCSPCastSender`, `TestReaderDocument`). foliate never runs in the `/web` document.
@@ -485,7 +630,19 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   the series offered, or whose series an admin cleared) doesn't get the offered one
   as another series either (`planSeriesDetails`, a run's plan too). The plan is for
   the book as it is, so the console keeps no closed dialog's answer
-  (`useMatchProposal`, gcTime 0) and accepts nothing while it is asked. Series carry
+  (`useMatchProposal`, gcTime 0, no staleTime: a window focused again asks again) and
+  accepts nothing while it is asked. The proposal's `basis` (`catalog.MatchState.Basis`: every
+  field's value, source, override and the scan's value under it, which a revert goes back to,
+  and the recorded match, not the cover, which the dialog takes
+  before a match accepted alone) goes back with Accept as `match.basis`
+  (`BookEdit.IfBasis`, checked in the edit's transaction): a book changed since (another
+  tab, another admin, a run, a rescan) is 409 `book_changed`, nothing written, and the
+  dialog asks for the book and the plan again, ticks reset, saying so (server#607). An
+  Accept without one (a tab open across an upgrade) is written as before. The cover, outside
+  the basis, has its own guard: the proposal's `cover_version` (`MatchState.CoverVersion`) goes
+  back with the cover tick (`PUT .../cover/community`'s `cover_version`), so a cover uploaded
+  or found since is 409 `book_changed`, nothing fetched or written (`SetCoverIfVersion`,
+  server#706); a new `cover_version` in a plan read again resets a ticked cover (an untick stands). Series carry
   an additive `id`. The facts come from `series/{id}`, each series once per request,
   concurrently through `workSem`, at most `maxSeriesFacts` per match within
   `seriesFactsTimeout` (none for a work they can't rule on: no language, one
@@ -526,7 +683,11 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   `github.com/kodestar/audiosilo-meta` is a dependency: `pkg/release` (the ONE implementation of
   the release asset contract: newest non-draft release carrying the asset, allowlisted GitHub hosts,
   stall watchdog, gz digest verified while streaming, temp file + rename) and `pkg/query` (`Open`,
-  `MaxSchemaVersion`, and `NewHandler`: metaserve's JSON API handler, byte for byte). **Parity by
+  `MaxSchemaVersion`, and `NewHandler`: metaserve's JSON API handler, byte for byte). **Pin a
+  tagged audiosilo-meta in go.mod** (`go get github.com/kodestar/audiosilo-meta@vX.Y.Z`; tag meta
+  first if the commit you need has none): the module proxy can't serve an untagged pseudo-version
+  of that 4 GiB repo, so `go mod download` falls back to a git clone, minutes on every build
+  without a module cache (the image build, a fresh CI cache). **Parity by
   construction**: `meta.Service.SetMirror` swaps the client's transport for `fallbackTransport`
   (`internal/meta/mirror.go`), which serves each request the client already builds through the local
   handler (`meta.Mirror.Handler()`; an in-memory ResponseWriter, `localTimeout` 15 s,
@@ -617,15 +778,26 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   whose series - the main one (`books.series_key`), or one their `more_series` names
   (`seriesMembers`, over `book_more_series`, migration 0041) - folds to a
   rail/ordering name by `match.SeriesKey`, the console's `seriesKey` - NFKD, case,
-  punctuation and spacing ignored; a book in several series is a candidate in each,
+  punctuation and spacing ignored; or is one of the requested book's own series that a rail is
+  give or take an article or a trailing "Series", keyed as that rail: `meta.SeriesAliases`, by
+  `meta.SeriesNamed` (`match.LooseSeriesKey`, only when no rail or ordering has the name itself, main names
+  before orderings), as the upcoming job's `seriesOf` goes by too; a book in several series is a candidate in each,
   at its position there) and `meta.PlaceLocal`
   places them: the current work's entry -> the requested book; else the book whose
   work id is known (`Book.work_id`, the shared column `catalog.workIDExpr`, else what
   `CachedWorkID` knows); else (orderings) the main view's book for that work;
-  else the series position == the entry's numeric position on a series named like that
+  else the book's position (its own series index, else its title's "Book <n>", `meta.BookPosition`, never for a number an admin
+  cleared: see Upcoming releases) == the entry's numeric position on a series named like that
   view (a range entry "1-3" holds a book at that range; an entry at one number a book at it,
-  else a book whose range starts there; `parseSpan`). A book with a known work id is never placed by index, bar one
-  matched in the console (`LocalBook.Matched`, from `catalog.MatchWorkIDs`) to a work the view doesn't list, which
+  else a book whose range starts there; `parseSpan`; one only its title numbers, `LocalBook.Titled`, comes after
+  one at its own index, whatever the pick says, and one whose whole title is an entry's, "Book <n>" included, is
+  at that entry instead, wherever it sits: `meta.WholeTitleWork`, the only place a cleared number leaves its book).
+  **A book of another library** than the requested one's is placed by its position or title only when the two
+  share an author, or at an entry whose work is by an author of its own (`LocalBook.By`, `upcoming.SharedAuthor`,
+  accents and the order of a credit's words aside, server#733: two series may have only the name in common, and one, "Star Wars", has many authors); one with no
+  author credit shares none. Its known work places it whoever wrote it, and a book of the requested one's library
+  needs no author. A book with a known work id is never placed by
+  index, bar one matched in the console (`LocalBook.Matched`, from `catalog.MatchWorkIDs`) to a work the view doesn't list, which
   holds its own position as in upcoming (an ordering that lists its work places it there alone, not where the
   main view placed it by index); one book per entry
   as `local`, the pick (`pickRank`, server#241): the narrator of the requested book (the
@@ -692,7 +864,16 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   position IN THAT SERIES - those above the book's position (a range's end) first, then by
   position, then a range's end (a single book before an omnibus starting with it), ties by path (unbounded: SQLite sorts every member first anyway):
   read in that order, the first row above that doesn't step back is the next book,
-  and any row at all means numbered (the first at or below ends the walk); a UNION
+  and any row at all means numbered (the first at or below ends the walk). A book in this one series with no
+  number of its own is at its title's "Book <n>", the book asked about and the ones after it alike (server#733:
+  `catalog.TitlePlace`, the api's `titlePlace` over `meta.BookPosition`, so never a cleared number), read by a second query
+  of the members whose title holds "book" (`titledSeriesMembers`): after a book numbered there, before a range
+  starting there; but where the envelope's rail of that series files its work (the catalog's, else the cache's) or
+  its whole title at another number, it is there (`meta.RailPlaces`: after "The Lion Mistress: Book 3", number 7,
+  comes 8, not 4); a book with no envelope reads the series the upcoming job stored instead (`seriesPlaces`; before
+  the job has read it, the titles alone), so two books don't follow each other. Two copies of one book (its work, or its whole title) are at one place: the
+  number one of them in scope has of its own (`NumberedInSeries`), which a title never moves, else a copy of the book
+  asked about is where that book is. Each is a UNION
   ALL of an `idx_books_series_key` branch and a `book_more_series` branch (its key
   index, then each book by rowid); the first series with a later book that doesn't step back
   answers with the first such book (`stepsBack`: it sits at or before the current
@@ -722,17 +903,44 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   the feed or kept on disk, never by file name), else `none`.
 - **Upcoming releases (Track U1 and U3, capabilities `upcoming`, `upcoming_calendar`, `upcoming_covers`,
   `internal/upcoming`, `catalog/upcoming.go`, `api/handlers_upcoming.go`, `api/handlers_upcoming_calendar.go`,
-  `auth/feed.go`, `0059`, `0060`)**: a background job works out, for the series a server's books
+  `auth/feed.go`, `0059`, `0060`, `0104`)**: a background job works out, for the series a server's books
   libraries hold, the community's preorders, recent releases and missing volumes, and `GET /me/upcoming`
   (requireAuth, notKid) reads what it stored for one caller. **Layout**: `upcoming/classify.go` is the pure
   `Classify` (slots by the console's `railEntries` rule; a book with a known work holds that work's span,
   else its own position or range, as does a console-matched book whose work the series doesn't list
   (`OwnedBook.Matched`: that volume is never missing nor announced, the match still its work; one it lists
-  unnumbered holds nothing); kinds in order preorder (future at the date's own precision,
+  unnumbered holds nothing); a book's position is `meta.BookPosition` (server#679, shared with `/meta`'s
+  `local`): its own series index always, else, for a book in one series whose number no admin cleared
+  (`Book.SeriesUnnumbered`, `OwnedBook.Unnumbered`), the whole "Book <n>" its title states
+  (`meta.TitlePosition`: digits or "one" to "twenty", ending the title or followed only by the series' name, set
+  off by a separator or the series' name; none when unclear: "The Jungle Book 2", a range or decimal, another
+  count ("1 of 5", "Era 2") or an omnibus before it, a title of several parts whose last one before the number isn't the
+  book's series, unless the series begins it with one part between: "Star Wars: Dark Force Rising (The Thrawn
+  Trilogy, Book 2)" gives none in "Star Wars"); a book with no known
+  work, no match and no index of its own is the first member its title names exactly in the first series naming
+  one, else the first it names loosely, held in every series listing it (`titledWorks`, `titleMatch`,
+  server#665: exact is equal `match.SeriesKey`s; loose is equal once `meta.ReadSeriesTitle` has cut the series
+  name, with or without "The", from the front as whole words (before any letter in a script written without
+  spaces), the "Book <n>" ("Book" a word of its own) and a
+  series name ending the rest as whole words after another word ("Hard Luck - Diary of a Wimpy Kid, Book 8"),
+  and then only a member at position n or unnumbered, whose own "Book <m>" is n if it has one; a title that is the
+  series and its number alone, "The Primal Hunter: Book Two", matches one that is that number alone, unless an admin cleared the book's number), but a title that
+  states a position is the member of that whole title, "Book <n>" included, wherever it sits ("The Lion Mistress:
+  Book 3" is 7 in The Eburosi Chronicles; of several works of that title the one at the number, else none by title:
+  `meta.WholeTitleWork`, shared with `/meta`'s `local`), else names only members there (unnumbered
+  ones when no series has one there), and one naming none is placed by the number; the player's
+  `src/lib/series-title.ts` and `series-model.ts` keep the same rules, with the same vectors in the same order
+  (`series-title.test.ts`; `TestTitleMatch`, `TestTitlePosition`; `series-model.test.ts`'s
+  `TestClassifyWholeTitle` and `TestClassifyClearedNumber`; `bookSeriesPlace`'s `TestBookPosition`): change both together); kinds in order preorder (future at the date's own precision,
   `releaseIsFuture`), released (within `upcoming.window_days`, counted from the date's first day), missing
   (a whole-number interior gap below the highest held, plus the first whole non-preorder slot after it;
   never a fractional position); a work in two series is the first's); `runner.go` is the job; `list.go` the
-  answer (`List`: a work the caller holds a visible copy of anywhere is dropped, one row per work, a
+  answer (`List`: a work the caller holds a visible copy of anywhere is dropped, a copy being a book whose
+  work key names it or one the last classification placed on it by title or position (`upcoming_held`,
+  server#678: `Classify`'s per-book `held`, beyond the book's own work; a range held only by several books
+  together is no one book's, a book placed by its position alone holds nothing on a series that numbers
+  its local series otherwise (a book of a known work filed elsewhere there, or none of the known works it
+  numbers filed at a number at all: `numberedAlike`), and no book holds a work the items list), one row per work, a
   preorder whose date has passed reads as released; preorders soonest first, releases newest first, then
   missing by series name and position; `status` `ok`, `pending` before any success, `stale` after 48 h
   without one). **The job**: the first run an hour after the start (or the last success plus a day), then
@@ -762,11 +970,12 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   kicked) is step (1) alone (`Options.Resolve`, `resolveOnly`: no series, feed, items, announcement or
   status; server#241, a book's `work_id` rides on the player's lists); the books whose work it found
   new or changed are pending for the next full run's series step, kept in `server_state('upcoming_pending')`
-  (`catalog.UpcomingPending`, path-keyed) so a restart keeps them (server#447). It makes no call while
+  (`catalog.UpcomingPending`, path-keyed) so a restart keeps them (server#447); a full run takes them only
+  once that stored list was read in (a failed read leaves them for a later run: server#522). It makes no call while
   `metadataOn()` is false, and a run in flight stops within a second when switched off (`pool.WhileOn`,
   `errSwitchedOff`: a cancellation, no status recorded, no retry). In mirror mode every call goes to the
-  local copy, and the schedule's first run waits for it to load (`Options.Ready`,
-  `api.mirrorReady`, at most 10 min, as the chapter checks: server#454). A failure keeps what earlier runs stored. **Storage** (all derived and rebuildable,
+  local copy, and the schedule's first run waits for it to load (`Options.Loaded`,
+  `api.mirrorLoaded`, at most 10 min, as the chapter checks: server#454). A failure keeps what earlier runs stored. **Storage** (all derived and rebuildable,
   path-keyed, no FK to `books`, cascaded with the library, written through the user-state path; no
   content cache reads them but `upcoming_owned`'s rows, `work_id` and `id_key`, the list books' `work_id`,
   so a new or removed row, a changed work or a re-keyed one moves the content generation, a re-check does not):
@@ -774,12 +983,34 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   `upcoming_series` (local series -> community series ids, `''` for none found, `classified_at`),
   `meta_series` (a community series' members as last read, `ok`/`gone`), `upcoming_items` (one row per
   work a local series lacks, its kind, title, authors and cover, `first_seen_at`, `announced_at`) and
-  `upcoming_announced` (server-wide, the works `book_released` named, kept 400 days); the run's status is
+  `upcoming_announced` (server-wide, the works `book_released` named, kept 400 days) and `upcoming_held`
+  (one row per local series, book and work it holds by title or position; every run's step (5) rewrites
+  the series whose holds changed and forgets those of a series gone; every local series is also placed,
+  for its holds alone, on the community series the same series key is in other libraries and not its own
+  (`borrowed.go`, server#725), bar one another library's books are filed otherwise on (`sharedWith`,
+  `numbering`; one that those books, or the series' own, don't show numbering them alike, or that has a work
+  at another place than the series' own community series does (`countsApart`), places by title alone, as all
+  do while one of the series' own could not be read).
+  The key is the name alone, so any doubt leaves the work listed: a book holds there only works by a person
+  its own credit names (`borrowedSeries.by`: by the members' authors, or, for one the community credits with
+  none of them, the works of whoever it credits where another library's book of that work names that person;
+  `creditPeople` splits the credits, so "Jeff Kinney" never meets "Jeff Smith & Bob Kinney", and reads a
+  placeholder, "Various Authors", as nobody except on a work the community itself credits that way), a book
+  its own community series place (its work listed, or a work of its title or at its position), whose work the
+  borrowed series lists, or which two of them place at different works (`placedApart`), holds there at most
+  the work its title names (nothing when it is filed at a number: `titledWorks` reads no such title), and none
+  holds a work the local series' items list. A range over its position ("7-9" for a book 8) is no work at it.
+  One with no community series of its own has no items, its holds still count for a caller who also sees the
+  series there;
+  read joined to `books`, so a removed book holds nothing); the run's status is
   `server_state('upcoming')` (`metadata.upcoming_status` in the settings envelope, read only).
   **Check now** in Settings > Metadata sends `POST /api/v1/admin/upcoming/check` (admin only).
   A 202 queues a full check even after a recent success. The scheduler coalesces pending requests
   and records the result in the usual status. The route uses the same `metadata_off` and
   `upcoming_off` refusals as the list.
+  The console's status line reads "Checking..." and the button is held from the press until a run newer than the
+  last one the server had is recorded (the settings read every 5 s meanwhile), the job is switched off, or ten
+  minutes pass; the wait is kept in the query cache, so leaving the topic keeps it (`useUpcomingCheck`, server#653).
   **Silent baseline**: a released item is announced only when a community series the local series was
   classified against BEFORE lists its work; anything a series' first classification finds (a new server,
   a new library, a series newly resolved) is marked dealt with, never announced. **`upcoming_announced`**
@@ -857,6 +1088,60 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   thumbnail cache, 502 `cover_unavailable`, 404 `no cover`). **Flags**: `upcoming_calendar` and
   `upcoming_covers` are exactly `upcoming` (false, never absent, while off); kids and demo accounts are
   refused by the routes, not the flags.
+- **Person portraits (`internal/metapeople`, `catalog/personportraits.go`, `meta/people.go`, `0107`, capability
+  `person_portraits`, Preview)**: the fanart.tv illustrations the community catalogue lists for a person
+  (audiosilo-meta schema 15, `model.PersonPortraits`), shown over an author's or narrator's monogram. **The job**
+  (`metapeople.Runner`, a `pool.PassRunner` on an hourly tick: daily, and after `OnBookChange` kicks at most hourly
+  (`minGap`); a failed run is due again at the next tick; its first run waits for a mirror's copy; it runs under the
+  server's lifetime and the launcher joins it before the database closes, so `flushLeft` at a stop is written): each work the
+  books are (`catalog.workIDExpr`, `catalog.PersonCredits`) has its people read (`meta.Service.WorkPeople`: works/{id}'s
+  authors and every recording's narrators, kept a week in `meta_work_people`, a failed read keeping the stored one);
+  each credit is split (`names.Split`) and matched by `names.MatchKey` alone (`match.SeriesKey`: NFKD, letters and numbers, lowercase; no
+  "Surname, Given" turn, no fuzzy match), an Author credit to the work's authors and a Narrator credit to its
+  narrators (`metapeople.Link`); a name links per role (`catalog.LinkKey`: the name's key and `author` or
+  `narrator`), and only when every match in that role on every book is one person (`person_links`), so a name two
+  people answer to gets no portrait, an unmatched name no fallback search, and a name matched only as a narrator
+  has no author portrait (nor the other way round): a narrator's face never shows on an author of the same name. Each linked person's
+  `people/{id}?limit=1` is read weekly through the run's `Pacer` (`meta.Service.Person`, each URL kept only when
+  `meta.PortraitVersion` holds it to its style; `meta_person_portraits`, an all-empty row for a person with none or
+  an artifact older than 15, for its clock); unlinked people's rows are pruned. Ten failed reads in a row end a run.
+  Content generation: `person_links` is written only when a link changed, through the user-state path with `books`
+  free (no answer reads a link's book count), `meta_person_portraits` through the user-state path with `fetched_at`
+  free, `meta_work_people` user state, both in transactions of up to `flushEvery` (250) reads (a run cut short,
+  metadata switched off or the server stopping, still writes the batch it held: `flushLeft`), so an unchanged run
+  leaves the caches warm, a changed link or URL moves the generation, and a first run over a large library moves it
+  once a batch rather than once a person. **`GET /people/portraits`** (session auth, 404 while
+  metadata is off): `{"people":[{name, role, person_id, portraits:{flat?,painted?,engraved?}}]}`, the names in the
+  Author and Narrator credits of the books the caller's scopes grant (`catalog.ScopedPersonPortraits`, each
+  spelling once per role, by name and then role) that link, in their credit's role (`"author"` for an Author
+  credit, `"narrator"` for a Narrator credit), to a person with a portrait; a player looks a person up by name and
+  role, never by name alone; each style's value is the URL's 8-hex content
+  version, never the URL (the player only ever asks the server). Answered through the list cache, with an ETag
+  hashed from this process (the generation starts again at every start), the content generation and the caller's
+  scopes (`listCacheKey`; hashed, so no caller reads the server-wide write count off it), the gzip answer's its own
+  `-gz` one (`peopleETag`), `private, no-cache`. **`GET
+  /meta/portrait?person=&style=&size=96|160|320|640[&v=]`** (media auth: `?token=` works; `v` is the player's
+  cache key, not read): serves only the URL `meta_person_portraits` holds for a *linked* person and that style,
+  and only while `meta.PortraitVersion` passes it (`model.ParsePortraitURL`: https, host exactly
+  `meta.PortraitHost` `assets.fanart.tv`, `/people/<style>/<slug>.webp?v=<8 hex>`, its style the one asked):
+  anything else (an unknown person or style, a row off the host or of another style) is a 404 before any fetch;
+  400 without `person`, with one past 200 bytes or carrying control characters (`validWorkID`), or a size outside
+  `thumbSizes`. **Outbound allowlist** (security-critical): the fetch is `meta.Service.FetchPortrait` on its own
+  `media.NewHostArtFetcher`, which refuses a URL off that host or not https before asking and ends a redirect
+  anywhere else (another host, a subdomain, a port, http) with `ErrArtURL` (a redirect's path on the host is not
+  held to the portrait shape), on the covers' guarded transport
+  (public addresses only) and their fetch slots. The thumbnail, single flight, failure memory and cache are
+  the community covers' (`serveRemoteThumbnail`, `remoteThumbnail` under the key space `p`, apart from the
+  covers' `r`), ETag `thumbETag("portrait", size, v)`, `private, max-age=86400`; tests: both routes' allowed and
+  denied cases in `api/portraits_test.go`, the fetcher's in `media/remoteart_test.go` and `meta/people_test.go`.
+  **Console**: Library > Authors and Narrators draw a person's portrait over their monogram or icon
+  (`admin-ui` `PersonPortrait`, `lib/portrait-model.ts`): `/people/portraits` once while the capability is true
+  (none while false, and an index already held is not used then), looked up by exact name and role, styles tried
+  painted, engraved, flat (no setting), each image fetched once its circle nears the viewport (`useInView`), with
+  the session header, into a data: URL (the console puts no token in a URL and its CSP has no `blob:`), the
+  smallest size at least the circle times `devicePixelRatio`, abandoned on unmount; a failed style moves to the
+  next, and when none loads but one failed only for now (offline, a 5xx or 429, not a 4xx) the look is an error,
+  asked again on the next mount or focus, never kept as "no portrait" for its hour.
 - **Unknown ASIN report (LibraForge C3, `internal/coverage`, `catalog/coverage.go`, `meta/report.go`, `0068`)**:
   an opt-in daily job sends the metadata service the Audible ASINs of this server's books the community
   database doesn't know, so its lane can import them. **Setting** `metadata.report_unknown` (default false,
@@ -1003,7 +1288,9 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   `compressJSON` acts only on a GET (or its HEAD, which so carries the GET's `Vary` and
   `Content-Encoding`) without a Range or Upgrade header. Opt in only a reviewed JSON read: never
   a route that returns a credential (BREACH: every credential is minted by a POST, and
-  `GET /auth/tokens`, the Bridge's routes and the Upcoming calendar link stay out), and never a
+  `GET /auth/tokens`, `GET /me/reader-tokens` and a member's
+  (`GET /me/household/members/{id}/reader-tokens`), the `/kosync` routes, the Bridge's routes and
+  the Upcoming calendar link stay out), and never a
   stream (media, a file download, a long poll, anything that flushes; the library
   export is JSON and opts in): `gzipWriter` has no Flush and holds the first 1 KiB back. A route
   that stays out has a `TestCompressExclusions` row
@@ -1019,7 +1306,8 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   level (BestSpeed per request, the default for a file), nil when gzip saves nothing.
 - **List cache** (`api/listcache.go`, server#243): `GET /libraries/{id}/books` (a
   books library), `/books/recent`, `/search` and a books library's browse lists
-  (`/libraries/{id}/authors`, `/narrators`, `/series`) keep their encoded answer
+  (`/libraries/{id}/authors`, `/narrators`, `/series`), and `GET /people/portraits` (across
+  libraries, under its own ETag: see Person portraits), keep their encoded answer
   (8 MiB LRU counting each answer's buffers, its JSON and its gzip, and entry, 1 MiB an
   answer) keyed on the path,
   raw query string and the caller's scopes (spelled with `%q`/`%#v`: JSON would
@@ -1063,12 +1351,17 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   writes: `SaveProgress` (a new row moves the listener generation), `RecordHeartbeat` (listening sessions),
   bookmarks and notes (add, edit, delete), `AddHistory`,
   `SetRating` / `DeleteRating`, the queue (`AddToQueue`, `SetQueue`, `RemoveFromQueue`),
-  `SaveReadingProgress`, `SyncListening` (Sync v2: `listening_events`, progress, sessions, history), `RecordServerEvent`,
+  `SaveReadingProgress`, KOReader's push and pull (`SaveKosyncPush`, `MarkKosyncSeen`: `reading_progress`
+  and `kosync_places`), `SyncListening` (Sync v2: `listening_events`, progress, sessions, history), `RecordServerEvent`,
   the Bridge's Audible title lists (`PutAudibleTitles`: `audible_titles` rows and the account's `last_poll_at`, a
   complete poll's `refused_at` cleared and `refusal_ended_at` stamped), the scheduler's `MarkAudibleQueued` (`last_queued_at`) and
   `MarkAudibleSyncQueued` (`sync_queued_at`), an ended sync's `FoldAudibleSync` (`last_sync_at`, `refused_at`),
   `PutMetaCache`, a match run recording a book (`RecordMatchItem`: a `match_run_items` row and the
-  run's `done`, read only by the uncached match-run routes; server#307), the upcoming releases job's tables
+  run's `done`, read only by the uncached match-run routes; server#307),
+  KOReader's document ids (`RecordEbookHash` and `PruneEbookHashes`, `ebook_hashes`, read only by
+  KOReader sync; a move carries them as content), the Bridge's kept
+  transcripts (`PutBridgeTranscripts`, `bridge_transcripts`, read only by the read-along estimate;
+  Bridge Phase 3d), the upcoming releases job's tables
   (`upcoming_owned` while it only renews `checked_at`, `upcoming_series`, `meta_series`,
   `upcoming_items`, `upcoming_announced`: derived,
   read only by `/me/upcoming` and the job), the token touch in
@@ -1157,7 +1450,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   (`Scanner.SetBaseContext`, from the API's base context), writing nothing then, and a request still
   waiting on it answers 503 `stopping` with `Retry-After` (`library.ErrStopping`, `indexShared`; an admin's Re-read too, `readAt`, and the Bridge's rescan, `rescanAt`), not a 500. A scan's read of a book and the Bridge's
   `IndexMoved` take the same per-book flight (`startFlight`): no two reads of one book run side by side, and an on-demand
-  index asked for during a scan's read waits for the scan's write and loads it. An admin's Re-read
+  index asked for during a scan's read can publish the finished book ahead of the batch. A scan reaching a book indexed on demand since it started checks the stored signature against discovery before reading it again (`matchesOpenedBook`); one it keeps that was new to the scan still counts as added, so the scan's new-books notice names it. An admin's Re-read
   (`handleRescanBook`) is `ReindexPath` instead: it waits for the read under way, then reads the book itself, as what that
   read stored may be older than the change the admin wants picked up; one that kept the book as stored because a file
   did not answer (a look given up on, or its audio's read cut short: `ReadCutShort` with an `unreadable` problem,
@@ -1197,7 +1490,8 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   deciding as `bookForPath`'s does), detached from the request like a rescan (the probes don't stop
   for a context, so a request's deadline would only throw the read away at its last write): the
   POST waits for it up to `favouriteIndexWait`, 5 s, under the player's 15 s request timeout, and it
-  is saved when it ends.
+  is saved when it ends. The favourite worker can lead the shared read itself. Shutdown drains these
+  workers and the scanner's detached on-demand reads before closing the database.
   **The book-path rule** (#199, server#210): `GET`/`PUT`/`PATCH .../progress?path=`, the sync
   events, and `GET`/`POST .../bookmarks|notes|history` key the row (and PUT's listening session)
   on the path of the indexed book the path is or names a file of (`api.timelinePath` over
@@ -1255,11 +1549,12 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   a link leading out) are 404; a book outside scope 403. Its bytes outlive the request timeout
   (`isLibraryMedia`, in `isStreamingPath`, matches `/ebook` as it does `/cover` and `/stream`), but
   its lookup (`bookAt`, which may index the book on demand and so wait for the one writer) is
-  bounded by it: past it, a 503 like any timed-out lookup (`writeCatalogError`'s
+  bounded by it (`boundLookup`): past it, a 503 like any timed-out lookup (`writeCatalogError`'s
   `context.DeadlineExceeded`; `TestEbookLookupBounded`). It is limited with the authenticated
   API, per credential (`requireAuth`, no media route). The player's
-  `Book` carries `ebook: {path, size}` (omitempty; `catalog.Ebook`, the size from `books.ebook_size`,
-  `0058`, recorded with the path: server#228, never parsed out of `ebook_sig` per row) on
+  `Book` carries `ebook: {path, size, source?}` (omitempty; `catalog.Ebook`, the size from `books.ebook_size`,
+  `0058`, recorded with the path: server#228, never parsed out of `ebook_sig` per row; `source`
+  `"transcript"` only for the narration EPUB below) on
   every endpoint returning a Book, so a client never asks for a book with none. **Reading
   progress**: `GET`/`PUT /libraries/{id}/reading-progress?path=` (`readingBook`: from the index
   alone, `catalog.BookEbookAt`, a part path its book's, on demand only when no indexed book is there;
@@ -1270,7 +1565,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   starting `epubcfi(` or over 2048 bytes, a missing or null progression (never read as 0) or one
   outside [0,1], an updated_at that isn't RFC3339 (or falls before year 1 in UTC, whose stored form
   would be none), a missing or empty device id (two saves with none would read as one device's and
-  never diverge) or one over 200 bytes, a negative base or an unknown field (`device_name` is
+  never diverge) or one over 200 bytes or starting `koreader:` (KOReader's, see KOReader sync), a negative base or an unknown field (`device_name` is
   accepted and ignored: the name is the token's, `Credential.DeviceName`, never the body's; an
   echoed `other_place` is accepted, a whole stored row isn't). No listening heartbeat on a save.
   **The read-along map** (Bridge Phase 3c, capability `readalong`, `api/handlers_readalong.go`): `GET
@@ -1299,8 +1594,11 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   `readalong_stale` with `reason` (`ebook_changed`, `audio_changed`); outside scope 403. The player's
   `Book.readalong` (`{state: ready, coverage, generated_at}` or `{state: stale, reason}`;
   `catalog.Readalong`) is on `GET /libraries/{id}/item` and the console's book detail only, never a
-  list row, omitted with no ebook or no valid map (`api.readalongOf`, from the indexed head; a failure
-  is logged and reads as none; its digest checked the same way, so an ebook edit shows before any scan).
+  list row, omitted with no ebook or no valid map (`api.readalongOf`, from the indexed head; its digest
+  checked the same way, so an ebook edit shows before any scan; an ebook gone is none, one that can't
+  be read right now, or a share given up on before the look (`readalongStored`), keeps the state by the
+  digest the index holds for that ebook (`ReadalongIndexed.StoredDigest`), else `stale`: a player drops
+  its download's map on an answer with none, `TestItemOnAHeldShareKeepsTheReadalong`).
 - **Path spelling (server#210, `catalog/pathspelling.go`, `0083`)**: a name with an accent has two
   Unicode spellings, NFC (precomposed) and NFD (decomposed); a disk keeps either and a hand-typed or
   shared link may carry the other. The index keeps every path as the disk spells it and compares by
@@ -1328,7 +1626,8 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   side by side on a byte-exact disk) leave `p` as given: it never guesses. Never an on-demand index,
   and the disk only for one check (`ownEntry`, only when the index would read `p` as another path or
   report it `outside`: each of `p`'s names in its folder's listing as given, `metadata.NamesListed`
-  through the kept listings, `Catalog.DirNames`, the API's too; listings only, no stat, so a variant
+  through the kept listings, `Catalog.DirNames`, the API's too; listings only (and the stat of each listed
+  folder, whose change has its kept listing read again), no stat of a name not listed, so a variant
   and a missing name read the same listings up to the first name not listed, `TestOwnEntryCostsWhatMissingDoes`,
   and a share or FUSE mount whose file ids don't follow the file never tells one file apart from
   itself): a `p` that is an entry of its own there (a disk that keeps an NFC and an NFD name apart,
@@ -1403,8 +1702,16 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   past it), and the listings are kept a few seconds (`metadata.DirNames`, one per server,
   `Catalog.DirNames`, which `Spelling`'s `ownEntry` reads too: `dirNamesTTL` 3 s from the read's start, at
   most `dirNamesMax` folders and `dirNamesBytes` of names kept, oldest dropped first, one read in flight per
-  folder however long it takes, a failed read never kept and its waiters joining one read of their own, no
-  invalidation), so the check's time never tells a rule spelled in another case that the folder is there,
+  folder however long it takes, a failed read never kept and its waiters joining one read of their own; a
+  listing whose folder's modification time moved since the stat its read began with, stat'd by each request
+  that finds it kept or joins its read in flight once that read is done, read again at once, one read for all
+  asking, so a folder added beside one just listed, or while it was listed, is found, server#715,
+  `TestDirNamesReadsAChangedFolderAgain`, `TestDirNamesReadsAgainAChangeDuringItsRead`,
+  `TestCoverOfFoldersAddedAfterTheirListing`; a stat that fails leaves the TTL alone, and one given up on is the
+  request's error, before a read the folder unread, `TestDirNamesStatGivenUpOnSkipsTheRead`, of a kept listing the
+  entry left to its TTL, so a walk down kept folders on a hung share waits once,
+  `TestDirNamesKeptStatGivenUpOnIsTheError`), so the check's time never tells
+  a rule spelled in another case that the folder is there,
   and missing paths in a loop read a folder once in the TTL (`TestCaseVariantCostsWhatMissingDoes`,
   `TestSafeJoinListedVariantCostsWhatMissingDoes`; a folder whose names pass the bound once a request). A
   link is read (`Readlink`), never followed: `followLink` walks its target one name at a time, from the
@@ -1538,10 +1845,12 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   demand (`bookAt`, a favourite) only once the same join finds the path there as given
   (`API.indexOnDemand`: the scanner's own read stats the path before `dirPresent` checks its spelling,
   a stat and the folders' listings a case variant would cost and a missing path would not;
-  `TestCaseVariantOnDemandCostsWhatMissingDoes`), so a new folder beside one listed in the last 3 s may
-  answer 404 until its listing is read again. `Spelling` makes no look for a `p` the scope refuses as
-  given that only refused paths read as (its caller refuses `p` whatever the disk has), and `ownEntry`
-  lists below the root as `SafeJoinListed` resolves it (`metadata.EvalSymlinksBounded`), so the two read
+  `TestCaseVariantOnDemandCostsWhatMissingDoes`); a new folder beside one listed moments ago is found, as its
+  parent's kept listing is read again once the parent's modification time moves (`DirNames`), except on a
+  disk whose folder times are too coarse to show the change, or don't follow its entries (a union mount
+  may report one branch's folder time), up to the 3 s TTL then. `Spelling` makes no
+  look for a `p` the scope refuses as given that only refused paths read as (its caller refuses `p`
+  whatever the disk has), and `ownEntry` lists below the root as `SafeJoinListed` resolves it (`metadata.EvalSymlinksBounded`), so the two read
   a folder's one kept listing however the library's root is written. `TestCaseVariantRoutes` compares
   every route on a temp dir that ignores case; `TestCaseVariantDiskRoutes` covers the stream and `/fs` on
   any disk (`listWith` lists as one that ignores case would).
@@ -1567,20 +1876,22 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   If-Modified-Since for the stored Matroska, or any date If-Range, gets the whole MP3, never a 304 or a
   spliced range), `download=1` named `<stem>.mp3`; `original=1`
   serves the stored bytes. Old native builds stream it with no change (an old iOS build saves a
-  download under `.mka`, which AVFoundation won't open offline). The cache is
-  `<data>/cache/remux/<sha256(abs, size, mtime)>.mp3` (0700, made again if it went; `.part` synced then
+  download under `.mka`, which AVFoundation won't open offline). The cache key hashes the case-folded NFC
+  absolute path and filesystem object ID (on Unix the inode number alone: a btrfs subvolume, a ZFS dataset or a
+  network mount gets a new device number at each mount), or the exact path on a filesystem without an ID, plus size and mtime.
+  The first request after the key change builds a fresh copy. Older entries age out under the usual cap.
+  Copies live in `<data>/cache/remux/<key>.mp3` (0700, made again if it went; `.part` synced then
   renamed, never under the key when the source changed while read; `.part` swept at
   start; LRU by mtime, a hit (no lock) touches it at most every 10 min, 8 GiB cap swept after each remux, the new copy kept; skipped
   under 1 GiB free after it and the other runs still writing, the rendition cache's too (one reservation,
   `FileCache.ShareDiskGuard`), `internal/diskspace`); single-flight per key, 2 at once, run under
-  `baseCtx` with a 30 min timeout from when it has a slot (a waiter that leaves doesn't stop it). ffmpeg's refusal (not one
-  MP3 stream: AAC/Opus/FLAC in `.mka`; an exit status before it wrote anything, so a run killed or
-  failed partway, a full disk or a read error, is not one, nor one whose log names an I/O error before any
-  output: `readFailed`, server#212; a run its own timeout killed is, server#289, the server shutting down is not)
-  is remembered per key in memory for an hour (`cacheRefusalTTL`: what looks like the file's fault may be the
-  environment's, an ffmpeg missing an encoder; a changed file is a new key at once) and the stored bytes served,
-  as they are for no regular file at the path (a 404),
-  so those still play on web only, through `?transcode=1`. A remux that can't be had now (still
+  `baseCtx` with a 30 min timeout from when it has a slot (a waiter that leaves doesn't stop it).
+  A bounded read of the Matroska track header identifies known non-MP3 codecs before reserving disk space.
+  A cold GET or HEAD for such a file serves the stored Matroska. Explicit `transcode=1` serves live MP3.
+  Unknown codecs still reach ffmpeg. A codec refusal, an ffmpeg rejection before any output, or the run's
+  own timeout records a refusal for that key for one hour (`cacheRefusalTTL`). A changed file gets a fresh key.
+  A full disk, a reported I/O error (`readFailed`, server#212), a partial copy or server shutdown leaves the
+  file eligible for another attempt. A missing regular file returns 404. A remux that can't be had now (still
   running after `remuxColdWait`, 2 s, under the player's 3 s stall timer and Android's 8 s read
   timeout; the disk guard; a failure other than that refusal) answers the plain URL with the live
   transcode instead (`serveRemuxed`; `download=1` still named `<stem>.mp3`), the remux going on for
@@ -1603,7 +1914,9 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   book, as an `.aax` does (`library.folderAudio`), and out of the `/fs` listing too
   (`library.shadowedMKA`, the one rule both use); a lone `.mka` is listed. An `.epub` is never
   audio: `/stream` refuses it (404) and `/fs` doesn't list it; a book's ebook is served only by
-  `GET /libraries/{id}/ebook` (see Path-addressed API).
+  `GET /libraries/{id}/ebook` (see Path-addressed API). A primary MKA can supply a cover attachment
+  up to 16 MiB. Its bytes must identify a supported image. A named `cover.<ext>` takes precedence over
+  other image attachments. Migration 0096 queues previously negative MKA rows for the next scan's cover check.
 - **In-process probe (server#261, `metadata/fastprobe*.go`)**: `metadata.ExtractTimeout` opens a
   file once and reads its tags, the iTunes narrator and the probe through one 64 KiB block cache
   (at most 4 MiB kept; a read of more than four blocks goes to the file, but for what it shares with
@@ -1615,7 +1928,9 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   rules (`ffRules`, read once per path from `-version`: 7.1 and 8.1 are known, they differ in MP3
   gapless durations and empty UTF-16 ID3 strings; any other release, a master build or a failing
   `-version` turns the probe off and ffprobe reads every file, as before; the start-up log says
-  which, and `toolfetch` downloads BtbN's n8.1 branch build on Linux and Windows, never master (unless that
+  which, and `toolfetch` downloads a pinned native 8.1.2 build on macOS (Martin Riedl's build server, per
+  architecture, each zip checked against its pinned SHA-256: `macSpec`; evermeet.cx's API answers 410,
+  server#622) and BtbN's n8.1 branch build on Linux and Windows, never master (unless that
   asset is gone, a 404, and no tools are cached: master's build then, the probe off, warned), and
   replaces a master build an older server cached without holding up the start: the cached build serves
   that run, the release build is fetched in the background into `<data>/tools/next` and swapped in at
@@ -1725,8 +2040,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   or an on-demand one, maybe stuck the same way) for more than a look's time (`lookTimeout`) in which that
   read made no progress (`waitFlight`: `metadata.Progress`, noted by each of the read's bounded calls that
   answers in time, `WithProgress`; a read idle a probe's time is marked stuck, `indexFlight.stuck`, and no
-  later waiter waits on it; a scan's read that has returned is waited on until its batch write, one marked
-  stuck before it returned too; a read running ffprobe, which reports nothing until it returns, is given the
+  later waiter waits on it; a waiter can publish a finished scan read, including one previously marked stuck; a read running ffprobe, which reports nothing until it returns, is given the
   probe's time from its last progress whatever the waiter's look time, `Progress.Probe` in `runFFprobe`,
   `Probing`; a request's waits, under `WithLookTimeout`, end at `API.lookCtx`'s `library.WithWaitCap`, a time,
   `API.flightWaitEnd` (`flightWaitMargin`, 5 s, before the request's deadline, or `timeoutDur` from now on a context
@@ -1780,14 +2094,16 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   written whole with the part's problem (counted as updated), never held at a file list that is no
   longer on disk. A book whose only cut short reads are its tags, ffprobe having read every file's length
   (`Book.LengthsRead`), keeps its names but takes the lengths, codec and chapters read (`catalog.recordLengths`,
-  only while its file paths are the stored ones). An existing book whose audio open fails as a share does
+  only while its file paths are the stored ones). It records the file sizes and mtime with the lengths, so the
+  next scan can check the part with unread tags. A scan stops reading remaining parts once it knows a
+  previously indexed book must be kept whole. An existing book whose audio open fails as a share does
   (EIO, a permission: `openFaulted`) is kept as stored with its problem, never rewritten without that file. With no
   ffprobe (`--ffprobe ""`, or none found) the probe still runs, by FFmpeg 8.1's rules
   (`noFFprobeRules`, decision 2, server#269): a file it is unsure of has no duration and no
   `ProbeErr`; a read out of time says so (`Metadata.ProbeTimedOut`) and the scan reads it again
-  alone, as an ffprobe time-out; a scan reads an unchanged book with no stored duration or codec
-  again once per server run (`Scanner.rereadUnprobed`), so a server that ran without ffprobe
-  gets its books' lengths from its first scan since. `metadata.ExtractTags` reads tags alone. A
+  alone, as an ffprobe time-out. A completed index without a duration or codec records
+  `@probe_unsure` in its scanned snapshot. A no-ffprobe scan can skip it across restarts.
+  An older row gets a read, as does a changed book or one for which ffprobe is now available. `metadata.ExtractTags` reads tags alone. A
   key `applyProbe` starts reading joins `probeTagKeys`. **The one departure from parity (SRV-16, server#452)**: a VBR MP3
   with no frame count in a Xing/VBRI header has its frames counted: one with no header whose first 64 frames, or a
   run of 16 frames at each of 15 places spread over its audio (not into a trailing tag), differ in bitrate or sample rate (`mp3ConstantBitrate`,
@@ -1921,7 +2237,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   `rendition_failed`, state `failed`), since a source short itself (a truncated MP3 whose Xing header names the
   whole length) would otherwise be encoded again on every request; like every refusal it is forgotten after an
   hour (`cacheRefusalTTL`), so a read error partway is tried again then. The cache is the remux's `media.FileCache` over another `cacheSpec`: key
-  sha256(abs, size, mtime, `watch-v1`), so a new encode version (`renditionVersion`) is a new key; 10 GiB LRU
+  the remux's source identity, size and mtime plus `watch-v1`, so a new encode version (`renditionVersion`) is a new key; 10 GiB LRU
   of its own `.m4a` files, one encode at a time, 2 h timeout from its slot, the same 1 GiB disk guard (one
   reservation with the remux's: both under `<data>/cache`), `.part` synced then renamed, never cached when the
   source changed while read, ffmpeg's refusal (an exit status before anything was written, or a copy with no
@@ -1931,11 +2247,11 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   never `pipe:0`, through which an M4B whose index sits at its end gave a copy with no track, the book's watch
   rendition a 422 "holds no audio" and its MKA remux a refusal, for good (server#498's regression,
   `TestRenditionWithoutFDReadsAnIndexAtTheEnd`, `TestFileCacheInputWithoutFD`). A failed run's error carries the first and last
-  2 KiB of ffmpeg's log. The remux is unchanged (same dir, keys, ETags). `GET
+  2 KiB of ffmpeg's log. `GET
   /libraries/{id}/stream?path=<file>&rendition=watch[&download=1]` (same auth as the stream: session, API key,
   `?token=`, a cast token for its book) is checked in this order: scope (403/404), kind (400 code `bad_rendition`
   for anything but `watch`, and for a podcast library: the watch has no podcasts, and a watch client never
-  sees one anyway, `auth.SeesPodcasts`), `renditionsOn` (404 `rendition_unavailable`: no ffmpeg or no data dir),
+  sees one anyway, `auth.Credential.Sees`), `renditionsOn` (404 `rendition_unavailable`: no ffmpeg or no data dir),
   audio and a regular file (404); then the copy, served with Range (`http.ServeContent`), `audio/mp4`, a strong
   ETag `"rw1-<key>-<size>"` (If-Range resumes only the same encode), no Last-Modified (`serveCopy`),
   `download=1` named `<stem>.m4a`. A cold encode is waited for up to `renditionWait` (45 s, the remux's
@@ -2025,11 +2341,14 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   decides what a scan keeps (a book kept as stored, a run partial, a move not carried), never an answer. Only ENOENT
   or ENOTDIR is ever "gone", read by `metadata.NotExist`, never `errors.Is(err, fs.ErrNotExist)` alone, where a
   share's fault may be the error: Go reads Windows' ERROR_BAD_NETPATH (a share whose server is down, on the transient
-  list) as `fs.ErrNotExist`, so a route checks the transient fault first (`TestBadNetpathIsNoFileGone`). Every look is a `metadata.Bounded` call, the reader's ebook open (`OpenEbookBounded`)
+  list) as `fs.ErrNotExist`, so a route checks the transient fault first (`TestBadNetpathIsNoFileGone`). Every look is a `metadata.Bounded` call, the reader's ebook open (`OpenBookEbookBounded`)
   and a podcast scan's among them: its root listing and each look at a show after it (`podcastLooks`: the
   folder, `feed.json`, the listing and each entry's info, the publish barriers, a chapter attachment), so a
   share that stops answering mid-scan leaves its shows unread and the run partial
-  (`TestPodcastScanBoundsAShowsLooks`). `OpenPodcast`'s looks stay plain inside its one bounded call.
+  (`TestPodcastScanBoundsAShowsLooks`). So are the walk's look at each book's ebook (`ebooksOfWalk`: one call a
+  book, `walkWidth` at a time, given up on as `EbookReading.Unread` with its error in `GaveUp`, so the stored ebook stays and
+  the file is noted), the estimate's (`BookEbook`, ok false for not known) and the folder override's join
+  (server#510). `OpenPodcast`'s looks stay plain inside its one bounded call.
 - **Move-tracking**: the scanner fingerprints files; when a path vanishes and a
   new path with a matching fingerprint appears, `Scanner.detectMoves` migrates
   durable state old→new (`catalog.MoveDurableState`). After a partial discovery (a folder unreadable, or
@@ -2207,7 +2526,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   under its own name; in another case too only where the disk opens the name), which the Bridge
   doesn't find, so the estimate (`library.BookEbook`) keeps the Bridge's lookup as spelled and never
   quotes an ebook run the Bridge won't make; a link counting while it leads to a regular file inside the library;
-  readable (`readableEpub`: a zip listing `META-INF/container.xml`; DRM is not judged, as the Bridge
+  readable (`metadata.ReadableEpub`: a zip listing `META-INF/container.xml`; DRM is not judged, as the Bridge
   doesn't judge it). Ignore rules don't apply (the Bridge's rule doesn't read them). One rule
   function, `ebookCandidate`, serves both callers: the scan feeds it the `.epub` entries its discovery
   walk already lists (`sidecarFiles.epubs`, `ebooksOfWalk`; a single-file book only the entries named
@@ -2230,8 +2549,16 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   place (another signature) is checked by the same rule (`checkEbook`) and recorded the same way
   (compare-and-set), so `ebook.size` follows it before the next scan (BRIDGE-16,
   `TestItemEbookReplacedInPlace`); one that isn't a readable epub at that moment (a copy still being
-  written) answers no ebook and isn't recorded, so the next request reads it again; a new, renamed or
-  removed file still waits for the scan. A file that can't be read right now (a
+  written) isn't recorded, so the next request reads it again, and the answer meanwhile is never no
+  ebook (server#698): the book's narration EPUB when it has one the caller sees and the file is there
+  (`narrationEbookNow`), its read-along of that EPUB, else the stored ebook with its read-along `stale`
+  (`readalongReplaced`: nothing hashed, and never absent, as a player drops its download's kept map
+  with an answer that has no `readalong`; `TestItemWhileAnEbookIsCopiedOver`). `/ebook` (and
+  `/opds/ebook`) and `/readalong` follow that answer: the narration EPUB and its map while `/item` names
+  them; else `/ebook` is 503 `share_not_answering`, never the file cut short, which a player would keep
+  (`openEbookNow`, asked only of a file of another size than the index holds), and `/readalong` 409
+  `ebook_changed`. A new, renamed or removed file still waits for the scan, and
+  a scan that meets the cut-short copy records none until the next one. A file that can't be read right now (a
   folder that won't list, a permission, a flaky mount: `EbookReading.Unread`) keeps what is stored, in
   a backfill and an index alike (`UpsertBook`; a new row gets none), so the next scan looks again
   (`TestIndexKeepsEbookItCantRead`). Every open, the scan's and the route's, is `library.OpenEbook`: a
@@ -2248,11 +2575,55 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   (`Scanner.EbookDigestNow`: a request recorded it before the scan), and `SetEbookDigest` records it
   with the signature of the file it hashed, only while the row still names that ebook (`ebook_path`)
   and still holds the digest its caller read as stale (`ebook_hashed_sig` as read before hashing), so
-  a slow hash of an older file never overwrites a newer one recorded meanwhile (server#265): a request
-  may record one for a file newer than the last scan, which that scan then finds current. An EPUB
+  a slow hash of an older file never overwrites a newer one recorded meanwhile (server#265). After a competing
+  write, the caller rereads the row and checks the on-disk signature before retrying. A request may record
+  a file newer than the last scan, which that scan then finds current. An EPUB
   replaced by one of the same size and mtime (and name) keeps the old digest until either changes:
   the signature is `size:mtime:name` (a known limit). Hashing every ebook would read a
   library whole over a network share.
+  **The narration EPUB** (Bridge Phase 3d, `0101`): an EPUB the Bridge built from a book's transcript,
+  `.audiosilo/readalong.epub` (`<stem>.readalong.epub` beside a single-file book), is one of the book's
+  attachments (Bridge attachments below: read only as a regular file, never through a link, a
+  `metadata.ReadableEpub` zip, at most `metadata.MaxNarrationEbook`, never in a podcasts library), recorded with
+  them in `books.narration_ebook_path` / `_size` / `_sig` (`writeNarrationEbook`), never in `ebook_path`.
+  **A real ebook wins at read time**: the book's ebook is `ebook_path` when it is set, else the narration
+  EPUB with `Ebook.source` `"transcript"` (`catalog.effectiveEbook`; SQL `effectiveEbookPath` /
+  `effectiveEbookSig`, which the digest's due list and compare-and-set use), so a real ebook added
+  later takes over on the next scan with nothing deleted (the Bridge removes its EPUB). Every open goes
+  by the book (`library.OpenBookEbook` / `OpenBookEbookBounded`: a real ebook through `OpenEbook`, a
+  narration one through `metadata.OpenAttachmentFile`, the same regular-file, below-the-root and
+  same-file checks); `RefreshEbook` leaves a narration EPUB to the scan. **Old players never see one**:
+  `api.withCredential` puts `auth.Credential.Sees` (kind `narration-ebooks`; see Old-client gates) in
+  the context (`catalog.WithNarrationEbooks`; no value counts as visible, for background callers), and
+  the book readers (`bookDest`, `BookEbookAt`) drop it there, so an older player gets no `ebook`, a
+  404 from `/ebook` and no read-along for that book; the list cache keys on it. A library's
+  `readalong_from_narration` (books kind only, 400 `invalid_library_kind`) lets its Bridge make one;
+  switched off, it stops new jobs only, and what exists is still served.
+  **KOReader's document ids** (KOReader sync, `0102`, `catalog/ebookhashes.go`,
+  `library/ebookhash.go`): KOReader keys a place on a partial MD5 of the EPUB file it opened
+  (`epubpos.PartialMD5`, its "binary" method: 1 KiB at each of 12 fixed offsets, so at most 12 KiB
+  read a file). `ebook_hashes` keeps, by the BOOK's path, the id of each file that has been its
+  ebook (the effective one: real, else the narration EPUB as `source` `transcript`), with the
+  signature (`EbookSig`) of the file hashed, so the row whose `sig` is the book's ebook's now is
+  `Current`. Every ebook is hashed, unlike the read-along digest: the scan's post-pass
+  (`Scanner.hashKosyncEbooks`, after `hashReadalongEbooks`; every ebook after the upgrade, as `0102`
+  starts empty), an on-demand index (`indexBook`: `IndexPath`, `IndexMoved`, `ReindexPath`) and
+  `RefreshAttachments` (a narration EPUB just written) hash the books `KosyncEbooksDue` lists (no row
+  for the effective ebook's signature), each open and its reads one `metadata.Bounded` call
+  (`lookTimeout`; the pass stops once one is given up on). `RecordEbookHash` adds or refreshes a row
+  (only while a book is indexed at the path) and keeps a book's newest 8: a replaced ebook's old ids
+  stay, so a device holding an older copy still finds the book (KOReader keeps the first id it saw in
+  its sidecar). A move carries them with the book's own state (`moveEbookHashes` in `moveBookState`,
+  dropping what an earlier book left at the new path); a join leaves the parts' ids to the prune;
+  the ids of a path no book is at go 90 days after the last full scan that saw its book
+  (`PruneEbookHashes`, a full scan's post-pass, which first marks each present book's current id
+  seen, at most daily).
+  `BooksByEbookHash` answers only books indexed with an effective ebook, and under the narration
+  gate (`NarrationEbooksVisible` false) only a real ebook's ids. An old id matches only while the
+  book's ebook now is of the id's `source` (a narration EPUB's id once a real ebook replaced it is an
+  unknown document, so a place in the old file is never converted against the new one). The id samples fixed windows, so an
+  edit outside them keeps the id while the text changed: a place is converted, never trusted.
+  `internal/kosync` reads `BooksByEbookHash` to find a KOReader push's book (see KOReader sync).
 - **Metadata overrides (admin redesign Phase 2a, `catalog/overrides.go`)**: an admin's
   edits never touch files. A `books` row holds the **effective** values - what the scan
   found (kept in `books.scanned`, JSON field -> value, stamped with the upsert's
@@ -2266,7 +2637,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   unicode61 splits only on spaces and punctuation, server#178; `buildMatchQuery` makes a CJK
   token a phrase of its characters, the last a prefix, and `ftsPhrase` writes the credit
   filters' phrase the same way; `Catalog.IndexSearchText`, run by the launcher after
-  `KeySeries`, rewrites once the rows an older server wrote, gated by `server_state`
+  `KeySeries`, rebuilds outdated rows from the effective book fields, gated by `server_state`
   `search_text` = `searchTextVersion` (rules + `unicode.Version`), no migration)
   and the book page shows it as provenance, so the two can't disagree. `UpsertBook` runs
   `refreshEffective` in the scan's own transaction, which is what makes an edit a lock (a
@@ -2349,7 +2720,8 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   `TestDescriptionBoundsMatchTheSchema` reads them from audiosilo-meta's embedded `SchemaFS`, imported
   as `metaschema`), no control character but a line break; a blank text is none, anything else fails
   the file. A signature lists only the names a book has, in `AttachmentNames` order (characters, recaps,
-  description, chapters, bridge, readalong), and adding a name kept the others in order, so a book without one keeps
+  description, chapters, bridge, readalong, then Phase 3d's `readalong.epub`, the narration EPUB: see A
+  book's ebook), and adding a name kept the others in order, so a book without one keeps
   its stored signature byte for byte. **A read-along map** (`metadata/readalong.go`) has its own bound,
   `MaxReadalongFile` = 16 MiB (one span per sentence: about 1.2 MB for 23.5 h); only its head is
   stored (`book_attachments.readalong`, never the sections): format exactly `audiosilo-readalong/v1`,
@@ -2386,7 +2758,11 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   position out of range still reads as it is, and a series-part tag's is bounded from 0 to 100000 where
   it is read, `seriesPartTag`, as an edit's is, `ValidSeriesPosition`; `FormatSeriesRange` the stored text). A `more_series` entry carries one as `position_end` (`SeriesRef.PositionEnd`,
   omitempty; `book_more_series.position_end`). Player `Book` JSON: `series_index_end` and
-  `series_list[].position_end`, both omitempty; the admin book row `series_index_end`. `seriesSwap`
+  `series_list[].position_end`, both omitempty; the admin book row `series_index_end`.
+  `series_unnumbered` beside them (server#733, only ever true): an admin
+  cleared the number in the main series (a blank `series_index` override of source edited, worked out in SQL by
+  `unnumberedExpr` beside the work id, so no column), so nothing reads one from the title either; a number never
+  set and a community match's blank are not it. `seriesSwap`
   carries a range both ways; the series aggregate's `positions` hold every whole number inside a
   range (`heldPositions`), so a player marking gaps sees none inside an owned omnibus.
   An admin edit that makes the main series a series its `more_series` lists (any spelling, `match.SameSeries`) -
@@ -2399,7 +2775,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   swaps back. A derived value equal to what its field resolves to without an override
   (`bookLayers.unedited`: the scan's or folder layout's value; layers loaded only when a
   swap happens; a position only when the new main series is the series it numbers, by
-  any case) is written as a revert of that field instead (`seriesSwap` returns sets
+  any case, or there is none either way: a blank edit would read as a cleared number) is written as a revert of that field instead (`seriesSwap` returns sets
   and reverts, disjoint, never a field the edit names), so swapping back to a
   path-derived Sherlock Holmes #5 leaves `series_index` read off the path (unlocked,
   source `path`), while a list that was an edit before the swap stays one, and a
@@ -2430,7 +2806,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   and `UpdateLibrary` marks the library's books due a re-resolve in the edit's own transaction
   (`markResolve`: the `library_resolve_due` row of `server_state`, the library's id and the change's
   generation), no rescan. `Catalog.ResolveSources` re-resolves them (`refreshEffective`) 200 books a
-  transaction, starting a library again when a later change overtook its run, and clears the mark
+  transaction, giving each due library one batch per round, starting a library again when a later change overtook its run, and clears the mark
   with the last batch, so a stop leaves it due for the next start (`API.StartSourceResolves`); a
   book whose `scanned` snapshot doesn't decode is passed over (in every batch re-resolve: a savepoint
   per book, `skipUnreadable`, `eachPathBatch`, and the series, match and override passes) with an
@@ -2444,7 +2820,8 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   to its deadline (`awaitResolve`): a library small enough answers re-resolved (about 1 s per 5,000
   books), a large one answers at once with the rest going on (server#213) and `"resolving": true` in
   the answer (omitted otherwise; true too when the run failed and waits to be run again,
-  `API.resolvePending`), which the console's toast reports as finishing in the background.
+  `API.resolvePending`), which the console's toast reports as finishing in the background. A re-save of the same source
+  reports any pending work for that library and returns immediately.
   `has_cover` holds whenever there is a sibling cover (`UpsertBook` enforces it) and is
   NULL until checked; the scanner backfills unchanged pre-0016 rows in one transaction
   with a tag read (`media.EmbeddedCoverBelow`, no ffprobe). A `scanned` snapshot carries `@rev` (`scannedRevKey`), the path baseline's revision: one
@@ -2594,7 +2971,8 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   aside; a name with no letter or number is its own key), so "He Who Fights With Monsters",
   "...with..." and "...WIth..." are one series and nothing fuzzier merges ("The Expanse" and
   "Expanse" stay two). `catalog.Series` groups by it (counts, positions, lengths and authors
-  merged; `SeriesList` and `normalizeMoreSeries` keep a series once however a list spells it again) and names the group `seriesName`: the spelling its
+  merged; with `memberships=1` the player's list counts the numbers titles give among `positions` too (`TitlePlace`,
+  server#733; the console's doesn't); `SeriesList` and `normalizeMoreSeries` keep a series once however a list spells it again) and names the group `seriesName`: the spelling its
   matched books use most, else the most books', ties alphabetical. **The key is stored**
   (migration 0041): `refreshEffective` writes `books.series_key` (`seriesKey`, '' for no
   series; index `idx_books_series_key (library_id, series_key, series, series_index)`, which
@@ -2644,17 +3022,22 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   edited since (`changed`) is left and listed in `skipped`, beside `restored`;
   `GET /admin/authors|narrators` (each person a credit names, `catalog.creditNames`
   over `names.Split`, so a co-credit counts for both; `merge_suggestions` stay over
-  WHOLE credits, from `personKey`, keyed by `match.Fold`, which keeps every script's
+  WHOLE credits, from `names.PersonKey`, keyed by `match.Fold`, which keeps every script's
   letters, with `other_books` = the books a merge rewrites) and
   `/admin/series` (`catalog.People`/`Series` with a nil scope; the player's
   `/libraries/{id}/authors|narrators|series` take the same aggregates within the
-  caller's scope, without `merge_suggestions`); `GET`/`PATCH /admin/libraries/{id}/book?path=` (book
+  caller's scope, without `merge_suggestions` and with `total_books`, the scoped book count
+  (`PeopleAggregate.Books`: a co-credit once, fe#614)); `GET`/`PATCH /admin/libraries/{id}/book?path=` (book
   page: per-field provenance, chapters, files, listeners, shares, folder override, and
   `match_query`, the match dialog's search box prefill set by the api: `meta.SearchPrefill`, the
   title + author, except that swapped tags (the title is the author folder, or the cleaned author
   is the path's title; never a tag that matches its own path fact, "Dune/Dune") or a junk title/author
   (`metadata.IsGenericTitle`, "Unknown", "Various Artists")
-  take the folders' facts, `metadata.FromPathLayout`);
+  take the folders' facts, `metadata.FromPathLayout`, and `title_position`, omitted for none: the number players
+  read from the title (`meta.BookPosition`) while the series number is empty and not cleared, omitted too when the book is a
+  work of the community series the upcoming job found (`catalog.SeriesMembersOf`) by its work id or its whole title
+  (`meta.RailPlaces`, the rule `/next` goes by; not with community metadata off), whose place it gets and clearing the number wouldn't move; the Details card
+  says so under it, and its "No number" saves the blank `series_index`);
   `GET /admin/libraries/{id}/book/match?path=` (`meta.Service.Candidates`: metaserve's
   STRUCTURED match `works/match`, then up to 6 works expanded, uncached, bounded by
   `workSem` via `fetchWork`. The match gets the book's facts separately
@@ -2680,7 +3063,23 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   set by `matchrun.QueryFor` and ignored
   by an older metaserve; candidates carry metaserve's `score` and `reasons` (`narrator`, `language`
   passed through too), best first, an identifier hit first at one score (metaserve breaks a tie on
-  the title). A typed `?asin=`/`?isbn=` with no text is a plain `lookup`.
+  the title). With no language sent and nothing typed, a work in another language than the one the
+  book's title clearly is in (`match.TitleLanguage`: two function words of one language, none of
+  another) that scored on its series listing alone (`series` `position`, a `title` under 0.3,
+  metaserve's distrust band, no identifier) is left out, in the dialog and in a run
+  (`otherLanguageListing`, server#608: "The Sign of the Four" was "Der Avalon-Ritus", a German
+  "Sherlock Holmes" series' second volume, at 83). Likewise, with nothing typed, a book stating a
+  pack of volumes (`bookPack`: its title or folder by `match.PackOf`, a leading rising span "1-3" that
+  is no part range ("Parts 1-2") and stands in the title as it is, not only once the series is out
+  ("Vol. 2 - Dungeon Diving 102"), or a box-set form with no volume number, or a range series
+  position) leaves out a single volume of its series (`series` `position` or `conflict`, or `name`
+  with a single position, no identifier, not itself the same pack by any of its range positions,
+  title or subtitle: `packVolume`, server#608: metaserve read volume 1 out of
+  "Dragon Heart 1-3" and proposed Book 1 at 91, runtime exact). A run then asks for more hits than it
+  keeps while a rule may leave some out (`askLimit`: one for the language rule, `packAskMore` for the
+  pack rule, which leaves out every volume ranked above the pack), so the work behind a listing left
+  out is still the best's runner-up, never none.
+  A typed `?asin=`/`?isbn=` with no text is a plain `lookup`.
   Fallback, FROZEN until the production metaserve serves `works/match` (then delete
   it): when the route is missing (404 through `works/{id}`, 405, or a 200 without
   `results`) `searchHits` runs the old `lookup` + `works/search` unchanged (typed
@@ -2981,7 +3380,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   or bracketed notes ("Rise, My Minions! 3" = "Rise, My Minions! Book 3"). `LF_DIAG=1` adds each book's
   diagnostics to `LF_OUT` (`diag`: identifier, `lengthFits`, the query, the run's candidates and the
   copy's top 10 with reasons, series and runtimes, the right work's rank). A
-  repick only touches an ASIN whose override is `source=community`. A **refresh** run
+  repick only touches an ASIN whose override is `source=community`. An admin **refresh** run
   (`mode: "refresh"`, `catalog.MatchedBooks`: every matched book) looks each
   book up by its own identifier first (the ISBN when the ASIN finds nothing) and takes
   that record as confident, subject to the recording's length guard (`lengthFits`, above:
@@ -3059,13 +3458,15 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   The review posts the selected scope, includes and excludes to `POST /admin/match-runs/{id}/preview`.
   The returned run's `apply_count` counts the same selection the apply reads, including older
   items with no recorded unchanged scopes, and it refuses what the apply refuses
-  (`matchrun.CheckApply`: not ready, a scope the mode doesn't take). A refresh still reads the confident pages to exclude
+  (409 `match_run_busy` while a run is working, server#607; `matchrun.CheckApply`: not
+  ready, a scope the mode doesn't take). The review shows a busy count as the runner's busy
+  line and asks again every 3 s (`useMatchRunPreview`). A refresh still reads the confident pages to exclude
   gone books, while leaving recorded no-ops to the shared SQL selection. A zero-count refresh
   finishes through Done. The apply's reply reports the number taken in `apply_total`.
   Apply caps manual includes at 20,000 ids; exclusions use the existing 1 MiB
   request-body limit (an older console still sends every unchanged book).
   `InterruptMatchRuns` (launcher, at
-  start) settles runs a stopped server left: matching -> interrupted (ready when it had
+  start) settles admin runs a stopped server left: matching -> interrupted (ready when it had
   recorded every book, done = total: only its finishing write was lost, so its review is kept,
   server#350), applying -> ready (`catalog.SettleMatchRuns(ctx, 0)`, one transaction; a failure is a warning). A run
   whose finishing write failed (`FinishMatching`, `FinishApply` log it) settles itself at once,
@@ -3078,7 +3479,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   true`; 409 `match_run_not_running` only for a run not marked working). Safe only under the
   runner's lock, keeping the active run: `Start` and `Apply` hold it across `StartMatchRun` /
   `BeginApply` and `begin`, and `end` clears the active run only after every worker, cover
-  writes included, has returned, so no settled row has a worker behind it. Newest 10 runs kept. `DELETE /admin/community-matches[?library_id=]` (`matchrun.Runner.Clear`,
+  writes included, has returned, so no settled row has a worker behind it. The newest 10 admin runs and newest 10 automatic runs are kept independently; an older automatic run still ready with an item to apply to a book not matched yet is kept too (the on-add cursor has passed its books). `DELETE /admin/community-matches[?library_id=]` (`matchrun.Runner.Clear`,
   409 `match_run_busy` while a run works; works with metadata off) undoes the community matches so
   books can be matched from fresh: `catalog.ClearCommunityMatches` drops the `source=community`
   overrides and covers and the recorded matches (`book_matches`), rebuilds each book (`refreshEffective`, `refreshCoverArt`) and drops the
@@ -3115,7 +3516,13 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   sidecar fallback would answer with a stale 304 after a delete) so a matching
   `If-None-Match` is a 304 without reading the image; sidecar and embedded art keep
   `max-age=86400`. Only GET/HEAD of streaming-shaped
-  paths skip the request timeout, so the cover upload stays bounded.
+  paths skip the request timeout, so the cover upload stays bounded. The GET's lookups (the caller's scope
+  in `handleCover`; the custom cover, `bookAt` and the thumbnail's `CoverSources` in `serveBookCover`; a
+  podcast's show in `servePodcastCover`) share one bound by it (`boundLookup`, handleCover's, the art read
+  and served on `r`): past it, the JSON 503 "request timed out"
+  (`TestCoverLookupBounded`, `TestCoverScopeLookupBounded`; `libraryScope` answers the deadline as
+  `spelledPath` does). A book `bookAt` indexes on demand while the writer is held ends sooner, at its read's
+  wait cap (`lookCtx`, `flightWaitMargin` ahead of the bound): 503 `share_not_answering`.
   Error codes `book_not_found`, `invalid_override` (+ `field`), `too_large`,
   `unsupported_image`. The internal book id appears only inside the opaque cursor.
   **Community covers** (`api/handlers_community_covers.go`): a match candidate's `cover_url` is
@@ -3129,10 +3536,16 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   `POST /admin/meta/covers` (`{urls, size}`, <= 12) returns thumbnails as `data:` URLs in
   order (`""` = couldn't be fetched or decoded; cached in the thumbnail cache by URL, a failed
   fetch not; each holds `communityReads` from its fetch to the end of its decode; asks for the
-  same thumbnail at once share one fetch, `communityFlights`); `PUT /admin/libraries/{id}/cover/community?path=` (`{url}`) keeps one as the book's
-  custom cover through `saveCustomCover`, the upload's own path, once `keepableCover` has read its
+  same thumbnail at once share one fetch, `communityFlights`, whose call ends however its leader's does: a
+  request that gave up leaves the fetch to a waiter, a panic is the waiters' error; an image decoder's panic
+  is that image's failure, `media.DecodePanicError`, logged with its stack and answered as a cover that can't be decoded, as
+  the batches and the colour pass run where net/http recovers nothing); `PUT /admin/libraries/{id}/cover/community?path=` (`{url, cover_version?}`) keeps one as the book's
+  custom cover through `saveCustomCover`, the upload's own path (with `cover_version`, only while the
+  book's cover is still that one, `catalog.SetCoverIfVersion`, else 409 `book_changed`; without it, as before), once `keepableCover` has read its
   header (413 past `media.MaxThumbnailSourcePixels`), re-encoded within 1600 px first when it is
-  over 5 MiB (audited `book.cover_set`, `source: community`); 400 for a URL
+  over 5 MiB. The saved JPEG applies EXIF orientation to the pixels and retains the ICC profile
+  when it names the JPEG's channels (RGB, gray, CMYK) and the result still fits 5 MiB (else it is saved without one)
+  (audited `book.cover_set`, `source: community`); 400 for a URL
   that isn't http(s), 502 `cover_unavailable`, 413/415 as an upload. Both 404 `metadata_off`
   while metadata is off (`metadataOff`). Tests swap the fetch through `API.fetchCover`.
   **The player's community covers** (rail entries, "Previous books", the recording) come
@@ -3147,7 +3560,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   is already cached in memory and in `meta_cache`, so the check is a lookup. Served only as
   a JPEG thumbnail through `communityThumbnail` (same cache key as the console's batch,
   `FetchCover`'s guards, `communityReads`), so upstream bytes and content types never
-  reach the client; ETag `"community-<size>-<CoverVersion(url)>"`, `coverCache` (a day).
+  reach the client; ETag `"community-<size>-<ThumbnailRev>-<CoverVersion(url)>"`, `coverCache` (a day).
   404 `no such cover` (unmatched, untagged, URL not handed out), 502 metadata unavailable,
   502 `cover_unavailable` (fetch failed, not cached but remembered per URL for
   `communityRetryAfter`, 1 min, so a broken or hung host isn't fetched on every render; the
@@ -3254,7 +3667,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   `ipLimiter` (~50/s, burst 200, per IP). The health probes `/healthz` and
   `/api/v1/healthz` (`healthPatterns`) spend nothing: a container's healthcheck asks from the loopback
   address an untrusted proxy on the same host shares with everyone, and one probe answers every request
-  within `healthReuse` (a second; one ping at a time, detached from the request), server#217.
+  within `healthReuse` (a second; one ping at a time, detached from every request, each caller waiting on it only as long as its own request lasts, server#552), server#217.
   Each limiter's idle TTL is two refills, from a minute up to a day. rateLimit
   marks a request it charged (`addressCharged`), so requireAuth never charges it
   again and limits per credential any request rateLimit didn't. The brute-force
@@ -3358,12 +3771,47 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   `{"still_reading": true}` and goes on, so the console says it shows when done rather than meeting
   the timeout's bare 503: its looks keep `API.fileWait` but no wait cap, and another read of the book under way
   (a second click racing the first, a scan's) is waited on while it moves on, `WithUncappedWait`, then this one
-  reads the book itself, so a fix made between the clicks is picked up; counted in `API.rereads`,
+  reads the book itself, so a fix made between the clicks is picked up; counted in `API.bookReads`,
   which `WaitMediaCaches` waits for, and a failure after the 202 logged as a warning, server#224), `GET
   /admin/jobs` (running + queued + schedules), `DELETE /admin/jobs/{id}`, `POST /admin/scan`
   (queue every library: `Scanner.EnqueueAll`, also the startup scans), `GET /admin/scan-runs`
   (`?library_id=&before=&limit=`, `next_before`) and `GET /admin/scan-runs/{id}` (with the log).
   Codes `invalid_schedule`, `invalid_pattern`, `not_indexable`.
+- **Old-client gates (`auth/contentgate.go`, `X-AudioSilo-Accepts`, server#736; security-critical:
+  scope)**: content an older player would show wrongly is hidden from a client that can't show it. One
+  gate, `auth.Credential.Sees(kind)`, and one constant per kind (`auth.ContentKind`, listed in
+  `ContentKinds`): `podcasts` (podcast libraries, `api.seesPodcasts` -> `catalog.Caller.Podcasts`) and
+  `narration-ebooks` (a book's EPUB made from its narration, `api.withCredential` ->
+  `catalog.WithNarrationEbooks`). Its order: a **cast** token never sees either; the **Bridge** and an
+  **e-reader** token always see a narration EPUB; a **session or API key** sees a kind its accepts list
+  names, whatever its app; then the version rule for our own apps alone, whose released builds can't
+  send a list (`playerAtLeast`: the console and `AudioSilo/dev` yes, `AudioSilo/X.Y.Z` from
+  `PodcastPlayerMinVersion` 2.2.0 / `NarrationEbookPlayerMinVersion` 2.8.0, a pre-release counting as
+  its base version). Anything else (a watch, no header, another app that lists nothing, a list on any
+  other token kind) sees neither. A list opens this gate only, never access: the shares, private shows
+  and a household member's rule apply after it.
+  **The list**: comma-separated kind names, any case (`ParseAccepts`); unknown names are ignored, and
+  only known ones are stored, in `ContentKinds`' order (`tokens.client_accepts`, `0106`). `resolve`
+  keeps it on the token like the app: a request with the header replaces the stored list (an empty or
+  all-unknown one clears it), a request without it (a `?token=` stream or cover, one naming the same app
+  and version) leaves it and goes by it, and one past the bounds (512 bytes, 32 names) counts as not
+  sent, like a malformed `X-AudioSilo-Client`. A stored list **belongs to the app and version that sent
+  it**, kept beside it (`tokens.client_accepts_build`, `ClientInfo.build`, the platform aside;
+  `tokenRow.acceptsFor`): a request naming another and sending no list goes by an empty one, and one
+  naming no app goes by the list of the app the token last named, or one sent with no app named (which is
+  no named app's). So an old web player tab beside an updated one on one token is never served a narration
+  EPUB, nor after a rollback, whose older server moved the token's app and left the list, and another
+  developer's app sends its list again after an update. Two such tabs write no more than their changing
+  app already did. CORS allows the header; `GET /server` names the kinds in a
+  top-level `accepts`, to anyone. The list cache keys on both answers (`listCacheKey`: the scopes carry
+  the podcasts one). `auth.Device.accepts` (`GET /admin/devices` only, not `/me/devices`) shows it on
+  the console's Devices page, for another developer's app only.
+  **A new gate** is a new `ContentKind` in `ContentKinds`, and a `playerMin` case only if a released
+  player already shows it: with none, our players see it by listing it (they send the header from 2.8.0).
+  Add its answer to `listCacheKey` unless the scopes carry it, and its name to the console's `SHOWS_KEYS`
+  (`devices-page.tsx`).
+  Tests: `auth/contentgate_test.go`, `TestPodcastClientGateMatrix`, `api/accepts_test.go`,
+  `store/migration_0106_test.go`.
 - **Sessions, devices, Activity stats (admin redesign Phase 4a, `catalog/sessions.go`,
   `activity.go`, `progress_admin.go`, `auth/devices.go`, `api/handlers_activity.go`)**: players name
   themselves in `X-AudioSilo-Client: <app>[/<version>] [(<platform>)]` (`auth.ParseClient`, strict;
@@ -3371,10 +3819,11 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   same-origin on web). `authenticate` calls `auth.ResolveRequest` (or, for the `?token=` of a book's
   cover or stream with no `Authorization` header, `auth.ResolveCastRequest`; both are `auth.resolve`),
   which records the app (only when
-  the request names one, so a headerless `<audio>` fetch keeps it) and the newest IP on the token, and
-  puts the `auth.Credential` (token id, kind, device id, device name, app; a cast token's book) in the context (`credentialFrom`; every
+  the request names one, so a headerless `<audio>` fetch keeps it), the content kinds it lists (the same
+  way; see Old-client gates) and the newest IP on the token, and
+  puts the `auth.Credential` (token id, kind, device id, device name, app, its kinds; a cast token's book) in the context (`credentialFrom`; every
   context key lives in one iota block in `respond.go`, since the IP key once collided). CORS allows the
-  header (and `Range`, and exposes Retry-After and the OPML counts: see Podcasts). **Sessions are derived from progress saves**
+  header (and `X-AudioSilo-Accepts` and `Range`, and exposes Retry-After and the OPML counts: see Podcasts). **Sessions are derived from progress saves**
   (and, since Track W1, from Sync v2's listen spans at their corrected device times: `recordSpan`, see Listening sync), not from the client-posted
   `listening_history` spans (those arrive only on stop, are dropped offline and carry no device):
   `handlePutProgress` passes every save to `catalog.RecordHeartbeat`, which extends the token's
@@ -3615,7 +4064,11 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   {id}/devices` (a bare `[MyDevice]`; a grown-up's `last_ip` is `""`, a kid's shown: `auth.MemberDevices`
   reads the member and the devices in one snapshot, and a switch to kid forgets the addresses recorded before
   it, server#190; a request read before the switch whose touch lands after it writes no address, as the touch
-  records one only while the member kind is the one the request was read under, `touchRowSQL`, server#217), `DELETE {id}/devices/{device_id}`, `PATCH {id} {name?, kind?,
+  records one only while the member kind and the owner are the ones the request was read under, `touchRowSQL`, server#217; so a kid moved to another owner's household never shows the new owner the old household's address, server#504), `DELETE {id}/devices/{device_id}`, `GET {id}/reader-tokens` (`{readers: [ReaderToken]}`, newest first, a
+  kid's and a grown-up's alike, `auth.MemberReaderTokens` in one snapshot; no username or paths, those stay on the
+  member's own `/me/reader-tokens`) and `DELETE {id}/reader-tokens/{token_id}` (404 "e-reader token not found" for
+  anything but the member's live e-reader token, `auth.RevokeMemberReaderToken`; its `kosync_places` go with it;
+  B3, server#702: separate routes, so an old player's device list never meets the kind), `PATCH {id} {name?, kind?,
   access?, collection_ids?}` (`{}` 400), `DELETE {id}`. Only adding checks the switches (the server's
   `household.members_enabled`, the person's `can_add_members`) and the cap (`household.max_members`,
   1-50, default 6); the other routes keep working on existing members. `collection_ids` is the full set
@@ -3670,7 +4123,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   records the device of the session that made it), and open unlinked pairing tokens and an unfinished
   single sign-on's `oidc` token); leaving one ("Make independent", or kept by `keep_members`) takes the
   open pairing and `oidc` tokens only; their own devices stay
-  signed in. Audit `member.create|update|delete|session|pair|device_revoke`
+  signed in. Audit `member.create|update|delete|session|pair|device_revoke|reader_revoke`
   (actor the owner, target the member; tested in `members_test.go`, not `audit_coverage_test`).
 - **Cast tokens (player redesign Phase 8, capability `cast`, `auth/cast.go`, `api/handlers_cast.go`;
   security-critical)**: a Chromecast receiver plays from URLs the player hands it, so the player
@@ -3755,7 +4208,8 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   mints a code (`generateAuthCode`, hashed in `bridge_status`, 15 min, replacing one still waiting; a
   paired Bridge keeps working until it is exchanged) -> `{code, expires_at, server_url}` (`server_url` is the
   home address when there is one: plain http on the LAN, since a Bridge can't verify a self-signed
-  certificate); the Bridge's
+  certificate; else `directBaseURL`, never a trusted proxy's https: the Bridge usually reaches the
+  server directly, not through the proxy); the Bridge's
   public `POST /bridge/pair {code}` (the redeem limiter) trades it in ONE transaction
   (`auth.ExchangeBridgeCode`: the code, its expiry, and that the admin who made it is still an enabled
   admin; every earlier bridge token revoked, the old status cleared) for a `tokens` row of kind `bridge`
@@ -3791,9 +4245,9 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   `textclean.Clean` (the server's one cleaner for free text it keeps or shows: Bridge reports, Audible titles, podcast directory and OPML titles), never refused, as is a job report's `error` (line breaks kept): it is partly the outside
   world's, and a refused report is retried for ever while its job is re-run; one row, never a history)
   answers `{server_time,
-  libraries[{id, name, root}], accepts}` (`accepts: ["setup"]`, `bridge.HeartbeatAccepts`: the optional
-  top-level blocks this server reads, since the strict decode refuses an unknown field; the Bridge sends
-  one only after a reply listed it, and drops them all and resends once on a 400). **Setup** (Phase 2b,
+  libraries[{id, name, root}], accepts}` (`bridge.HeartbeatAccepts` lists `setup`, `claim_min_priority` and
+  `internet_reachable`. The Bridge sends an optional heartbeat field only after a reply lists it,
+  then drops the optional fields and retries once if the server answers 400). **Setup** (Phase 2b,
   `bridge/setup.go`): `setup {items[{id, done, required, detail?, library_ids?, needs_worker?}],
   can_contribute, github_login?, github_state?, agent_credential?}` (`needs_worker`: the step waits for an ASR
   worker, so the console links the Bridge's Workers tab; from an older Bridge the ASR step's detail text says
@@ -3944,7 +4398,8 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   library with the Bridge's mapping, workers, `ui_url`), `GET`/`POST /admin/bridge/jobs`, `GET
   /admin/bridge/jobs/{id}`, `GET /admin/bridge/estimate?library_id=&path=&kind=[&brief=1]` (the
   confirmation before `sidecars.generate`, `handlers_bridge_estimate.go`: the source (`library.BookEbook`,
-  the Bridge's own .epub rule, an unreadable epub (no zip, no container.xml) counting as none), `Status.EstimateSidecars` from the heartbeat's figures (`asr_hours`,
+  the Bridge's own .epub rule, an unreadable epub (no zip, no container.xml) counting as none; the ebook the
+  index holds when the folder can't be looked at right now, `estimateEbook`), `Status.EstimateSidecars` from the heartbeat's figures (`asr_hours`,
   `agent_cost_usd` null while there is no history, `subscription`, `agent_ready`, `figures` false when
   the Bridge sent none, so a false `agent_ready` means "not known"; `can_contribute` the Bridge's answer,
   false while the contributions module is off), `writable`, what the book already
@@ -4029,11 +4484,34 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   (N% lined up)" (the result's `coverage.text` rounded down; the event's `coverage`) and "Read-along
   failed: <book>". The console's book page shows a **Read-along** card for a book with an ebook
   (`features/book/readalong-*`: the map's state, coverage and stale reason, Make / Make again with a
-  confirmation quoting "up to N h of transcription, less if the Bridge still has this book's transcript;
-  no agent cost", the job's status through `GenerateStatus`, an open generate or detect job's status in
-  place of the offer), `KIND_READALONG` counts in the page's job poll, the Community card's Generate
+  confirmation quoting the transcript the Bridge keeps, or "Transcribes: up to N h" ("Transcribes again"
+  only for a book that has a map or a narration EPUB, the player's rule; "less if the Bridge still has
+  this book's transcript" from a Bridge that doesn't report them), and no agent cost; the job's status
+  through `GenerateStatus`, an open generate or detect job's status in
+  place of the offer; `GenerateStatus` shows a progress coded `asr_turn_wait` in place of the stage, for
+  every kind; a refusal "the ebook and the narration don't match: N% lined up" reads as advice on the
+  edition only when its result carries neither `from_narration` (a sentence of its own) nor a `warning`,
+  which names the chapters that lost text and is shown as the Bridge wrote it, `readalongFailure`),
+  `KIND_READALONG` counts in the page's job poll, the Community card's Generate
   shows an open read-along in place of the action (`generateBlocker`), and the series batch and Health's
-  Detect chapters pass a book refused `readalong_open` over by name. Jobs are carried by
+  Detect chapters pass a book refused `readalong_open` over by name. **From the narration** (Phase 3d,
+  feature `readalong_narration`, which a Bridge sends in its heartbeat only once the reply's `accepts`
+  lists it): a book with no real ebook (none, or the narration EPUB) in a library whose
+  `readalong_from_narration` is on queues `readalong.align` instead of 409 `no_ebook`
+  (`narrationReadalong`, the one rule for the queue, the estimates and the chaining; never for a caller
+  that doesn't see narration EPUBs, `catalog.NarrationEbooksVisible`: an older player's queue is 409
+  `no_ebook` and its estimates answer `from_narration` and `readalong_follows` false, `transcripts` null); the Bridge writes
+  the EPUB from the transcript beside the map. A `sidecars.generate` or `chapters.detect` job ending
+  `done` on such a book queues one (`chainNarrationReadalong` from `OnEnded`, after commit; Enqueue's
+  dedupe makes it nothing when one is open; queued for whoever asked for the first). The `book`
+  block of the Bridge's `GET /bridge/libraries/{id}/book?path=` carries `readalong_from_narration`
+  and `chapters` (`{title,start}`, whole-book seconds) for the EPUB's headings. `PUT /bridge/transcripts`
+  (`{books:[{library_id,path,until}]}`, a full replace into `bridge_transcripts`, at most
+  20,000 rows; 204) says which books' transcripts the Bridge keeps and until when: the read-along
+  estimate's `transcripts` (`{held, until}`, null from a Bridge without the feature or when unreadable) and
+  `from_narration`; the generate estimate's `readalong_follows` (false when its look finds an ebook the run
+  would read, recorded by a scan yet or not; `brief=1` goes by the index). A hint only: the job's own check at
+  its start decides. Jobs are carried by
   `bridge.MoveJobs`, which `catalog.moveBookState` calls in its transaction with the catalog's clock (an
   open job colliding with an open one of its kind at the new path is cancelled; `DedupeKey` rebuilds the
   key), and go with their library. **Hidden folders**: no route reaches content through a hidden
@@ -4132,7 +4610,16 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   `libraryroots.go`, server#179). Config sync logs a root clash and
   skips that entry, keeping its existing library when present, so startup continues, then warns of every
   stored pair that overlaps (`catalog.RootOverlaps`: one stored before the check knew links and case, or a
-  link added since). API creates and patches still refuse it with 409 `root_overlaps`. Two books libraries may share a folder or
+  link added since). API creates and patches still refuse it with 409 `root_overlaps`. A podcasts library
+  created on, or moved to, a folder that holds audio outside its show folders (a top-level folder with a `feed.json`)
+  is 409 `folder_has_books`, nothing changed (`Scanner.CheckPodcastRoot`, server#179): an audiobook folder picked by
+  mistake. A folder that overlaps another library's is `root_overlaps` whatever it holds (`catalog.CheckLibraryRoot`,
+  read before the walk and again by the write). The walk takes a folder's files, then its folders one at a time, at
+  most 4 deep, 10,000 entries and 5 s, passes over hidden names
+  and a file system's own folders, and refuses only on audio it saw: an empty, missing, unreadable or unanswered
+  folder is taken as before, as is a top-level one whose listing an error cut off (its `feed.json` may be what is
+  missing). Only a new root is checked (`sameRoot`), so a library stays editable whatever its folder holds by now; config sync isn't checked (it creates only books libraries).
+  Two books libraries may share a folder or
   nest one inside the other (their books are then listed twice, once in each): the server allows
   it, and the console's Add library and folder edit ask first (`bookRootOverlap`, ADMIN-14). Podcast libraries are indexed only
   from regular, non-symlinked `feed.json` v1 files in top-level non-hidden show folders, capped at
@@ -4162,9 +4649,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   and restart; a manual or setting-change scan, also one that joined a waiting scheduled or startup job
   (`Job.asked`), still records a failed run, and its alert, naming the cause.
   `catalog.Caller.Podcasts` comes from this request's credential via `api.callerOf(ctx)` and
-  `auth.SeesPodcasts`: Admin console and AudioSilo/dev allowed; released players need
-  `PodcastPlayerMinVersion` (2.2.0, the first with podcast views; numeric X.Y.Z, a pre-release
-  counts as its base version), so 2.1.x and older stay hidden. Stored clients cover headerless media requests.
+  `auth.Credential.Sees` (kind `podcasts`; see Old-client gates).
   The catalog applies this gate before admin shortcuts, on single and multiple library scopes
   and library lists. The console's views of another person (user detail, a progress edit) take
   that person's access under the viewing request's gate. Background callers and cast tokens keep
@@ -4204,7 +4689,12 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   validator over a poll's 512-byte cap is dropped. Successful cadence clamps to 15 minutes..24 hours; failures back
   off, `gone` stops automatic checks. Secret loss is retained separately from the latest error:
   only a successful subscribe or poll clears it, so a follow by URL can still restore it after
-  another failure. Follows and feed status survive index pruning. A show folder renamed by hand
+  another failure. A show's `status.new_episodes` is the last successful check's count of episodes
+  added (the poll result's `new_episodes`, 0 for a 304, `podcast_feed_state.last_new_episodes`, `0105`,
+  frontend#466): a failure keeps it, a move carries it, and a subscribe (whatever it reports), a success reporting none (a
+  Bridge before v0.3.0) or a count below 0 makes it null, as it is before any check by a 2.8.0 server,
+  so a player's Check can name what the feed held before the re-index of the Bridge's write shows it.
+  Follows and feed status survive index pruning. A show folder renamed by hand
   keeps its feed.json, so its `show_id` turns up at the new folder. Until the Bridge's next poll
   rewrites it, its episode paths name the old folder: `feed.ReadFile` reads a downloaded episode (a
   valid fetch, not deleted) whose path names another single folder as the file of that name in the
@@ -4725,12 +5215,14 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   no match keeps the match Undo accepted (`audibleUndo`, in memory; a restart loses it and the next poll matches
   again), so the poll neither drops it nor lets a policy back up a book already here. A title the final call marks
   `gone` loses its plan. **Planned**: each title of the PUT may carry `planned {library_id, path, file, kind, siblings, state,
-  conflict, template}` (the Bridge plans the backup's place during `audible.poll`; placement rules and the disk check
+  conflict, template, series_elsewhere?}` (the Bridge plans the backup's place during `audible.poll`; placement rules and the disk check
   are its own, the server never previews one), checked strictly by `checkAudiblePlan`: library > 0, `path` a clean
   relative file path within `MaxPathBytes` and `file` a name with no `/` (both `""` only when `state` is `error`),
   `kind` `series_existing`|`series_new`|`standalone` (`""` only for `error`), `state` `new`|`joins`|`exists`|`error`,
   `siblings` 0..100000, `template` within `bridge.MaxAudibleTemplate`, `conflict` `file`|`book`|`audio`|`""`, or for
-  `error` the reason (cleaned and bounded); anything else is 400 `invalid_request` for the whole call, bar a `path`
+  `error` the reason (cleaned and bounded), `series_elsewhere` (omitempty, bridge#67: the series folders already
+  holding its series under another author folder, which the Bridge didn't place it beside) at most 5 clean
+  library-relative folders (`maxAudibleElsewhere`, `cleanLibPath`); anything else is 400 `invalid_request` for the whole call, bar a `path`
   over `MaxPathBytes` (Audible's long text through a template; the Bridge bounds no length), stored as an `error` plan
   instead. The list shows it only while the account is mapped to the plan's library (a paused or remapped account
   shows none until its next poll). **Contested**: `contested_path` (input only, omitempty: a clean book path or `.`, `bridgeBookPath`) is the
@@ -4748,7 +5240,10 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   "(planned at the last check)", warning tone on `exists` or `error`, and on a plan that starts a new top
   folder (`state` `new`: a new author folder with the automatic placement, a new folder with a template) or a
   new series (`series_new`), where the Bridge most likely missed one the library has under another spelling
-  (server#372), a note when the plan's template differs from
+  (server#372); a plan with `series_elsewhere` (after `error` and `exists`) warns "Will go to {path}, but the series
+  is already in {folder}" (the folders as a list) with Put it there per folder (several: "Put it in {folder}"), one
+  PATCH setting `dest_path` to the folder plus the plan's book folder and file (`elsewhereDest`; none for a
+  template's plan, whose path doesn't show where its series folder ends), a note when the plan's template differs from
   the account's now, and "Your destination is checked when the backup starts" instead while a `dest_path` is set,
   or, in warning tone and in Needs a look (`needsLook`), that it is no longer valid while `dest_invalid`;
   Destination...'s placeholder is the planned path, never its value (`plannedPlaceholder`). `ReasonNote`: `contested`
@@ -4834,7 +5329,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   so the retries of a start whose migrations failed part way never push out the copy of the database
   as the older server left it); a failed copy is a warning and the start carries on. **Audit log** (`catalog/audit.go`,
   `api/handlers_audit.go`): `audit_events` (0019; actor id + name copied, no FK; `via` session/api/system;
-  no IP), written by `API.audit` after an admin change succeeds (best effort), kept 365 days / 100k rows
+  no IP), written by `API.audit` after an admin change succeeds (best effort) and by `reset-admin` (`user.password_reset_cli`, or `user.auth_code_revoked_cli` when only its code revoke went through; see First-run setup), kept 365 days / 100k rows
   (`PruneAudit`, daily in `launcher.retention`); scans and job cancels are not audited (Jobs history has
   them), backup downloads are. Never a secret in details: a password change reads `set`/`cleared`, a
   destination's address and secret only as `address_changed`/`secret_changed`. **Notifications**
@@ -4876,7 +5371,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   optional); Discord is one embed with `allowed_mentions` empty. Triggers: `Scanner.OnRunFinished`
   (`book_added` with up to 5 titles from `ScanResult.AddedTitles`, never for a podcast library, `scan_failed` (its `detail` is shown in the
   bell but never sent out: `internalData`), `library_unavailable`
-  only when the previous run wasn't), login/exchange (`new_device`, not demo accounts; `invite_redeemed`
+  with the scan's folder detail in the bell and delivered message, only when the previous run wasn't), login/exchange (`new_device`, not demo accounts; `invite_redeemed`
   via `auth.ConsumePairing`'s code kind), `updates.Checker.OnAvailable`, `backup.Service.OnFailure`,
   the upcoming releases job (`book_released`, once a run finds releases not announced before: see Upcoming
   releases), `bridge.Service.OnTransition` (`bridge_job_finished` into done, `bridge_job_failed` into failed or into
@@ -4921,6 +5416,36 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   says nothing; an outage counts at most one per show, a lone show as before; the six and the gate are the
   two outage rules, each covering what the other can't: the comment at `catalog.NetworkFailingAfter`), and a mixed run is announced
   once the two shares add up to one (`feedRun.due`: two answers and two timeouts, say);
+  a live heartbeat reporting `internet_reachable: false` pauses scheduled polls and episode downloads, except one canary
+  (`bridge.CanaryDue`, `podcast.queueCanary`): once the outage is `bridge.FirstCanaryAfter` (5 min, before the notice, so
+  a wrong verdict is lifted before the admin hears of it) old and `bridge.CanaryEvery` (15 min) after this outage's last canary
+  ended (`canary_at` in the marker, `bridge.canaryEndedSQL`: never an earlier outage's, and never a job row a later
+  poll of the show prunes; the rows of this outage's canaries cover the endings that never reach `bridge.endPodcastPoll`,
+  an admin's cancel, a lapsed lease, an unsent claim, a move), with none open, the scheduler polls the followed, non-gone feed checked longest ago in a
+  library the Bridge can write to (`catalog.PodcastCanaries`, the libraries chosen in its query; by `last_checked_at`,
+  which an outage's failed check stamps, never `next_poll_at`, which it leaves; a feed whose last check the network
+  failed, `bridge.NetworkFailuresSQL`, after the others, as a dead feed backed off a day is checked longest ago) with
+  `PollParams.Canary`. A canary's
+  failure that didn't come from its feed (network-class, an address refused before any connection, the Bridge's own)
+  is marked `failed_offline` like a network failure (`bridge.endPodcastPoll`), so it never counts toward the failing
+  notice. A canary that reaches its feed (a success, or a failure the feed answered,
+  `bridge.FeedAnswered`) lifts the outage it was claimed in (never a later one) in its terminal transaction (`bridge.liftOutageSQL`: the marker cleared as a
+  `true` beat clears it, plus `outage_lifted` and its time `outage_lifted_at`, `Heartbeat.OutageLifted`), which holds through the Bridge's later `false`
+  beats until it reports `true`: its verdict can be wrong (its probe hosts blocked, the feeds not). A scheduled poll's
+  network failure while the Bridge still reports `false` (a heartbeat inside `bridge.OnlineWindow`) ends the lift
+  if the poll was claimed since the lift (one claimed before it ran in the lifted outage and is marked `failed_offline`)
+  (`bridge.endLiftSQL`: a new outage from then; that failure is left to the fold's reach gate,
+  `catalog.bridgeReachedFeeds`, since a dead feed marked `failed_offline` would stay due and end every later lift
+  uncharged), so a Bridge whose feed dials don't prove reachability (a proxy) can't keep a lift through a real
+  outage. Network failures
+  of manual or in-flight checks record the check's time and error only (a `gone` feed stays gone), never its counts,
+  run or due time. The server stamps the failed job's
+  stored poll params (`failed_offline`) in its terminal transaction so a later fold keeps that decision. A paired Bridge with followed shows
+  the scheduler polls and podcasts enabled raises one `podcast_feed_failing` event with only `code: "bridge_internet_offline"`,
+  once the Bridge has reported its internet down for `bridge.OutageNoticeAfter` (10 min: a router restart is no
+  outage) and at most one per `catalog.BridgeOutageQuiet` (6 h: a connection that keeps dropping is one outage).
+  The heartbeat's stored JSON remembers the outage's start and the announcement across restarts. A missing field restores
+  normal polling and counting. Explicit recovery or a lifting canary rearms the notice without sending a recovery event.
   `feed_secret_missing` is announced at once without counting (and sets the show's
   `status.secret_missing` until a check succeeds, so a client can say "follow it again by its address";
   server#219); once announced, a later `gone` or lost secret (each stops the feed for good) is announced
@@ -4975,10 +5500,13 @@ every session. CLAUDE.md keeps a one-line index of these topics.
 - **Folder permissions (server#368, `internal/fsaccess`, `docker-entrypoint.sh`)**: a folder the server's
   user may not use is said once, the same way everywhere: the path, the user the server runs as
   (`fsaccess.User`, "uid:gid"; none on Windows), the folder's owner (`syscall.Stat_t`, unix only) and the
-  fix (`fsaccess.Hint`: in a container `PUID`/`PGID` set to the owner; never `PUID=0` for a root-owned
+  fix (`fsaccess.Wrap`'s hint: in a container `PUID`/`PGID` set to the owner; never `PUID=0` for a root-owned
   folder, then "make the server's user its owner"; the right owner refused by the mode: "give it access";
-  outside a container: run as the owner). Never classify by `os.ErrPermission` on SQLite's error (its
-  "unable to open database file" wraps none): probe with a file of our own first (`CheckWrite`: create and
+  outside a container: run as the owner). An owner or group of nobody (65534, or NFSv4's unmapped
+  4294967294) is never named as PUID or `user:`: the hint says to check the NFS export's squash settings
+  and ID mapping (after the right-owner and root cases, which name no ID).
+  Never classify by `os.ErrPermission` on SQLite's error (its "unable to open database file" wraps none):
+  probe with a file of our own first (`CheckWrite`: create and
   remove `.audiosilo-write-check-*`, and open each named file that exists read-write). Uses: the launcher
   checks the data folder and `audiosilo.db`, `-wal`, `-shm` before `config.Load` and `store.Open`, and
   words a `config.yaml` it may not read (start-up error "the data folder isn't usable: ..."; a read-only
@@ -5000,22 +5528,38 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   environment, so it can't tell) gets `user: "<owner>"`, not PUID/PGID. A scan stops on a library root
   it can stat but not list (`CheckRead`: unavailable, not an empty library scanned OK); the root's stat, this
   check and discovery's resolve of the root are bounded looks (the probe's time), so a root that stops
-  answering after the availability probe is unavailable too, never a scan worker held. The Docker
-  entrypoint words the same as root (after the chown of `/data`: `find -xdev ... -exec chown -h`, each
-  mount point inside it pruned by name from mountinfo, since a volume or bind mount from the same disk
-  shares the device number `-xdev` reads (server#382), unless it is a regular file: a file mounted there
-  (`/data/config.yaml`) is chowned as before, a socket or device node (`/data/docker.sock`) never is
-  (`-path P ! -type f -prune`); and of `AUDIOSILO_BACKUP_DIR` when absolute and
-  not `/` only the folder and its `audiosilo-*.db` / `.audiosilo-*` files: a backups share may hold
-  other apps' files, so regular files only and `chown -h`, never what a link there points at) and
-  under `--user` (where its fix names compose's `user:`): a write check of the data and backups
-  folders (a `mktemp` file, never a name known ahead; a folder on a read-only mount, by mountinfo's
-  options of the mount holding it or of its filesystem, says so instead of naming owners) and a read
-  check of every other mount (MountHints' rule) as the server's user, warning and carrying on.
-  `usable_path` is what keeps a chown off the container's root however it is spelled (`//`, `/.`, a `..` in the path, a link to it).
-  Every check, `stat` and step on the backups folder is bounded by `timeout 5`, as a dead hard mount can
-  block for minutes (not the data folder's chown, which a large folder may need longer for); a check
-  cut off is said not to have answered, with no owner advice. BusyBox's `timeout`
+  answering after the availability probe is unavailable too, never a scan worker held. The bounded probe also supplies the offline admin library's
+  optional `folder_access` (`server_user` and, when known, `owner`, both UID:GID). The picker and
+  setup preview return it on `folder_unreadable`. Systems without Unix IDs omit it.
+  The Docker entrypoint prepares ownership as root, then runs `audiosilo --data <folder> checkdirs`
+  as the server user. Its data walk prunes nested mount points by their decoded mountinfo names.
+  It descends into btrfs subvolumes within the data tree and chowns writable mounted regular files.
+  Mounted folders, devices and read-only file mounts keep their owners. An explicit absolute
+  `AUDIOSILO_BACKUP_DIR` gets only its own folder and regular `audiosilo-*.db` and `.audiosilo-*`
+  files prepared, each with `chown -h`, and only when no name on its path is a link (`physical`:
+  `cd -P` then `pwd -P` gives the path back; the server's user could leave a link at the folder's
+  name or on its way in `/data` for root to follow). A failed `checkdirs` never ends the start.
+  `usable_path` keeps the ownership pass off the container root and paths with `..`.
+  The command checks both data and the configured backups folder (environment, then YAML, then
+  `<data>/backups`) by creating and removing
+  a private temp file. It opens mounted regular files for reading and lists mounted library folders.
+  Each probe gets five seconds, including the owner lookup. A permission failure uses the same
+  `fsaccess` explanation as startup, including `user:` under an explicit user and read-write mount
+  advice for a read-only filesystem. For a data folder on a network share (`checkdirs.go`
+  `networkFSTypes`: NFS, SMB, CephFS and the network FUSE types, never shfs or mergerfs, which pool
+  local disks; the nearest visible mount by path, no I/O on the share) it prints a local-disk
+  recommendation. A probe timeout reports an unresponsive share. The data folder's own chown and the
+  explicit backups folder's ownership steps are bounded by the shell's five-second timeout. The walk
+  of the data folder's contents (`audiosilo chowndata`, `fsaccess.ChownTree`) has no total limit, as
+  a large folder may need longer, and is skipped when the data folder's own chown timed out. Its own
+  stall watch ends it with status 3 after 30 s without progress (no entry or listing part done: an
+  NFS share answering the folder's stat from its attribute cache while its server is gone; `os.Exit`
+  ends a thread held in a killable NFS wait), and the entrypoint warns with the folder name and
+  starts the server. In each folder the walk changes the entries first, then walks the folders, then
+  looks at the mount points, so a walk ended part-way has done the database and `config.yaml`. A
+  share mounted inside the data folder is looked at last and from its cached attributes
+  (`AT_STATX_DONT_SYNC`; the `fstatat` fallback, where statx is refused, has no such flag), so a dead
+  backups share there is passed over, not a stall. BusyBox's `timeout`
   leaves a watcher behind each command: `reap_watchers` ends them before the hand-over, or each would
   stay a zombie under the server. `scripts/test-entrypoint.sh` (Docker) is its test, not run in CI.
 - **Support card** (`catalog/support.go`, `api/handlers_support.go`, console `features/overview/support-card.tsx`):
@@ -5114,8 +5658,8 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   the single sign-on counts the matches when it links (below); the console's field is People > a
   person > Sign-in, not offered for a household member. A user's **last activity** is
   derived from `MAX(tokens.last_seen)` (bumped by authenticated requests in
-  `ResolveRequest`, at most once a minute per token unless the request's address or
-  app changed: `touchInterval`; a cast token's every `CastTouchInterval`, in milliseconds) - there is no
+  `ResolveRequest`, at most once a minute per token unless the request's address,
+  app or list of content kinds changed: `touchInterval`; a cast token's every `CastTouchInterval`, in milliseconds) - there is no
   `last_login` column; don't add one.
 - **Single sign-on, Sign in with OpenID Connect (server#235, capability `oidc`, `internal/oidc`,
   `auth/identities.go`, `api/handlers_oidc.go`, `0077`)**: config `auth.oidc.*` (`config/oidc.go`,
@@ -5272,7 +5816,10 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   `#oidc=done&flow=<key>` (`main.tsx` strips it before the router, `parseOIDCReturn`; the key goes in the finish), signs a non-admin straight back out, and
   keeps a stored session when the finish signs no admin in; anything else
   lands on `/connect#oidc=<reason>` (off, unavailable, pending, disabled, not_allowed, failed, expired,
-  rate_limited; `connect.js` words each in the six languages). An admin's sign-in calls
+  rate_limited; `connect.js` words each in the six languages), with `&from=web` or `&from=admin` once
+  the flow cookie opened (its sealed `Flow.Return` through `oidcResult`'s enum, never the request's
+  own value; none before that), for the page's sign-in link: `/web/connect` or `/admin/`, and both
+  when `from` is absent or unknown (hrefs are literals, never read from the fragment). An admin's sign-in calls
   `NoteAdminSignIn` like a password one. Audit: `user.oidc_link`, `user.oidc_create`,
   `user.role_sync` (`via` system), `user.oidc_unlink`, `oidc.pending_dismiss`. Admin routes
   (`requireAdmin`): `GET /admin/oidc/status`,
@@ -5346,7 +5893,10 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   event logged with the shift it took; a corrected time past now pulled back with its span, keeping
   its length), `too_old` (older than
   90 days), the fingerprint (only for the exact book path, 10 s), the file remap (fe#188: a `*_file` of the book
-  is its offset now + the seconds in it, clamped to its length; else the sent seconds); then each event in
+  is its offset now + the seconds in it, clamped to its length; one the index holds at length 0 (unsized by the
+  probe) clamped to the next file's start, the last file to the book's length (a book of no known length, or a
+  clamp to 0 at the book's start, which reads as not started: not clamped), never a finish, a span ending in it counting the seconds it reached in that file as listening,
+  server#720; else the sent seconds); then each event in
   corrected-time order: an id already stored for the user is `duplicate` (a replay whose answer was lost: when it
   is the newest link of the device's chain on the row, `span_at` at the row's version equal to its stored `ended_at`
   (a span applied inside the overlap, which keeps the chain's later end: up to 2 s after it; a finish or unfinish:
@@ -5409,7 +5959,13 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   ?6 and the time as ?13) at the row's `updated_at` capped at now (`finishChangeStamp`, the PUT's rule; an undo of a
   row the import had moved on at now, a re-import's too), a move or
   join keeping the newer of the two. Progress reads
-  carry `device_name` and `other_place` (omitempty). The chain lasts across POSTs (server#289, `0062`,
+  carry `device_name` and `other_place` (omitempty), and `last_span` (omitempty, fe#421, `0098`,
+  `ListeningLastSpan`): the listen span that last placed the row as its device sent it, `{ended_at, to_pos}`,
+  its end on that device's own clock (never the batch's clock-corrected time `updated_at` carries) and its place
+  before the file remap, recorded by `writePlace` at the row's version and read only while the row is still at it
+  (a finish or unfinish moves it on); every other writer drops it (`endSpanChain`: a PUT may keep the version),
+  and an Audible account's furthest-only place records none (no device clock dated it).
+  The watches take their own row only when that span ended after their own place and was not remapped. The chain lasts across POSTs (server#289, `0062`,
   `chainOf`): `writePlace` keeps the span's end on the row as `span_at` at its version (`span_version`; a
   finish or unfinish that leaves the row the device's moves it there, never back, and starts one only when it
   is not older than the row's `updated_at` (a save elsewhere since stays newer), a finish with no row starts it,
@@ -5501,8 +6057,9 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   next tick whatever kicks it, and a book a check failed for waits an hour, so it
   can't hold up the books behind it. A kick waits 5 s for the kicks behind it (a
   scan kicks once per book), so a burst is one pass. In mirror mode the first pass after a start
-  (the first with metadata on: no copy loads while it is off) waits for the local copy (`mirrorReady`,
-  at most 10 min, server#282), so a start sends no lookups to the service while the copy loads. The book page's
+  (the first with metadata on: no copy loads while it is off) waits for the local copy
+  (`metamirror.Mirror.Loaded`, at most 10 min, server#282). Coverage and upcoming share this first-load
+  signal. Enabling metadata in settings also kicks the chapter checker. The book page's
   `community_check_failed` says the last check failed. Pause windows for a file run in one
   ffmpeg process (an ffmpeg older than 5.0, whose concat lists take no per-file options, or one
   without the concat demuxer, runs one a window, each within 30 s). They stop four minutes into the five-minute check, including lookup time.
@@ -5792,9 +6349,54 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   account card's Sync row says off, on and when it last synced, paused with the account, or stopped since Audible
   refused the account; a scheduled sync's job reads "Syncing places with Audible", scheduled by the server; a title
   on this server has Don't sync / Sync again (`title-actions.tsx`, `canSync`) and a Not synced badge.
+- **Automatic match on add (server#649, `internal/automatch`, `0099`).**
+  `metadata.auto_match` is live and can be set with `AUDIOSILO_METADATA_AUTO_MATCH`.
+  A new install saves it on. An existing config without the key reads it as off.
+  `automatch.Prime` sets the initial cursor to the highest indexed book id before the scanner
+  starts or when the admin switches on. A restart keeps the cursor. Switching off drops it.
+  Health's bulk match can still match books already present. On add skips ignored books,
+  podcasts and recorded matches. New books with an ASIN or ISBN of their own (an Audiobookshelf
+  `metadata.json`'s included) get a refresh by identifier. A confident refresh records an
+  automatic match. A runtime mismatch stays in Health for review. An unknown identifier leaves
+  the book as indexed and the cursor advances past it. Other new books use the usual match
+  search, a file tag's ASIN or ISBN only as its hint (Tag identifiers are hints: confident only
+  while the title and series agree, and an unknown one still leaves the title search).
+  The job waits for 60 seconds without book changes (up to ten minutes), then for queued
+  and running scans to finish (checked every 30 seconds, with a six-hour limit). Mirror
+  mode waits for its first usable copy, up to ten minutes (`pool.WaitReady`, as chaptercheck
+  and upcoming), then runs anyway. Community metadata must be on.
+  `matchrun.StartAuto` owns the same worker slot and pacing as an admin run through both
+  matching and applying. Only confident proposals apply, under `overwrite`. Edited fields,
+  hand matches and existing covers keep their usual protections. Held proposals leave the
+  run ready for review. Unlink, field Revert and Clear remain the undo actions.
+  A finished batch or an admin stop advances the watermark. A mixed batch checkpoints the
+  identified book ids with it for a separate refresh run. Switching off drops those pending ids.
+  A book whose lookup failed without an outage (or whose apply failed) is kept in `auto_match.failed` and taken again
+  by a later automatic run (due 10, 20, then 30 minutes after each failure, a timer kicks a
+  full batch), three retries at most, then it is left to Health. A batch with no new book
+  (retried books, or the identified half's refresh) uses a try of each book that failed, also
+  when all failed (an outage): a lone one holds no new book back, more back off the hour. An
+  outage over new books uses no try. After an admin's Stop no
+  automatic run starts (the identified half's refresh neither) until the next book change or
+  a restart. After shutdown, startup settles automatic runs as admin ones (matching with
+  books left: interrupted; applying, or every book recorded: ready) and the next batch takes
+  again the books the cursor has not passed. A book belongs to at most one automatic run with
+  something to apply: `catalog.StartAutoMatchRun` skips its unapplied items in older ready
+  automatic runs (detail `retaken`), as only a run the cursor never passed (a restart, a
+  switch-off, an outage) has its books taken again. A metadata outage or failed
+  run backs off for one hour. Moving or rejoining an unmatched book can give it a new id.
+  The admin list adds `auto_match {on, state, pending, retry_at?, retry_reason?}` and automatic
+  runs carry `auto: true`; `state` is `waiting` while books wait for a batch, `idle` while it
+  backs off after an outage or failed run (then `retry_at` is when it ends, `retry_reason` the
+  run's error code, `metadata_unavailable` for an outage, `internal` for the in-memory hour
+  after a batch that erred; Health's card and Settings' row say so) or holds after a Stop.
+  Settings' row summarises the run Health's card would pick among automatic runs (`autoCardRun`).
+  The system audit action is `book.match_auto`, with `run`, `mode`, `books`, `applied` and `held`.
 - **Add from LibriVox (LibriVox L6, `librivox.fetch`, `api/handlers_librivox.go`, `bridge/librivox.go`,
   `catalog/librivox.go`, `meta/librivox.go`)**: an admin adds a LibriVox recording to a books library
-  from the community metadata database (never librivox.org); the Bridge downloads and places it. No
+  from the community metadata database (never librivox.org); the Bridge downloads and places it.
+  The fold queues its accepted recording's details durably. An automatic refresh after a five-second
+  settle takes them even while matching on add is off. A length mismatch stays in Health for review. No
   module, no toggle and no `/server` flag: the routes are admin only (`requireAdmin`: a listener's
   session or key 403; no token, bridge, cast and feed tokens 401) and answer 404 `metadata_off`
   while the lookup is off; the console offers it when the Bridge's `features` list `librivox` (the
@@ -5870,8 +6472,9 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   "done"|"skipped"}}`, ids `catalog.SetupSteps` (`account folder naming metadata reach abs backups bridge
   phone`, v2.7.0: the account first, the phone last); no row = a fresh server, not finished; migration `0053` marks a server with a library or a
   second non-demo, non-member account finished and dismissed. `GET /admin/setup` -> `{state, request:
-  {host, scheme, proxied, peer?, peer_trusted}, config_libraries, mount_hints, printed_password}`: `request` is the direct
-  connection's Host and scheme (the server never trusts X-Forwarded-Host/Proto), `proxied` any forwarding
+  {host, scheme, proxied, peer?, peer_trusted}, config_libraries, mount_hints, printed_password}`: `request` is the
+  request's Host and the scheme the client used (`clientScheme`: the connection's, or https when
+  a trusted proxy reports it, as the links then are), `proxied` any forwarding
   header (`proxied`), `peer` (only when proxied) the connecting address for `trusted_proxies`;
   `config_libraries` the names the config declares (config.yaml); `printed_password` true while the caller
   is the banner's admin and their password was never replaced (by them, another admin or `reset-admin`: `auth.PrintedPassword`); `mount_hints` (only while not finished or
@@ -5941,9 +6544,13 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   start printed beside the password (`auth.RevokeInitialAdminCode`: the one `first_admin` names, so a
   rotated code stays; on an install whose row names none, from before it did, that admin's unlimited,
   never-expiring invite labelled `auth.InitialAdminCodeLabel`; the output says so when there was one; a
-  failure refuses the reset with nothing changed), sets a random password through `auth.SetPassword`
-  (the console's rule: every session, pairing code and remembered browser ends) and prints the password
-  once. On Windows a word of the printed command that isn't plain is written for PowerShell, and the hint
+  failure refuses the reset with nothing changed), sets a random password through `auth.ChangePassword`
+  (the console's rule: every session, pairing code and remembered browser ends), records it in the audit
+  log (`user.password_reset_cli`, via `system`, the username as target, details `sessions_ended` and
+  `auth_code_revoked`; a failed write is a printed warning, the reset stands; server#674) and prints the
+  password once. When the printed code went but setting the password then failed, it records
+  `user.auth_code_revoked_cli` (same via and target, best effort; a failed write is added to the error)
+  before answering with the error, so the revoke leaves a trace (server#681). On Windows a word of the printed command that isn't plain is written for PowerShell, and the hint
   then says so, "(in PowerShell)": single quotes (nothing expands there: a `$` or a `%` in a path stays,
   and a quote inside is doubled, the typographic ones PowerShell reads as one included), a quoted binary
   path behind the call operator `&`, and a word with a comma or an `@` quoted too (PowerShell splits the

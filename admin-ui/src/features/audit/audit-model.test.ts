@@ -128,6 +128,19 @@ describe('audit model', () => {
     ).toEqual([{ label: 'paths', value: 'Fiction: Dune, Kids and 10 more' }]);
   });
 
+  it('names the automatic job and its results', () => {
+    const tr = i18n.getFixedT('en');
+    const event = ev('book.match_auto', { run: 3, mode: 'refresh', books: 4, applied: 3, held: 1 });
+    expect(actionText(event, tr)).toBe('Matched newly added books');
+    expect(detailLines(event, tr, fmt)).toEqual([
+      { label: 'Run', value: '3' },
+      { label: 'Operation', value: 'Refresh matched books' },
+      { label: 'Books', value: '4' },
+      { label: 'Books filled in', value: '3' },
+      { label: 'Held for review', value: '1' },
+    ]);
+  });
+
   it('words a bulk match apply in the console language', () => {
     const tr = i18n.getFixedT('en');
     const e = ev('book.match_apply', { run: 3, books: 412, scope: 'fill' });
@@ -254,6 +267,12 @@ describe('audit model', () => {
     expect(actionText(ev('member.device_revoke', {}), tr)).toBe(
       "Signed out a household member's device",
     );
+    const readerRevoke = ev('member.reader_revoke', { member: 'evie', token_id: 41 });
+    expect(actionText(readerRevoke, tr)).toBe("Ended a household member's e-reader token");
+    expect(detailLines(readerRevoke, tr, fmt)).toEqual([
+      { label: 'Member', value: 'evie' },
+      { label: 'E-reader token', value: '41' },
+    ]);
     const update = ev('user.update', {
       managed_by: 'adam',
       member_kind: 'grownup',
@@ -272,5 +291,69 @@ describe('audit model', () => {
       { label: 'Household members deleted', value: '1' },
       { label: 'Household members kept', value: 'ellis' },
     ]);
+  });
+
+  it('words a one-book edit, a library by name, a LibriVox project and ids ungrouped (server#674)', () => {
+    const tr = i18n.getFixedT('en');
+    expect(actionText(ev('book.bulk_edit', { books: 1, merged: ['J. L. Mullins'] }), tr)).toBe(
+      'Edited a book',
+    );
+    expect(actionText(ev('book.bulk_edit', { books: 2 }), tr)).toBe('Edited several books');
+    const names = { ...fmt, library: (id: number) => (id === 1 ? 'Audiobooks' : undefined) };
+    expect(
+      detailLines(
+        ev('bridge.job', { job: 5963, kind: 'librivox.fetch', library: 1, librivox_id: 5349 }),
+        tr,
+        names,
+      ),
+    ).toEqual([
+      { label: 'Job', value: '5963' },
+      { label: 'Kind', value: tr('bridge.kind.librivox.fetch') },
+      { label: 'Library', value: 'Audiobooks' },
+      { label: 'Recording', value: 'LibriVox project 5349' },
+    ]);
+    // A library the console doesn't have (deleted since) reads as its id; a
+    // share's library is a name already; library_id reads as Library.
+    expect(detailLines(ev('bridge.job', { library_id: 1204 }), tr, names)).toEqual([
+      { label: 'Library', value: '1204' },
+    ]);
+    expect(detailLines(ev('share.grant', { library: 'Kids' }), tr, names)).toEqual([
+      { label: 'Library', value: 'Kids' },
+    ]);
+    // A count is still grouped.
+    expect(detailLines(ev('book.match_apply', { books: 1200 }), tr, names)).toEqual([
+      { label: 'Books', value: '1,200' },
+    ]);
+  });
+
+  it('words a password reset from the command line', () => {
+    const tr = i18n.getFixedT('en');
+    const e = {
+      ...ev('user.password_reset_cli', { sessions_ended: 3, auth_code_revoked: true }),
+      via: 'system' as const,
+      actor_id: null,
+      actor_name: '',
+      target: 'chris',
+    };
+    expect(actionText(e, tr)).toBe('Reset an admin password from the command line');
+    expect(detailLines(e, tr, fmt)).toEqual([
+      { label: 'Sessions signed out', value: '3' },
+      { label: 'Printed auth code ended', value: 'yes' },
+    ]);
+  });
+
+  it('words a printed auth code ended by a command-line reset that set no password', () => {
+    const tr = i18n.getFixedT('en');
+    const e = {
+      ...ev('user.auth_code_revoked_cli', {}),
+      via: 'system' as const,
+      actor_id: null,
+      actor_name: '',
+      target: 'chris',
+    };
+    expect(actionText(e, tr)).toBe(
+      "Ended the printed auth code from the command line (the new password wasn't set)",
+    );
+    expect(detailLines(e, tr, fmt)).toEqual([]);
   });
 });

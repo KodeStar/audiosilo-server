@@ -10,14 +10,19 @@
 // off) and a retry on the next start.
 //
 // Integrity: downloads are HTTPS-only from pinned, reputable hosts (GitHub release
-// assets from BtbN's FFmpeg-Builds for Linux/Windows; evermeet.cx for macOS), and
-// every downloaded binary is sanity-checked by running `-version` before it's
-// adopted. Pinning per-asset sha256 is a sensible future hardening step.
+// assets from BtbN's FFmpeg-Builds for Linux/Windows; Martin Riedl's build server
+// for macOS, one pinned release build per architecture whose zips are checked
+// against pinned SHA-256 sums), and every downloaded binary is sanity-checked by
+// running `-version` before it's adopted. BtbN's assets are rebuilt in place at
+// each point release, so they carry no pin.
 package toolfetch
 
 import (
 	"archive/zip"
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -37,12 +42,16 @@ const maxToolBytes = 300 << 20 // 300 MiB
 
 // spec describes where this platform's tools come from. Either combinedURL (one
 // archive holding bin/ffmpeg + bin/ffprobe, BtbN) or the separate per-tool zips
-// (evermeet) are set.
+// (macOS) are set.
 type spec struct {
 	combinedURL  string
 	combinedKind string // "tar.xz" | "zip"
 	ffmpegURL    string // separate per-tool zips (each holds the bare binary)
 	ffprobeURL   string
+	// ffmpegSHA256 and ffprobeSHA256 pin the per-tool zips (hex SHA-256 of the
+	// download): a zip that differs is refused before anything is extracted.
+	ffmpegSHA256  string
+	ffprobeSHA256 string
 	// masterURL is BtbN's master build of the same platform, fetched only when
 	// combinedURL is gone (errAssetGone: BtbN dropped the pinned branch) and no
 	// tools are cached: working tools, with the in-process probe off.
@@ -89,15 +98,34 @@ func specFor(goos, goarch string) (spec, bool) {
 		return btbnSpec("win64", "zip"), true
 	case "windows/arm64":
 		return btbnSpec("winarm64", "zip"), true
-	case "darwin/amd64", "darwin/arm64":
-		// evermeet ships x86_64 only; on Apple Silicon it runs under Rosetta 2,
-		// which is fine to exec from an arm64 server.
-		return spec{
-			ffmpegURL:  "https://evermeet.cx/ffmpeg/getrelease/ffmpeg/zip",
-			ffprobeURL: "https://evermeet.cx/ffmpeg/getrelease/ffprobe/zip",
-		}, true
+	case "darwin/amd64":
+		return macSpec("amd64/1783018342_8.1.2",
+			"a52ef43883f44c219766d4b3bdde4e635b35465d0b704c01c3a0566b59775df9",
+			"5408ca588c8c72b0dde3afe676d0a7acf25ef97e55ae6eba5c7bede1cda42695"), true
+	case "darwin/arm64":
+		return macSpec("arm64/1783011502_8.1.2",
+			"ef1aa60006c7b77ce170c1608c08d8e4ba1c30c5746f2ac986ded932d0ac2c3c",
+			"c39787f4af7a3932502d2d48db6f6feaaa836b48a73ef78c32cc3285df61dfaf"), true
 	}
 	return spec{}, false
+}
+
+// macBuilds is Martin Riedl's build server's macOS downloads (evermeet.cx, the
+// source before it, answers its download API with HTTP 410 since late 2026:
+// server#622).
+const macBuilds = "https://ffmpeg.martin-riedl.de/download/macos/"
+
+// macSpec is the download spec of one pinned macOS release build, build being
+// "<arch>/<build id>_<version>" under macBuilds: a native build per
+// architecture, of the release branch the in-process probe knows (btbnBranch's,
+// so a Mac's probe is on as Linux's and Windows' are), each tool a zip holding
+// the bare binary, pinned by its SHA-256. A new pin moves the build and both
+// sums together (the server publishes `<zip>.sha256` beside each).
+func macSpec(build, ffmpegSHA256, ffprobeSHA256 string) spec {
+	return spec{
+		ffmpegURL: macBuilds + build + "/ffmpeg.zip", ffmpegSHA256: ffmpegSHA256,
+		ffprobeURL: macBuilds + build + "/ffprobe.zip", ffprobeSHA256: ffprobeSHA256,
+	}
 }
 
 // binName is the on-disk tool filename for this OS (ffmpeg / ffmpeg.exe).
@@ -333,14 +361,14 @@ func download(ctx context.Context, s spec, dir string) error {
 	defer func() { _ = os.RemoveAll(tmp) }()
 
 	if s.combinedURL != "" {
-		if err := fetchArchive(ctx, s.combinedURL, s.combinedKind, tmp); err != nil {
+		if err := fetchArchive(ctx, s.combinedURL, s.combinedKind, "", tmp); err != nil {
 			return err
 		}
 	} else {
-		if err := fetchArchive(ctx, s.ffmpegURL, "zip", tmp); err != nil {
+		if err := fetchArchive(ctx, s.ffmpegURL, "zip", s.ffmpegSHA256, tmp); err != nil {
 			return err
 		}
-		if err := fetchArchive(ctx, s.ffprobeURL, "zip", tmp); err != nil {
+		if err := fetchArchive(ctx, s.ffprobeURL, "zip", s.ffprobeSHA256, tmp); err != nil {
 			return err
 		}
 	}
@@ -369,12 +397,14 @@ func download(ctx context.Context, s spec, dir string) error {
 
 // fetchArchive downloads url and extracts it into destDir. tar.xz is handled by
 // shelling out to the system tar (present on Linux/macOS); zip uses the stdlib.
-func fetchArchive(ctx context.Context, url, kind, destDir string) error {
+// A zip whose SHA-256 isn't wantSHA256 (hex; "" checks nothing) is refused
+// before anything is extracted; only the per-tool zips carry a pin.
+func fetchArchive(ctx context.Context, url, kind, wantSHA256, destDir string) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return err
 	}
-	client := &http.Client{Timeout: 5 * time.Minute}
+	client := &http.Client{Timeout: 5 * time.Minute, CheckRedirect: httpsRedirectsOnly}
 	resp, err := client.Do(req)
 	if err != nil {
 		return err
@@ -406,15 +436,29 @@ func fetchArchive(ctx context.Context, url, kind, destDir string) error {
 		}
 		return nil
 	case "zip":
-		return extractZip(resp.Body, destDir)
+		return extractZip(resp.Body, wantSHA256, destDir)
 	default:
 		return fmt.Errorf("unknown archive kind %q", kind)
 	}
 }
 
+// httpsRedirectsOnly is the download client's redirect policy: the default cap
+// of 10, and never a hop to anything but https, so a pinned https URL can't be
+// sent to plain http (a BtbN asset carries no checksum).
+func httpsRedirectsOnly(req *http.Request, via []*http.Request) error {
+	if req.URL.Scheme != "https" {
+		return fmt.Errorf("redirect to %s refused: not https", req.URL.Redacted())
+	}
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	return nil
+}
+
 // extractZip writes only the ffmpeg/ffprobe binaries from a zip stream into
-// destDir (basename only - avoids zip-slip and skips the rest of the archive).
-func extractZip(r io.Reader, destDir string) error {
+// destDir (basename only - avoids zip-slip and skips the rest of the archive),
+// once the whole zip's SHA-256 is wantSHA256 (hex; "" checks nothing).
+func extractZip(r io.Reader, wantSHA256, destDir string) error {
 	buf, err := io.ReadAll(io.LimitReader(r, maxToolBytes+1))
 	if err != nil {
 		return err
@@ -422,7 +466,12 @@ func extractZip(r io.Reader, destDir string) error {
 	if int64(len(buf)) > maxToolBytes {
 		return fmt.Errorf("zip exceeds %d bytes", maxToolBytes)
 	}
-	zr, err := zip.NewReader(strings.NewReader(string(buf)), int64(len(buf)))
+	if wantSHA256 != "" {
+		if sum := sha256.Sum256(buf); hex.EncodeToString(sum[:]) != wantSHA256 {
+			return fmt.Errorf("zip checksum %x does not match the pinned %s", sum, wantSHA256)
+		}
+	}
+	zr, err := zip.NewReader(bytes.NewReader(buf), int64(len(buf)))
 	if err != nil {
 		return err
 	}
