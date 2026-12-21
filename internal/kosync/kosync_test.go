@@ -61,13 +61,15 @@ type env struct {
 	openErr   error
 	onOpen    func() // run as the ebook is opened, when set
 	fraction  bool
+	ahead     time.Duration // how far the server's clock has been moved on (wait)
 }
 
 func newEnv(t *testing.T) *env {
 	t.Helper()
 	ctx := context.Background()
 	db := storetest.Open(t)
-	e := &env{db: db, cat: catalog.New(db, time.Now), fraction: true}
+	e := &env{db: db, fraction: true}
+	e.cat = catalog.New(db, e.now)
 	root := t.TempDir()
 	epub, err := os.ReadFile(filepath.Join("..", "epubpos", "testdata", "pg84.epub"))
 	if err != nil {
@@ -142,6 +144,11 @@ func newEnv(t *testing.T) *env {
 	return e
 }
 
+// now is the server's clock; wait moves it on.
+func (e *env) now() time.Time { return time.Now().Add(e.ahead) }
+
+func (e *env) wait(d time.Duration) { e.ahead += d }
+
 func (e *env) reader(user, token int64) Reader {
 	return Reader{Caller: catalog.Caller{ID: user}, TokenID: token, TokenName: "Kobo"}
 }
@@ -193,6 +200,18 @@ func (e *env) webSave(t *testing.T, cfi string, pct float64, base int64) {
 		Ref: catalog.Ref{LibraryID: e.lib, Path: "A/Book"}, CFI: cfi, Progression: pct, DeviceID: "audiosilo-web-reader",
 		DeviceName: "Firefox", UpdatedAt: time.Now().UTC().Format(time.RFC3339Nano), BaseVersion: &base}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// phoneSave saves cfiParis for ann from her phone, dated at by the phone's clock,
+// on version base, and fails unless the place is then the phone's.
+func (e *env) phoneSave(t *testing.T, at time.Time, pct float64, base int64) {
+	t.Helper()
+	kept, _, err := e.cat.SaveReadingProgress(t.Context(), e.ann, catalog.ReadingSave{
+		Ref: catalog.Ref{LibraryID: e.lib, Path: "A/Book"}, CFI: cfiParis, Progression: pct, DeviceID: "phone",
+		UpdatedAt: at.UTC().Format(time.RFC3339Nano), BaseVersion: &base})
+	if err != nil || kept.DeviceID != "phone" || kept.Progression != pct {
+		t.Fatalf("the phone's save: %+v %v", kept, err)
 	}
 }
 
@@ -252,45 +271,152 @@ func TestPushPull(t *testing.T) {
 // A place saved over KOReader's push by a device whose clock is slow
 // (server#746) is answered as later than that push, not at that device's time:
 // KOReader would take it for older than its own last page turn, stay where it
-// is, and replace it with its next push. One dated later keeps its own time, as
-// does one a push since did not replace.
+// is, and replace it with its next push. One dated later keeps its own time.
 func TestPullTimeIsAfterTheReplacedPush(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
-	save := func(at time.Time, pct float64, base int64) {
-		t.Helper()
-		kept, _, err := e.cat.SaveReadingProgress(t.Context(), e.ann, catalog.ReadingSave{
-			Ref: catalog.Ref{LibraryID: e.lib, Path: "A/Book"}, CFI: cfiParis, Progression: pct, DeviceID: "phone",
-			UpdatedAt: at.UTC().Format(time.RFC3339Nano), BaseVersion: &base})
-		if err != nil || kept.DeviceID != "phone" || kept.Progression != pct {
-			t.Fatalf("the phone's save: %+v %v", kept, err)
-		}
-	}
 	if !e.push(t, e.annReader(), doc, xEvils, 0.4) {
 		t.Fatal("setup push not stored")
 	}
 	pushed := unixOf(e.row(t).UpdatedAt)
 	slow := time.Now().Add(-10 * time.Minute)
-	save(slow, 0.52, 1)
+	e.phoneSave(t, slow, 0.52, 1)
 	for range 2 { // seen or not
 		if p := e.pull(t, e.annReader(), doc); p == nil || p.Progress != xParis || p.Timestamp != pushed+1 {
 			t.Fatalf("pull = %+v, want %s just after the push at %d", p, xParis, pushed)
 		}
 	}
-	// A push that was not kept came after the place: the row's own time.
-	if e.push(t, e.annReader(), doc, xForeign, 0.1) {
-		t.Fatal("a push that converts to nothing was stored")
-	}
-	if p := e.pull(t, e.annReader(), doc); p == nil || p.Timestamp != slow.Unix() {
-		t.Fatalf("after a push not kept: %+v, want %d", p, slow.Unix())
-	}
 	ahead := time.Now().Add(2 * time.Minute)
 	if !e.push(t, e.annReader(), doc, xEvils, 0.4) {
 		t.Fatal("the push after the pull was not stored")
 	}
-	save(ahead, 0.53, 3)
+	e.phoneSave(t, ahead, 0.53, 3)
 	if p := e.pull(t, e.annReader(), doc); p == nil || p.Timestamp != ahead.Unix() {
 		t.Fatalf("a place dated later: %+v, want %d", p, ahead.Unix())
+	}
+}
+
+// KOReader awake on its page while the phone reads on from there: going to sleep,
+// KOReader pushes that page again, which is refused, then pulls as it wakes. The
+// answer must still be later than KOReader's last page turn, whatever the phone's
+// clock says, or KOReader stays where it is and its next push replaces the
+// phone's place, which the pull marked as seen. Having gone there, it may turn
+// back on purpose.
+func TestPullAfterARefusedOldPage(t *testing.T) {
+	t.Parallel()
+	for _, skew := range []time.Duration{0, -3 * time.Minute, -10 * time.Minute} {
+		t.Run(skew.String(), func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t)
+			turned := e.now().Unix() // KOReader's last page turn
+			e.wait(14 * time.Second)
+			if !e.push(t, e.annReader(), doc, xEvils, 0.4) {
+				t.Fatal("setup push not stored")
+			}
+			e.wait(14 * time.Second)
+			saved := e.now().Add(skew)
+			e.phoneSave(t, saved, 0.52, 1)
+			for range 2 { // asleep twice, the first wake offline
+				e.wait(25 * time.Second)
+				if e.push(t, e.annReader(), doc, xEvils, 0.4) {
+					t.Fatal("KOReader's old page replaced the phone's place")
+				}
+			}
+			e.wait(4 * time.Second)
+			p := e.pull(t, e.annReader(), doc)
+			if p == nil || p.Progress != xParis || p.DeviceID != "phone" {
+				t.Fatalf("pull = %+v, want the phone's place %s", p, xParis)
+			}
+			if p.Timestamp <= turned {
+				t.Fatalf("the place is dated %d, KOReader turned its page at %d: it would not go there", p.Timestamp, turned)
+			}
+			if skew == 0 && p.Timestamp != saved.Unix() {
+				t.Fatalf("the place is dated %d, want its own time %d", p.Timestamp, saved.Unix())
+			}
+			if r := e.place(t); r.DeviceID != "phone" || r.Version != 2 {
+				t.Fatalf("after the wake: %+v", r)
+			}
+			e.wait(time.Minute)
+			if !e.push(t, e.annReader(), doc, xBefore, 0.2) {
+				t.Fatal("turning back from the place it was shown was not stored")
+			}
+			if p := e.pull(t, e.annReader(), doc); p == nil || p.Progress != xBefore || p.Device != "Kobo Clara" || p.DeviceID != "KOBO1" {
+				t.Fatalf("KOReader's own place = %+v", p)
+			}
+		})
+	}
+}
+
+// A page KOReader turned to after the phone's place keeps it there, as with a
+// right clock: a refused push does not move the time answered on to itself.
+func TestPullTimeNotAfterARefusedPush(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	if !e.push(t, e.annReader(), doc, xEvils, 0.4) {
+		t.Fatal("setup push not stored")
+	}
+	e.phoneSave(t, e.now().Add(-10*time.Minute), 0.52, 1)
+	e.wait(time.Minute)
+	turned := e.now().Unix()
+	if e.push(t, e.annReader(), doc, xEarlier, 0.41) {
+		t.Fatal("a page behind the phone's unseen place was stored")
+	}
+	if p := e.pull(t, e.annReader(), doc); p == nil || p.Progress != xParis || p.Timestamp > turned {
+		t.Fatalf("pull = %+v, want a time before the page turn at %d", p, turned)
+	}
+}
+
+// The push a place is dated after is one of the same token and the same copy:
+// another reader's, another copy's, and another person's count for nothing, and a
+// push they had refused leaves the first one's row as it was.
+func TestPullTimeIsPerCopyAndToken(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	res, err := e.db.ExecContext(t.Context(),
+		`INSERT INTO tokens(user_id, token_hash, kind, device_name, created_at) VALUES(?, 'h3', 'reader', 'Boox', 't')`, e.ann)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, _ := res.LastInsertId()
+	second := e.reader(e.ann, token)
+	bob := Reader{Caller: catalog.Caller{ID: e.bob, Admin: true}, TokenID: e.bobReader, TokenName: "Boox"}
+	if !e.push(t, e.annReader(), doc, xEvils, 0.4) {
+		t.Fatal("setup push not stored")
+	}
+	pushed, slow := unixOf(e.row(t).UpdatedAt), e.now().Add(-10*time.Minute)
+	e.phoneSave(t, slow, 0.52, 1)
+	e.wait(time.Minute)
+	if e.push(t, second, doc, xEvils, 0.4) || e.push(t, e.annReader(), otherDoc, xEvils, 0.4) {
+		t.Fatal("a push behind the phone's unseen place was stored")
+	}
+	if p := e.pull(t, second, doc); p == nil || p.Timestamp != slow.Unix() {
+		t.Fatalf("the second token pulled %+v, want the place's own time %d", p, slow.Unix())
+	}
+	if !e.push(t, bob, doc, xBefore, 0.2) {
+		t.Fatal("bob's own first push was not stored")
+	}
+	if p := e.pull(t, bob, doc); p == nil || p.Progress != xBefore || p.DeviceID != "KOBO1" {
+		t.Fatalf("bob pulled %+v, want his own place", p)
+	}
+	if row := e.row(t); row == nil || row.Document != doc || row.WroteVersion != 1 || row.Progress != xEvils {
+		t.Fatalf("the first token's row: %+v, want its kept push", row)
+	}
+	if p := e.pull(t, e.annReader(), doc); p == nil || p.Progress != xParis || p.Timestamp != pushed+1 {
+		t.Fatalf("the first token pulled %+v, want just after its push at %d", p, pushed)
+	}
+
+	// The old copy's kept push, then the current copy on the same token.
+	e = newEnv(t)
+	if !e.push(t, e.annReader(), otherDoc, xEvils, 0.4) {
+		t.Fatal("setup: the old copy's push was not stored")
+	}
+	slow = e.now().Add(-10 * time.Minute)
+	e.phoneSave(t, slow, 0.52, 1)
+	if e.push(t, e.annReader(), doc, xEvils, 0.4) {
+		t.Fatal("the current copy replaced a place it never saw")
+	}
+	if p := e.pull(t, e.annReader(), doc); p == nil || p.Timestamp != slow.Unix() {
+		t.Fatalf("the current copy pulled %+v, want the place's own time %d", p, slow.Unix())
 	}
 }
 
@@ -544,10 +670,11 @@ func TestPushFallbacks(t *testing.T) {
 	if r := e.place(t); r.CFI != cfiSpineX || r.Progression != 0.3 {
 		t.Fatalf("after the foreign push %+v", r)
 	}
-	// The pull answers the stored place, not the foreign XPointer: the row's
-	// push stored no version.
-	if p := e.pull(t, e.annReader(), doc); p != nil && p.Progress == xForeign {
-		t.Fatalf("pull echoed an XPointer that was never the place: %+v", p)
+	// The pull still echoes KOReader's own place, as its own (KOReader then stays
+	// where it is), never the foreign XPointer.
+	if p := e.pull(t, e.annReader(), doc); p == nil || p.Progress != xSpineOf || p.Percentage != 0.3 ||
+		p.Device != "Kobo Clara" || p.DeviceID != "KOBO1" || p.Timestamp != unixOf(e.place(t).UpdatedAt) {
+		t.Fatalf("after a push that was never the place, the pull = %+v", p)
 	}
 	// An ebook that can't be opened: the push stores nothing, still 200.
 	e.openErr = errors.New("share gone")

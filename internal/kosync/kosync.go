@@ -180,8 +180,8 @@ func (s *Service) ebook(ctx context.Context, lib *catalog.Library, b *catalog.Bo
 // Push stores KOReader's push for who and reports whether the place was
 // stored. An unknown document, or one outside who's scope, stores nothing. The
 // XPointer converts to its exact CFI, else the start of its spine item, else to
-// nothing (reading_progress untouched); the token's row keeps the push either
-// way (catalog.SaveKosyncPush). A push from a superseded copy (its document is
+// nothing (reading_progress untouched); the token's row keeps the push when it
+// was stored (catalog.SaveKosyncPush). A push from a superseded copy (its document is
 // not the file the book has now) converts the same way, its place in the
 // chapter not to be relied on, so it is saved as such (KosyncPush.Superseded).
 func (s *Service) Push(ctx context.Context, who Reader, in Push) (bool, error) {
@@ -210,7 +210,8 @@ func (s *Service) Push(ctx context.Context, who Reader, in Push) (bool, error) {
 // seen version is then the place's (its next push's base). KOReader takes a
 // place no later than its own last page turn for an old one (by default it
 // doesn't go there), so the time answered is the row's, or just after the
-// token's last kept push when that is later (afterPush).
+// token's last kept push in this copy when that is later (afterPush), a push
+// of the same copy refused since included.
 //
 // A superseded document (KOReader opened a copy of the ebook made again since)
 // is only ever given its own copy's words, a push echoed. Anything converted
@@ -270,20 +271,24 @@ func (s *Service) Pull(ctx context.Context, who Reader, document string) (*Place
 	if err != nil {
 		return nil, err
 	}
-	place.Timestamp = max(place.Timestamp, afterPush(row, r.Version))
+	place.Timestamp = max(place.Timestamp, afterPush(row, r.Version, document))
 	if err := s.markSeen(ctx, who, ref, document, r.Version, row); err != nil {
 		return nil, err
 	}
 	return place, nil
 }
 
-// afterPush is a Unix time just after the push the token's row (nil for none)
-// holds, when the place at version replaced it, else 0. The place was then
-// saved after that push, though its updated_at, the saving device's own time,
-// may say before (a slow clock: ResolvePlace applies a save that saw the row
-// whatever its time).
-func afterPush(row *catalog.KosyncPlace, version int64) int64 {
-	if row == nil || row.WroteVersion == 0 || row.WroteVersion >= version {
+// afterPush is a Unix time just after the kept push the token's row (nil for
+// none) holds for document, when the place at version replaced it, else 0. The
+// place was then saved after that push, though its updated_at, the saving
+// device's own time, may say before (a slow clock: ResolvePlace applies a save
+// that saw the row whatever its time). A push refused since leaves the row's
+// kept push (catalog.SaveKosyncPush): KOReader re-pushes its page as it goes to
+// sleep, and the place must still be newer than that page when it wakes. A page
+// turned after the kept push stays later than this time, as it would be than
+// the place's own time with a right clock.
+func afterPush(row *catalog.KosyncPlace, version int64, document string) int64 {
+	if row == nil || row.Document != document || row.WroteVersion == 0 || row.WroteVersion >= version {
 		return 0
 	}
 	return unixOf(row.UpdatedAt) + 1

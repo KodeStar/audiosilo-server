@@ -14,7 +14,7 @@ import (
 // KOReader sync (v2.8.0 B1, server#234, migration 0103): a KOReader device's
 // place in a book's ebook is the same reading_progress row the AudioSilo reader
 // keeps, saved through ResolvePlace (saveReadingTx). Beside it, kosync_places
-// remembers per reader token and book what that token last pushed (KOReader's
+// remembers per reader token and book the last push of that token it kept (KOReader's
 // own XPointer, verbatim, so a pull can echo it) and the reading_progress
 // version it last saw or wrote (the push's base, so a stale offline push
 // diverges and the further place is kept). The api's internal/kosync drives it;
@@ -25,15 +25,16 @@ type KosyncPlace struct {
 	TokenID int64
 	Ref
 	// Document is the copy of the ebook (KOReader's id of the file) the row is
-	// about: the one last pulled, or pushed (a push not kept never takes the row
-	// from another copy). Progress and both versions are that copy's alone.
+	// about: the one last pulled, or pushed and kept (a push not kept leaves the
+	// row as it is). Progress and both versions are that copy's alone.
 	Document   string
 	Device     string
 	DeviceID   string // KOReader's own id, without KoreaderDevicePrefix
 	Progress   string
 	Percentage float64
-	// WroteVersion is the reading_progress version the token's last push
-	// stored, 0 when that push was not kept.
+	// WroteVersion is the reading_progress version the token's last kept push
+	// stored (0 for none, or a pull in another copy since). Progress,
+	// Percentage, Device and UpdatedAt are that push's.
 	WroteVersion int64
 	// SeenVersion is the version the token last pulled or wrote in Document:
 	// that copy's next push's base (another copy's is 0, SaveKosyncPush).
@@ -116,12 +117,13 @@ type KosyncPush struct {
 // been seen in the other. Without a CFI (an XPointer from another file, a DOM
 // the converter can't follow) reading_progress is left alone.
 //
-// Either way the token's row then holds the push verbatim, WroteVersion the
-// version stored if the push was kept (else 0), and SeenVersion that version
-// when kept (else unchanged: KOReader never reads a push's answer, so a place it
-// was not told about is not one it saw). Except a push not kept over a row about
-// another Document, which is left as it is: nothing of that push is read again
-// (no echo, no base), and the other copy still needs the version it saw.
+// A kept push then makes the token's row this copy's: the push verbatim, and
+// WroteVersion and SeenVersion the version it stored. A push not kept leaves the
+// row as it is: KOReader never reads a push's answer, so a place it was not told
+// about is not one it saw (SeenVersion), and the row's kept push is still what a
+// pull is dated after when a slow clock wrote the place over it (kosync's
+// afterPush) and the words echoed while the place is that push. Nothing of the
+// refused push is read again.
 func (c *Catalog) SaveKosyncPush(ctx context.Context, userID int64, in KosyncPush) (bool, error) {
 	var stored bool
 	err := c.db.WithUserStateTx(ctx, "SaveKosyncPush", func(tx *sql.Tx) error {
@@ -140,7 +142,6 @@ func (c *Catalog) SaveKosyncPush(ctx context.Context, userID int64, in KosyncPus
 		if err != nil {
 			return err
 		}
-		var wrote int64
 		if in.CFI != "" && !in.behindInChapter(place, seen) {
 			base := seen
 			kept, _, applied, err := c.saveReadingTx(ctx, tx, userID, ReadingSave{Ref: in.Ref, CFI: in.CFI,
@@ -150,10 +151,10 @@ func (c *Catalog) SaveKosyncPush(ctx context.Context, userID int64, in KosyncPus
 				return err
 			}
 			if applied {
-				wrote, seen, stored = kept.Version, kept.Version, true
+				seen, stored = kept.Version, true
 			}
 		}
-		if !stored && prev != nil && prev.Document != in.Document {
+		if !stored {
 			return nil
 		}
 		_, err = tx.ExecContext(ctx,
@@ -165,7 +166,7 @@ func (c *Catalog) SaveKosyncPush(ctx context.Context, userID int64, in KosyncPus
 			     progress=excluded.progress, percentage=excluded.percentage, wrote_version=excluded.wrote_version,
 			     seen_version=excluded.seen_version, updated_at=excluded.updated_at`,
 			in.TokenID, in.LibraryID, in.Path, in.Document, in.Device, in.DeviceID, in.Progress, in.Percentage,
-			wrote, seen, c.stamp())
+			seen, seen, c.stamp())
 		return err
 	})
 	return stored, err

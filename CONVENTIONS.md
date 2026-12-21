@@ -354,16 +354,18 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   spine item (`epubpos.CFIBefore`) is not saved when its copy never saw that place (as `ResolvePlace` has it:
   no base, or an older one over another device's place), or is superseded and
   another device wrote it (`behindInChapter`, server#748): a place that only resolves to its chapter's start
-  still carries KOReader's own percentage, so the rule would take it for further on. Either way the
-  token's `kosync_places` row keeps KOReader's words (progress, percentage, device); `wrote_version` and
-  `seen_version` advance only when the push was applied (KOReader never reads the PUT's answer), and a push
-  not applied leaves a row about another copy as it is (that copy keeps its base). **A
+  still carries KOReader's own percentage, so the rule would take it for further on. A push
+  applied makes the token's `kosync_places` row this copy's: KOReader's words (progress, percentage, device),
+  `wrote_version` and `seen_version` the version stored. A push not applied leaves the row as it is
+  (KOReader never reads the PUT's answer, so it saw nothing; the row's kept push stays what a pull is dated
+  after, below, and what it echoes). **A
   pull** gives KOReader its own XPointer back while the reading place is still that push (a place row of
   the owner's with that device id, `wrote_version` the place's version and the same document; the id
   without `koreader:`), else the place's CFI converted (exact, else its spine item's start, else its
   progression as a position), else `{}`, never a CFI or an empty progress; its `timestamp` is the row's
-  `updated_at`, or just after the token's last kept push when the place replaced that push but is dated before
-  it (`afterPush`, a slow clock, server#746: KOReader does not go to a place older than its last page turn);
+  `updated_at`, or just after the token's last kept push in the same copy when the place replaced that push but is
+  dated before it (`afterPush`, a slow clock, server#746: KOReader does not go to a place older than its last
+  page turn; KOReader re-pushes its page, refused, as it goes to sleep, so the time must still beat it on wake);
   an answered one then sets the
   token's `seen_version` and `document` (written only on a change; another copy's push in the row is
   dropped). **A superseded copy** (the document is not the partial MD5 of the file just opened,
