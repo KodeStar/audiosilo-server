@@ -652,11 +652,17 @@ func (a *API) StartUpcoming(ctx context.Context) {
 }
 
 // StartPersonPortraits starts the person portraits job (metapeople.Runner.Run)
-// for ctx's lifetime; nothing without metadata.
-func (a *API) StartPersonPortraits(ctx context.Context) {
-	if a.portraits != nil {
-		go a.portraits.Run(ctx)
+// for ctx's lifetime; nothing without metadata. The channel closes once the job
+// has ended, its last batch of reads written (flushLeft): the launcher waits for
+// it before closing the catalog, so that write never meets a closed database.
+func (a *API) StartPersonPortraits(ctx context.Context) <-chan struct{} {
+	done := make(chan struct{})
+	if a.portraits == nil {
+		close(done)
+		return done
 	}
+	go func() { defer close(done); a.portraits.Run(ctx) }()
+	return done
 }
 
 // StartAutoMatch runs automatic matches under the server lifetime. The launcher

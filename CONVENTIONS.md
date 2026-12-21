@@ -1088,7 +1088,8 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   `person_portraits`, Preview)**: the fanart.tv illustrations the community catalogue lists for a person
   (audiosilo-meta schema 15, `model.PersonPortraits`), shown over an author's or narrator's monogram. **The job**
   (`metapeople.Runner`, a `pool.PassRunner` on an hourly tick: daily, and after `OnBookChange` kicks at most hourly
-  (`minGap`); a failed run is due again at the next tick; its first run waits for a mirror's copy): each work the
+  (`minGap`); a failed run is due again at the next tick; its first run waits for a mirror's copy; it runs under the
+  server's lifetime and the launcher joins it before the database closes, so `flushLeft` at a stop is written): each work the
   books are (`catalog.workIDExpr`, `catalog.PersonCredits`) has its people read (`meta.Service.WorkPeople`: works/{id}'s
   authors and every recording's narrators, kept a week in `meta_work_people`, a failed read keeping the stored one);
   each credit is split (`names.Split`) and matched by `names.MatchKey` alone (`match.SeriesKey`: NFKD, letters and numbers, lowercase; no

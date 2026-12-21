@@ -429,7 +429,10 @@ func Run(ctx context.Context, opts Options) (err error) {
 	a.SetRuntime(api.Runtime{FFprobe: ffprobe, Logs: logs, Updates: upd, Backups: backups, Notify: ntf})
 	// Upcoming releases: after SetRuntime, as its announcements go to ntf.
 	a.StartUpcoming(ctx)
-	a.StartPersonPortraits(ctx)
+	// Person portraits: under the server's lifetime, and joined before the
+	// database closes, as a run cut short by the stop still writes what it read.
+	portraitsDone := a.StartPersonPortraits(baseCtx)
+	defer func() { stopBase(); <-portraitsDone }()
 	// The opt-in unknown-ASIN report, after SetMetaMirror (its lookups go to
 	// the local copy in mirror mode).
 	a.StartCoverage(ctx)
