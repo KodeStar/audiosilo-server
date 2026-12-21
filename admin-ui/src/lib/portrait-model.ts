@@ -1,4 +1,4 @@
-import { THUMB_SIZES, type ThumbSize } from '@/api/client';
+import { ApiError, THUMB_SIZES, type ThumbSize } from '@/api/client';
 import type {
   PersonField,
   PersonPortraits,
@@ -70,21 +70,36 @@ export interface LoadedPortrait {
 }
 
 /**
+ * Whether a style's failure says it can't be had (a 4xx: no such portrait, not
+ * a usable image) rather than that this attempt failed (offline, rate limited,
+ * the server or fanart.tv not answering: a 429 or a 5xx).
+ */
+const unavailable = (err: unknown) =>
+  err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 429;
+
+/**
  * The first of `choices` from index `from` that `load` answers, or null when
- * every one fails (the monogram stays). A style that can't be had (the server
- * couldn't fetch it, or it is gone) moves on to the next.
+ * none can be had (the monogram stays). Any failed style moves on to the next,
+ * but when none loads and one failed only for now, the look fails rather than
+ * answering null, so it is asked again (the next mount or focus) instead of
+ * being kept as "no portrait" for the hour. An aborted `signal` (the circle
+ * unmounted) ends it at once.
  */
 export async function firstPortrait(
   choices: readonly PortraitChoice[],
   from: number,
   load: (c: PortraitChoice) => Promise<string>,
+  signal?: AbortSignal,
 ): Promise<LoadedPortrait | null> {
+  let failed: { err: unknown } | undefined;
   for (let at = from; at < choices.length; at++) {
     try {
       return { src: await load(choices[at]), at };
-    } catch {
-      // the next style
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      if (!unavailable(err)) failed ??= { err };
     }
   }
+  if (failed) throw failed.err;
   return null;
 }

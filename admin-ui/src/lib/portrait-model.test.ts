@@ -1,3 +1,4 @@
+import { ApiError } from '@/api/client';
 import type { PersonPortraits } from '@/api/types';
 import {
   findPortraits,
@@ -76,12 +77,35 @@ describe('firstPortrait', () => {
     portraits: { painted: 'p', engraved: 'e', flat: 'f' },
   });
 
-  it('starts from a later style, and is null when none loads', async () => {
+  it('starts from a later style, and is null when none can be had', async () => {
     const load = vi.fn(async (c: { style: string }) => `img:${c.style}`);
     expect(await firstPortrait(choices, 2, load)).toEqual({ src: 'img:flat', at: 2 });
     expect(await firstPortrait(choices, 3, load)).toBeNull();
-    const failing = vi.fn(async () => Promise.reject(new Error('404')));
-    expect(await firstPortrait(choices, 0, failing)).toBeNull();
-    expect(failing).toHaveBeenCalledTimes(3);
+    const gone = vi.fn(async () => Promise.reject(new ApiError(404, 'no such portrait')));
+    expect(await firstPortrait(choices, 0, gone)).toBeNull();
+    expect(gone).toHaveBeenCalledTimes(3);
+  });
+
+  it('fails, rather than answering null, when a style failed only for now', async () => {
+    const busy = new ApiError(502, 'unavailable', 'cover_unavailable');
+    const load = vi.fn(async (c: { style: string }) =>
+      Promise.reject(c.style === 'engraved' ? busy : new ApiError(404, 'no such portrait')),
+    );
+    await expect(firstPortrait(choices, 0, load)).rejects.toBe(busy);
+    expect(load).toHaveBeenCalledTimes(3);
+    const offline = new TypeError('Failed to fetch');
+    await expect(firstPortrait(choices, 0, async () => Promise.reject(offline))).rejects.toBe(
+      offline,
+    );
+  });
+
+  it('stops at once when given up on', async () => {
+    const ctl = new AbortController();
+    const load = vi.fn(async () => {
+      ctl.abort();
+      return Promise.reject(new DOMException('aborted', 'AbortError'));
+    });
+    await expect(firstPortrait(choices, 0, load, ctl.signal)).rejects.toThrow('aborted');
+    expect(load).toHaveBeenCalledTimes(1);
   });
 });
