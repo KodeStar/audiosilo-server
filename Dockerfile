@@ -23,7 +23,8 @@ ARG WEB_PLATFORM=linux/amd64
 FROM --platform=$BUILDPLATFORM node:24-alpine AS admin
 WORKDIR /src/admin-ui
 COPY admin-ui/package.json admin-ui/package-lock.json ./
-RUN npm ci
+# The npm cache is a cache mount (a pure speed-up); node_modules stays in the layer.
+RUN --mount=type=cache,target=/root/.npm npm ci
 COPY admin-ui/ ./
 # vite.config.ts writes to ../internal/web/adminui/dist (embedded by the Go build).
 RUN npm run build
@@ -45,10 +46,15 @@ RUN npm run build
 # step with .goreleaser.yml's audiosilo-linux build (the native tarballs).
 FROM --platform=$BUILDPLATFORM golang:1.26 AS build
 WORKDIR /src
-# Release version stamped into the binary (reported by GET /server, the admin
-# console and the web player). image.yml passes the release tag on a v* tag and
-# dev-<short sha> otherwise (:edge, dispatch); defaults to dev.
-ARG VERSION=dev
+# Modules first, before any ARG: a RUN gets every ARG declared above it as env,
+# so a per-arch or per-run value there would miss this layer's cache. Both legs
+# run on the build platform, so they share this one step, and the modules stay
+# in the layer (no cache mount) so image.yml's gha layer cache restores them.
+# Pin a TAGGED audiosilo-meta in go.mod: the module proxy can't serve an
+# untagged pseudo-version of that 4 GiB repo, so Go clones it with git instead
+# (minutes per build).
+COPY go.mod go.sum ./
+RUN go mod download
 ARG SQLITE_ENGINE=native
 # Target platform for the cross-compile, provided by BuildKit per leg (empty on
 # a legacy single-platform build, where the host defaults apply).
@@ -61,11 +67,15 @@ RUN if [ "$SQLITE_ENGINE" = native ] && [ -n "$TARGETARCH" ] && [ "$TARGETARCH" 
       esac; \
       apt-get update && apt-get install -y --no-install-recommends $pkgs && rm -rf /var/lib/apt/lists/*; \
     fi
-COPY go.mod go.sum ./
-RUN go mod download
 COPY . .
 COPY --from=admin /src/internal/web/adminui/dist ./internal/web/adminui/dist
-RUN set -e; \
+# Release version stamped into the binary (reported by GET /server, the admin
+# console and the web player). image.yml passes the release tag on a v* tag and
+# dev-<short sha> otherwise (:edge, dispatch); defaults to dev. Declared here,
+# just before its one use, as it changes every run. The build cache is a cache
+# mount: a pure speed-up, never part of the image.
+ARG VERSION=dev
+RUN --mount=type=cache,target=/root/.cache/go-build set -e; \
     ldflags="-s -w -X github.com/kodestar/audiosilo-server/internal/api.Version=${VERSION}"; \
     if [ "$SQLITE_ENGINE" = native ]; then \
       cc=gcc; \
