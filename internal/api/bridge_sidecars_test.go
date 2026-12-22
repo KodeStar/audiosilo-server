@@ -1011,6 +1011,46 @@ func TestBridgeBookFactsMatchReadFails(t *testing.T) {
 	}
 }
 
+// The series' matches that can't be read leave the books asked about unknown
+// (never queued, never offered as earlier), as the book's own community answer
+// is then, never a failed estimate.
+func TestBridgeEstimateSeriesMatchReadFails(t *testing.T) {
+	t.Parallel()
+	b := newBridgeEnvOn(t, newMetaEnv(t, true, 0))
+	ctx := context.Background()
+	for _, path := range []string{"Mars/1", "Mars/2"} {
+		bk := catalog.Book{LibraryID: b.lib.ID, RelPath: path, Title: path, Series: "Mars", AddedAt: "2020-01-01"}
+		bk.SeriesIndex = 1
+		if path == "Mars/2" {
+			bk.SeriesIndex = 2
+		}
+		if _, err := b.cat.UpsertBook(ctx, &bk); err != nil {
+			t.Fatal(err)
+		}
+		if err := b.cat.EditBook(ctx, b.lib.ID, path, catalog.BookEdit{
+			Match: &catalog.MatchAnchor{WorkID: "the-martian"}, Source: catalog.SourceCommunity,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b.beatWith(t, true, true, sidecarsEstimates)
+	for _, q := range []string{
+		`ALTER TABLE upcoming_owned RENAME TO upcoming_owned_gone`,
+		`CREATE VIEW upcoming_owned AS SELECT library_id, path, id_key, work_id FROM upcoming_owned_gone`,
+	} {
+		if _, err := b.db.ExecContext(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	resp, est, body := b.estimate(t, b.adminTok, b.lib.ID, "Mars/2")
+	if resp.StatusCode != http.StatusOK || !est.Has.CommunityUnknown || len(est.Earlier) != 0 {
+		t.Fatalf("estimate with the matches unreadable: %d %s", resp.StatusCode, body)
+	}
+	if got, want := seriesStates(est), []string{"Mars/1=unknown", "Mars/2=unknown*"}; !slices.Equal(got, want) {
+		t.Fatalf("series = %v, want %v (%s)", got, want, body)
+	}
+}
+
 // factsWorkID is the work id of the Bridge's book facts for the book at path.
 func (b *bridgeEnv) factsWorkID(t *testing.T, libraryID int64, path string) string {
 	t.Helper()

@@ -430,10 +430,16 @@ func (a *API) estimateSeriesOf(ctx context.Context, book *catalog.Book, out *bri
 		}
 		ids, err := a.coverageBooks(ctx, books)
 		if err != nil {
-			return nil, err
+			// As communityContent: their matches can't be read right now, so
+			// the community can't be asked about them (unknown), never a failed
+			// estimate.
+			if ctx.Err() == nil {
+				a.log.Warn("read the series' matches for the bridge estimate failed", "err", err, "library", book.LibraryID, "path", book.RelPath)
+			}
+			ids = nil
 		}
-		for lo := 0; lo < len(ask); lo += coverageChunk {
-			for j, c := range a.meta.Coverages(ctx, ids[lo:min(lo+coverageChunk, len(ask))]) {
+		for lo := 0; lo < len(ids); lo += coverageChunk {
+			for j, c := range a.meta.Coverages(ctx, ids[lo:min(lo+coverageChunk, len(ids))]) {
 				comm[ask[lo+j]] = community{has: coverageContent(c), known: c.Known}
 			}
 		}
