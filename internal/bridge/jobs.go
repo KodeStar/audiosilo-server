@@ -304,9 +304,17 @@ func (s *Service) flagShareOff(j *Job) {
 // (refusedWhileOpen, its kinds asked in name order so the answer is stable;
 // the refusal is refusedWhileOpen[job.Kind]), nil when none does.
 func (s *Service) blocker(ctx context.Context, q rowQuerier, kind string, libraryID *int64, path *string) (*Job, error) {
-	spec := kinds[kind]
+	return s.refusal(kinds[kind], func(k string) (*Job, error) {
+		return openJob(ctx, q, DedupeKey(k, libraryID, path))
+	})
+}
+
+// refusal is the rule blocker and BlockersFor share, for one book: of its open
+// jobs of the kinds spec's refusedWhileOpen names (open(k), nil for none), the
+// first by kind name that doesn't give way (givesWay), nil when none refuses.
+func (s *Service) refusal(spec kindSpec, open func(kind string) (*Job, error)) (*Job, error) {
 	for _, k := range slices.Sorted(maps.Keys(spec.refusedWhileOpen)) {
-		j, err := openJob(ctx, q, DedupeKey(k, libraryID, path))
+		j, err := open(k)
 		if err != nil {
 			return nil, err
 		}
@@ -2210,29 +2218,31 @@ func (s *Service) OpenJobsFor(ctx context.Context, kind string, libraryID int64,
 
 // BlockersFor is Blocker for many books of one library at once, by path: one
 // read of every refusing kind's dedupe keys for them, after expiring lapsed
-// leases, each book answered by Service.blocker's rule (the first refusing kind
-// by name whose open job doesn't give way). A book nothing refuses a new job of
-// kind for has no entry.
+// leases, each book answered by blocker's rule (refusal). A book nothing
+// refuses a new job of kind for has no entry.
 func (s *Service) BlockersFor(ctx context.Context, kind string, libraryID int64, paths []string) (map[string]*Job, error) {
 	out := make(map[string]*Job, len(paths))
 	spec := kinds[kind]
-	refusing := slices.Sorted(maps.Keys(spec.refusedWhileOpen))
-	if len(paths) == 0 || len(refusing) == 0 {
+	if len(paths) == 0 || len(spec.refusedWhileOpen) == 0 {
 		return out, nil
 	}
 	if err := s.expireDue(ctx); err != nil {
 		return nil, err
 	}
-	jobs, err := s.openJobsKeyed(ctx, bookKeys(refusing, libraryID, paths))
+	jobs, err := s.openJobsKeyed(ctx, bookKeys(slices.Collect(maps.Keys(spec.refusedWhileOpen)), libraryID, paths))
 	if err != nil {
 		return nil, err
 	}
+	open := make(map[string]*Job, len(jobs))
 	for _, j := range jobs {
-		if s.givesWay(spec, j) {
-			continue
-		}
-		if had := out[*j.Path]; had == nil || slices.Index(refusing, j.Kind) < slices.Index(refusing, had.Kind) {
-			out[*j.Path] = j
+		open[DedupeKey(j.Kind, j.LibraryID, j.Path)] = j
+	}
+	for i, p := range paths {
+		j, _ := s.refusal(spec, func(k string) (*Job, error) {
+			return open[DedupeKey(k, &libraryID, &paths[i])], nil
+		})
+		if j != nil {
+			out[p] = j
 		}
 	}
 	return out, nil
