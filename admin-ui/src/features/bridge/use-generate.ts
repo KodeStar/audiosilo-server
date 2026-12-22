@@ -225,9 +225,9 @@ export const GENERATE_SKIPS = ['detect_open', 'contribute_open', 'readalong_open
 export const DESCRIBE_SKIPS = ['generate_open', 'detect_open'] as const;
 
 /**
- * The generate dialog's run: the generate jobs in reading order, then, only
- * when every one of them was queued, the describe jobs, as one outcome (the
- * counts added up, the skips of both).
+ * The generate dialog's run: the generate jobs in reading order, then, unless
+ * one of them failed (a book passed over is no failure), the describe jobs, as
+ * one outcome (the counts added up, the skips of both).
  */
 export async function queueGenerateRun(
   qc: QueryClient,
