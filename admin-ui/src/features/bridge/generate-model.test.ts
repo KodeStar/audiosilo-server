@@ -4,6 +4,7 @@ import type {
   BridgeJob,
   BridgeJobState,
   BridgeStatus,
+  SeriesBook,
   ServerInfo,
 } from '@/api/types';
 import i18n from '@/i18n';
@@ -48,8 +49,15 @@ import {
   latestJobOf,
   parkHint,
   parkKey,
+  defaultSeriesChoice,
+  describeCandidates,
+  describePlan,
   planEstimate,
+  replaceWarning,
   roundEta,
+  seriesChoiceBooks,
+  seriesChoices,
+  seriesSentence,
   seriesBatchOrder,
   settleLimited,
   shareDimensions,
@@ -58,6 +66,7 @@ import {
   stageLabel,
   titleCase,
   type BatchCheck,
+  type SeriesChoice,
   cancelledView,
 } from './generate-model';
 import { skipNotes } from './use-generate';
@@ -509,28 +518,158 @@ describe('the estimate', () => {
         agent_cost_usd: 1.5,
       },
     ];
-    expect(planEstimate(estimate({ earlier }), true)).toEqual({
+    expect(planEstimate(estimate(), earlier)).toEqual({
       books: 3,
       asrHours: 5.5,
       costUsd: 20.5,
     });
     // Left out, the book alone.
-    expect(planEstimate(estimate({ earlier }), false)).toEqual({
+    expect(planEstimate(estimate(), [])).toEqual({
       books: 1,
       asrHours: 2.5,
       costUsd: 16,
     });
     // An ebook needs no transcription; the earlier books' still count.
     expect(
-      planEstimate(estimate({ source: 'ebook', asr_hours: 0, agent_cost_usd: 4, earlier }), true),
+      planEstimate(estimate({ source: 'ebook', asr_hours: 0, agent_cost_usd: 4 }), earlier),
     ).toEqual({ books: 3, asrHours: 3, costUsd: 8.5 });
     // One book with no figure makes the total unknown.
     const unknown = [{ ...earlier[0], asr_hours: 0, agent_cost_usd: null }];
-    expect(planEstimate(estimate({ earlier: unknown }), true)).toEqual({
+    expect(planEstimate(estimate(), unknown)).toEqual({
       books: 2,
       asrHours: null,
       costUsd: null,
     });
+  });
+});
+
+describe('the series in the generate dialog (server#638)', () => {
+  const sb = (index: string, over: Partial<SeriesBook> = {}): SeriesBook => ({
+    library_id: 1,
+    path: `S/${index}`,
+    title: index,
+    series_index: index,
+    asr_hours: 1,
+    agent_cost_usd: 1,
+    state: 'missing',
+    ...over,
+  });
+  const cur = (over: Partial<SeriesBook> = {}) => sb('3', { current: true, ...over });
+  const paths = (books: readonly SeriesBook[]) => books.map((b) => b.path);
+  const sentence = (books: SeriesBook[], choice: SeriesChoice = 'upTo', carryover = false) => {
+    const p = seriesSentence(books, choice, carryover);
+    return strings[p.key].replace(/\{\{(\w+)\}\}/g, (_, k: string) => String(p.values?.[k]));
+  };
+
+  it('offers up to here while an earlier book is missing, the whole series while a later one is, and the book alone beside them', () => {
+    const books = [
+      sb('1', { state: 'done', recaps_from: 'generated' }),
+      sb('2'),
+      cur(),
+      sb('4'),
+      sb('5', { state: 'unknown' }),
+    ];
+    expect(seriesChoices(books)).toEqual(['upTo', 'whole', 'just']);
+    expect(defaultSeriesChoice(books)).toBe('upTo');
+    expect(seriesChoices([sb('2', { state: 'queued' }), cur(), sb('4')])).toEqual([
+      'whole',
+      'just',
+    ]);
+    expect(defaultSeriesChoice([sb('2', { state: 'queued' }), cur(), sb('4')])).toBe('just');
+    expect(seriesChoices([sb('2'), cur()])).toEqual(['upTo', 'just']);
+    // Nothing else missing: no choice at all.
+    expect(
+      seriesChoices([sb('2', { state: 'generating' }), cur(), sb('4', { state: 'done' })]),
+    ).toEqual([]);
+    expect(seriesChoices([])).toEqual([]);
+  });
+
+  it('queues only missing books, around this one, in reading order', () => {
+    const books = [
+      sb('1'),
+      sb('1.5', { state: 'queued', job_id: 4 }),
+      sb('2', { state: 'waiting', job_id: 5 }),
+      sb('2.5', { state: 'unknown' }),
+      sb('2.7', { state: 'done', recaps_from: 'community' }),
+      cur(),
+      sb('4'),
+      sb('5', { state: 'generating', job_id: 6 }),
+      sb('6'),
+    ];
+    const up = seriesChoiceBooks(books, 'upTo');
+    expect([paths(up.before), paths(up.after)]).toEqual([['S/1'], []]);
+    const whole = seriesChoiceBooks(books, 'whole');
+    expect([paths(whole.before), paths(whole.after)]).toEqual([['S/1'], ['S/4', 'S/6']]);
+    const just = seriesChoiceBooks(books, 'just');
+    expect([paths(just.before), paths(just.after)]).toEqual([[], []]);
+  });
+
+  it('says in one sentence what the run builds on, from the nearest book before it', () => {
+    expect(sentence([cur(), sb('4')])).toBe('Book 3 opens the series.');
+    for (const state of ['queued', 'generating', 'waiting'] as const) {
+      expect(sentence([sb('1'), sb('2', { state }), cur()])).toBe(
+        'Book 3 will wait for book 2 and build on it.',
+      );
+    }
+    expect(sentence([sb('2'), cur()], 'upTo')).toBe(
+      'Book 2 goes first; book 3 waits for it and builds on it.',
+    );
+    expect(sentence([sb('2'), cur(), sb('4')], 'whole')).toBe(
+      'Book 2 goes first; book 3 waits for it and builds on it.',
+    );
+    expect(sentence([sb('2'), cur()], 'just')).toBe(
+      "Book 3 starts without book 2, so its recaps won't know what happened there.",
+    );
+    expect(sentence([sb('2', { state: 'done', recaps_from: 'generated' }), cur()])).toBe(
+      'Book 3 builds on book 2.',
+    );
+    // Community recaps only: an opener, unless the Bridge builds on them.
+    const community = [sb('2', { state: 'done', recaps_from: 'community' }), cur()];
+    expect(sentence(community)).toBe(
+      "Book 3 starts fresh: book 2's recaps are the community's, and the Bridge has no notes of it to build on.",
+    );
+    expect(sentence(community, 'upTo', true)).toBe('Book 3 builds on book 2.');
+    expect(sentence([sb('2', { state: 'unknown' }), cur()])).toBe(
+      "Book 2 couldn't be checked, so book 3 may start without it.",
+    );
+  });
+
+  it('offers a description only for books done from recaps generated here, known to have none', () => {
+    const books = [
+      sb('1', { state: 'done', recaps_from: 'generated', description: false }),
+      sb('2', { state: 'done', recaps_from: 'generated', description: true }),
+      sb('2.5', { state: 'done', recaps_from: 'generated' }), // not known
+      sb('2.7', { state: 'done', recaps_from: 'community', description: false }),
+      sb('2.8', { state: 'missing', description: false }),
+      cur({ state: 'done', recaps_from: 'generated', description: false }),
+    ];
+    const e = estimate({
+      can_describe: true,
+      series: { name: 'S', more_before: false, more_after: false, books },
+    });
+    expect(paths(describeCandidates(e))).toEqual(['S/1']);
+    expect(describeCandidates({ ...e, can_describe: false })).toEqual([]);
+    expect(describeCandidates({ ...e, writable: false })).toEqual([]);
+    expect(describeCandidates({ ...e, series: null })).toEqual([]);
+    expect(describePlan(describeCandidates(e))).toEqual([
+      { kind: KIND_DESCRIBE, library_id: 1, path: 'S/1', params: {} },
+    ]);
+  });
+
+  it('warns a run rewrites what the book has, a summary-only recaps.json in words of its own (server#616)', () => {
+    const none = { characters: false, recaps: false, description: false };
+    const has = (local: typeof none, files?: typeof none) =>
+      estimate({ has: { community: none, local, ...(files ? { files } : {}) } });
+    expect(replaceWarning(has(none, none))).toBeUndefined();
+    expect(replaceWarning(has({ ...none, characters: true }))).toBe('bridge.generate.replaces');
+    expect(replaceWarning(has({ ...none, recaps: true }, { ...none, recaps: true }))).toBe(
+      'bridge.generate.replaces',
+    );
+    expect(replaceWarning(has(none, { ...none, recaps: true }))).toBe(
+      'bridge.generate.replacesSummary',
+    );
+    // An older server (no files): has.local alone.
+    expect(replaceWarning(has(none))).toBeUndefined();
   });
 });
 

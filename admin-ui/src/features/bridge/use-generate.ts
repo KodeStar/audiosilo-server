@@ -217,6 +217,29 @@ export async function queueInOrder(
  */
 export const GENERATE_SKIPS = ['detect_open', 'contribute_open', 'readalong_open'] as const;
 
+/**
+ * The refusals a description the generate dialog queues after its runs passes a
+ * book over for: a generate job open for it (it writes one when it finishes),
+ * or its chapters being found (the Bridge holds the book meanwhile).
+ */
+export const DESCRIBE_SKIPS = ['generate_open', 'detect_open'] as const;
+
+/**
+ * The generate dialog's run: the generate jobs in reading order, then, only
+ * when every one of them was queued, the describe jobs, as one outcome (the
+ * counts added up, the skips of both).
+ */
+export async function queueGenerateRun(
+  qc: QueryClient,
+  generate: readonly BridgeJobRequest[],
+  describe: readonly BridgeJobRequest[],
+): Promise<QueueOutcome> {
+  const out = await queueInOrder(qc, generate, { skip: GENERATE_SKIPS });
+  if (out.error !== undefined || !describe.length) return out;
+  const more = await queueInOrder(qc, describe, { skip: DESCRIBE_SKIPS });
+  return { ...more, queued: out.queued + more.queued, skipped: [...out.skipped, ...more.skipped] };
+}
+
 /** How many books a skip note names before it counts the rest. */
 const NAMED = 5;
 

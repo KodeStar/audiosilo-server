@@ -4,6 +4,8 @@ import type {
   BridgeJob,
   BridgeJobRequest,
   BridgeStatus,
+  EarlierBook,
+  SeriesBook,
   ServerInfo,
   SidecarsContributeParams,
   SidecarsCoverage,
@@ -68,6 +70,13 @@ export const FEATURE_READALONG = 'readalong';
  * (Bridge Phase 3d: it writes an EPUB from the transcript too).
  */
 export const FEATURE_READALONG_NARRATION = 'readalong_narration';
+/**
+ * The Bridge builds a book's run on an earlier book's community recaps when it
+ * has no notes of its own of that book (Bridge 21c; its heartbeat flag of the
+ * same name). Without it the next book runs as a series opener, which the
+ * generate dialog says (seriesSentence).
+ */
+export const FEATURE_CARRYOVER_COMMUNITY = 'carryover_community';
 
 /**
  * A read-along's coverage (0 to 1) rounded down to a whole percent, as the
@@ -990,24 +999,161 @@ export function batchPlan<B extends { library_id: number; path: string }>(
 
 /**
  * What the book dialog's plan costs in all: this book (its estimate) and the
- * earlier books it queues first (each costed as audio from its length). A total
- * is null when any book's figure is unknown; `books` counts the runs.
+ * other books it queues with it (each costed as audio from its length). A
+ * total is null when any book's figure is unknown; `books` counts the runs.
  */
 export function planEstimate(
   e: BridgeEstimate,
-  includeEarlier: boolean,
+  others: readonly Pick<EarlierBook, 'asr_hours' | 'agent_cost_usd'>[],
 ): { books: number; asrHours: number | null; costUsd: number | null } {
   const v = estimateView(e);
   let { asrHours, costUsd } = v;
-  const earlier = includeEarlier ? e.earlier : [];
-  for (const b of earlier) {
-    // An earlier book is costed as audio: no transcription figure is no estimate.
+  for (const b of others) {
+    // Another book is costed as audio: no transcription figure is no estimate.
     const asr = amount(b.asr_hours);
     asrHours = asrHours === null || !asr ? null : asrHours + asr;
     const cost = amount(b.agent_cost_usd);
     costUsd = costUsd === null || cost === undefined ? null : costUsd + cost;
   }
-  return { books: earlier.length + 1, asrHours, costUsd };
+  return { books: others.length + 1, asrHours, costUsd };
+}
+
+/**
+ * The generate dialog's choice over the book's series (server#638): the missing
+ * books before it and then it (`upTo`, the default), every missing book of the
+ * list in reading order (`whole`), or the book alone (`just`).
+ */
+export type SeriesChoice = 'upTo' | 'whole' | 'just';
+
+/** The series block's books split around the dialog's book, in reading order. */
+function aroundCurrent(books: readonly SeriesBook[]) {
+  const at = books.findIndex((b) => b.current);
+  return {
+    before: at < 0 ? [] : books.slice(0, at),
+    current: at < 0 ? undefined : books[at],
+    after: at < 0 ? [] : books.slice(at + 1),
+  };
+}
+
+const missing = (b: SeriesBook) => b.state === 'missing';
+
+/**
+ * The choices worth offering, in order: `upTo` while a book before it is
+ * missing, `whole` while one after it is, and `just` beside either; none when
+ * every choice would queue the book alone.
+ */
+export function seriesChoices(books: readonly SeriesBook[]): SeriesChoice[] {
+  const { before, after } = aroundCurrent(books);
+  const out: SeriesChoice[] = [];
+  if (before.some(missing)) out.push('upTo');
+  if (after.some(missing)) out.push('whole');
+  return out.length ? [...out, 'just'] : [];
+}
+
+/** The choice the dialog starts on: `upTo` when offered, else the book alone. */
+export function defaultSeriesChoice(books: readonly SeriesBook[]): SeriesChoice {
+  return seriesChoices(books)[0] === 'upTo' ? 'upTo' : 'just';
+}
+
+/**
+ * The books a choice queues besides the dialog's book, in reading order: only
+ * missing ones (a book done, with an open generate job, or that couldn't be
+ * checked is never queued). The dialog's book goes in its place among them.
+ */
+export function seriesChoiceBooks(
+  books: readonly SeriesBook[],
+  choice: SeriesChoice,
+): { before: SeriesBook[]; after: SeriesBook[] } {
+  const { before, after } = aroundCurrent(books);
+  return {
+    before: choice === 'just' ? [] : before.filter(missing),
+    after: choice === 'whole' ? after.filter(missing) : [],
+  };
+}
+
+/**
+ * The one sentence saying what the run builds on, from the nearest book before
+ * the dialog's book: an open generate job there means it waits for that book
+ * and builds on it; a missing one goes first when the choice queues it, else
+ * the book starts without it; a done one is built on, unless its recaps are
+ * only the community's and the Bridge can't build on those
+ * (FEATURE_CARRYOVER_COMMUNITY, `carryover`): then the book runs as a series
+ * opener; one that couldn't be checked may be missed. No book before it: it
+ * opens the series.
+ */
+export function seriesSentence(
+  books: readonly SeriesBook[],
+  choice: SeriesChoice,
+  carryover: boolean,
+): Phrase {
+  const { before, current } = aroundCurrent(books);
+  const prev = before.at(-1);
+  const values = { book: current?.series_index ?? '', prev: prev?.series_index ?? '' };
+  if (!prev) return { key: 'bridge.generate.series.opens', values };
+  switch (prev.state) {
+    case 'queued':
+    case 'generating':
+    case 'waiting':
+      return { key: 'bridge.generate.series.waits', values };
+    case 'missing':
+      return {
+        key: choice === 'just' ? 'bridge.generate.series.without' : 'bridge.generate.series.first',
+        values,
+      };
+    case 'unknown':
+      return { key: 'bridge.generate.series.unchecked', values };
+    default:
+      return {
+        key:
+          prev.recaps_from === 'community' && !carryover
+            ? 'bridge.generate.series.communityOnly'
+            : 'bridge.generate.series.builds',
+        values,
+      };
+  }
+}
+
+/**
+ * The listed books the dialog may also write a description for (Bridge Phase
+ * 1c, describeOffered's rule per book): the Bridge can describe and write the
+ * library, the book is done from recaps generated here (their notes are what
+ * the description is written from) and is known to have no description, here
+ * or the community's. The dialog's own book is left out: its generate run
+ * writes one.
+ */
+export function describeCandidates(
+  e: Pick<BridgeEstimate, 'can_describe' | 'writable' | 'series'>,
+): SeriesBook[] {
+  if (!e.can_describe || !e.writable || !e.series) return [];
+  return e.series.books.filter(
+    (b) =>
+      !b.current && b.state === 'done' && b.recaps_from === 'generated' && b.description === false,
+  );
+}
+
+/** The describe jobs for books, in their order. */
+export function describePlan(
+  books: readonly { library_id: number; path: string }[],
+): BridgeJobRequest[] {
+  return books.map((b) => ({
+    kind: KIND_DESCRIBE,
+    library_id: b.library_id,
+    path: b.path,
+    params: {},
+  }));
+}
+
+/**
+ * The dialog's warning that a run rewrites files the book has, as a key, or
+ * undefined for none: any generated characters or recaps, and a hand-placed
+ * recaps.json holding only a summary, which has.local doesn't count but
+ * `has.files` does (server#616), in words of its own. From an older server
+ * (no `files`), has.local alone.
+ */
+export function replaceWarning(e: Pick<BridgeEstimate, 'has'>): string | undefined {
+  const { local, files = local } = e.has;
+  if (local.characters || local.recaps || files.characters) return 'bridge.generate.replaces';
+  return files.recaps ? 'bridge.generate.replacesSummary' : undefined;
 }
 
 /**
