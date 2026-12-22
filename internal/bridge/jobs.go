@@ -304,9 +304,17 @@ func (s *Service) flagShareOff(j *Job) {
 // (refusedWhileOpen, its kinds asked in name order so the answer is stable;
 // the refusal is refusedWhileOpen[job.Kind]), nil when none does.
 func (s *Service) blocker(ctx context.Context, q rowQuerier, kind string, libraryID *int64, path *string) (*Job, error) {
-	spec := kinds[kind]
+	return s.refusal(kinds[kind], func(k string) (*Job, error) {
+		return openJob(ctx, q, DedupeKey(k, libraryID, path))
+	})
+}
+
+// refusal is the rule blocker and BlockersFor share, for one book: of its open
+// jobs of the kinds spec's refusedWhileOpen names (open(k), nil for none), the
+// first by kind name that doesn't give way (givesWay), nil when none refuses.
+func (s *Service) refusal(spec kindSpec, open func(kind string) (*Job, error)) (*Job, error) {
 	for _, k := range slices.Sorted(maps.Keys(spec.refusedWhileOpen)) {
-		j, err := openJob(ctx, q, DedupeKey(k, libraryID, path))
+		j, err := open(k)
 		if err != nil {
 			return nil, err
 		}
@@ -2185,6 +2193,97 @@ func (s *Service) OpenJob(ctx context.Context, kind string, libraryID int64, pat
 		return nil, err
 	}
 	return openJob(ctx, s.db, DedupeKey(kind, &libraryID, &path))
+}
+
+// OpenJobsFor is OpenJob for many books of one library at once, by path: one
+// read of their dedupe keys (migration 0047's partial index), after expiring
+// lapsed leases. A book with no open job of kind has no entry.
+func (s *Service) OpenJobsFor(ctx context.Context, kind string, libraryID int64, paths []string) (map[string]*Job, error) {
+	out := make(map[string]*Job, len(paths))
+	if len(paths) == 0 {
+		return out, nil
+	}
+	if err := s.expireDue(ctx); err != nil {
+		return nil, err
+	}
+	jobs, err := s.openJobsKeyed(ctx, bookKeys([]string{kind}, libraryID, paths))
+	if err != nil {
+		return nil, err
+	}
+	for _, j := range jobs {
+		out[*j.Path] = j
+	}
+	return out, nil
+}
+
+// BlockersFor is Blocker for many books of one library at once, by path: one
+// read of every refusing kind's dedupe keys for them, after expiring lapsed
+// leases, each book answered by blocker's rule (refusal). A book nothing
+// refuses a new job of kind for has no entry.
+func (s *Service) BlockersFor(ctx context.Context, kind string, libraryID int64, paths []string) (map[string]*Job, error) {
+	out := make(map[string]*Job, len(paths))
+	spec := kinds[kind]
+	if len(paths) == 0 || len(spec.refusedWhileOpen) == 0 {
+		return out, nil
+	}
+	if err := s.expireDue(ctx); err != nil {
+		return nil, err
+	}
+	jobs, err := s.openJobsKeyed(ctx, bookKeys(slices.Collect(maps.Keys(spec.refusedWhileOpen)), libraryID, paths))
+	if err != nil {
+		return nil, err
+	}
+	open := make(map[string]*Job, len(jobs))
+	for _, j := range jobs {
+		open[DedupeKey(j.Kind, j.LibraryID, j.Path)] = j
+	}
+	for i, p := range paths {
+		j, _ := s.refusal(spec, func(k string) (*Job, error) {
+			return open[DedupeKey(k, &libraryID, &paths[i])], nil
+		})
+		if j != nil {
+			out[p] = j
+		}
+	}
+	return out, nil
+}
+
+// bookKeys is the dedupe key of a job of each kind for each book of one
+// library at paths.
+func bookKeys(kinds []string, libraryID int64, paths []string) []string {
+	keys := make([]string, 0, len(kinds)*len(paths))
+	for _, k := range kinds {
+		for i := range paths {
+			keys = append(keys, DedupeKey(k, &libraryID, &paths[i]))
+		}
+	}
+	return keys
+}
+
+// openJobsKeyed is the open jobs with the dedupe keys keys, one read (migration
+// 0047's partial index), only those for a book (a path).
+func (s *Service) openJobsKeyed(ctx context.Context, keys []string) ([]*Job, error) {
+	list, err := json.Marshal(keys)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT `+jobColumns+jobFrom+`
+		 WHERE j.dedupe_key IN (SELECT value FROM json_each(?)) AND j.state IN `+OpenStatesSQL, string(list))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*Job
+	for rows.Next() {
+		j, err := scanJob(rows)
+		if err != nil {
+			return nil, err
+		}
+		if j.Path != nil {
+			out = append(out, j)
+		}
+	}
+	return out, rows.Err()
 }
 
 // ErrFinished is a cancel for a job that already ended (a 409).

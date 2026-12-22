@@ -2,7 +2,7 @@ import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { keys } from '@/api/hooks';
 import { setToken } from '@/api/token';
-import type { BridgeEstimate, BridgeJob, BridgeStatus } from '@/api/types';
+import type { BridgeEstimate, BridgeJob, BridgeStatus, SeriesBook } from '@/api/types';
 import { mockFetch, type MockRequest, type MockRoute } from '@/test/fetch-mock';
 import { libraries, serverInfo } from '@/test/fixtures';
 import { bookDetail } from '@/test/library-fixtures';
@@ -43,6 +43,7 @@ function estimate(over: Partial<BridgeEstimate> = {}): BridgeEstimate {
     figures: true,
     writable: true,
     can_describe: false,
+    can_carryover: false,
     has: {
       community: { characters: false, recaps: false, description: false },
       local: { characters: false, recaps: false, description: false },
@@ -51,6 +52,24 @@ function estimate(over: Partial<BridgeEstimate> = {}): BridgeEstimate {
     ...over,
   };
 }
+
+/** A book of the estimate's series block, missing unless told otherwise. */
+function seriesBook(index: string, over: Partial<SeriesBook> = {}): SeriesBook {
+  return {
+    library_id: 1,
+    path: `B/${index}`,
+    title: `Book ${index}`,
+    series_index: index,
+    asr_hours: 2,
+    agent_cost_usd: 3,
+    state: 'missing',
+    ...over,
+  };
+}
+
+/** This book in its series block. */
+const thisBook = (over: Partial<SeriesBook> = {}) =>
+  seriesBook('1', { path: BOOK_PATH, title: 'The Way of Kings', current: true, ...over });
 
 function job(over: Partial<BridgeJob> = {}): BridgeJob {
   return {
@@ -225,7 +244,7 @@ describe('generate characters and recaps', () => {
     expect(screen.queryByText(/already has characters and recaps/)).toBeNull();
   });
 
-  it('shows the estimate and queues the earlier books first, then this one', async () => {
+  it('shows the estimate and the series, and queues up to here, the whole series or this book alone', async () => {
     const user = userEvent.setup();
     const calls = mockFetch(
       routes({
@@ -236,16 +255,16 @@ describe('generate characters and recaps', () => {
             ebook: `${BOOK_PATH}/The Way of Kings.epub`,
             asr_hours: 0,
             agent_cost_usd: 4,
-            earlier: [
-              {
-                library_id: 1,
-                path: 'B/Prequel 0',
-                title: 'Prequel',
-                series_index: '0.5',
-                asr_hours: 2,
-                agent_cost_usd: 3,
-              },
-            ],
+            series: {
+              name: 'The Stormlight Archive',
+              more_before: false,
+              more_after: true,
+              books: [
+                seriesBook('0.5', { path: 'B/Prequel 0', title: 'Prequel' }),
+                thisBook(),
+                seriesBook('2', { title: 'Words of Radiance', asr_hours: 3, agent_cost_usd: 5 }),
+              ],
+            },
           }),
         },
         'POST /admin/bridge/jobs': (req) => ({
@@ -264,39 +283,187 @@ describe('generate characters and recaps', () => {
     expect(
       within(dialog).getByText('On this server, and offered to the community metadata'),
     ).toBeInTheDocument();
-    const earlierBox = within(dialog).getByRole('checkbox', {
-      name: /also generate for 1 earlier book in the series first/i,
-    });
-    expect(earlierBox).toBeChecked();
-    expect(within(dialog).getByText('Prequel')).toBeInTheDocument();
+    // The series, each book with its state, this one marked, more after it.
+    const series = within(dialog).getByRole('region', { name: 'Series: The Stormlight Archive' });
+    expect(within(series).getByText('Prequel')).toBeInTheDocument();
+    expect(within(series).getAllByText('Not yet')).toHaveLength(3);
+    expect(within(series).getByText('Later books not shown')).toBeInTheDocument();
+    // Up to here, by default: the earlier book first, said in one sentence.
+    expect(within(series).getByRole('radio', { name: /up to here/i })).toBeChecked();
+    expect(
+      within(series).getByText('Book 0.5 goes first; book 1 waits for it and builds on it.'),
+    ).toBeInTheDocument();
     // The figures quote every run the button queues: the earlier book's audio
     // and both agent runs.
     expect(within(dialog).getByText('About 2h for 2 books')).toBeInTheDocument();
     expect(within(dialog).getByText('About $7.00 for 2 books')).toBeInTheDocument();
-    // This book alone: the ebook needs no transcription.
-    await user.click(earlierBox);
+    // This book alone: the ebook needs no transcription, and it starts without the book before.
+    await user.click(within(series).getByRole('radio', { name: /just this book/i }));
     expect(within(dialog).getByText('None needed')).toBeInTheDocument();
     expect(within(dialog).getByText('About $4.00')).toBeInTheDocument();
-    await user.click(earlierBox);
+    expect(
+      within(series).getByText(
+        "Book 1 starts without book 0.5, so its recaps won't know what happened there.",
+      ),
+    ).toBeInTheDocument();
+    // The whole series: every missing book, in reading order.
+    await user.click(within(series).getByRole('radio', { name: /the whole series/i }));
+    expect(within(dialog).getByText('About 5h for 3 books')).toBeInTheDocument();
+    expect(within(dialog).getByText('About $12.00 for 3 books')).toBeInTheDocument();
     // The card asked for the brief estimate; the dialog for the full one, once.
     expect(estimates(calls, true).length).toBeGreaterThan(0);
     expect(estimates(calls, false)).toHaveLength(1);
 
-    await user.click(within(dialog).getByRole('button', { name: 'Generate for 2 books' }));
-    await waitFor(() => expect(queued(calls)).toHaveLength(2));
+    await user.click(within(dialog).getByRole('button', { name: 'Generate for 3 books' }));
+    await waitFor(() => expect(queued(calls)).toHaveLength(3));
+    const params = { source: 'auto', contribute: 'issue' };
     expect(queued(calls).map((c) => c.body)).toEqual([
-      {
-        kind: 'sidecars.generate',
-        library_id: 1,
-        path: 'B/Prequel 0',
-        params: { source: 'auto', contribute: 'issue' },
+      { kind: 'sidecars.generate', library_id: 1, path: 'B/Prequel 0', params },
+      { kind: 'sidecars.generate', library_id: 1, path: BOOK_PATH, params },
+      { kind: 'sidecars.generate', library_id: 1, path: 'B/2', params },
+    ]);
+  });
+
+  it('never queues a book of the series that is done, open or unchecked, and words what the run builds on', async () => {
+    const user = userEvent.setup();
+    const books = [
+      seriesBook('0.5', { state: 'unknown' }),
+      seriesBook('0.7', { state: 'done', recaps_from: 'generated', description: false }),
+      seriesBook('0.8', { state: 'queued', job_id: 7 }),
+      seriesBook('0.9', { state: 'done', recaps_from: 'community' }),
+      thisBook(),
+    ];
+    const body = estimate({
+      can_describe: true,
+      has: {
+        community: { characters: false, recaps: false, description: false },
+        local: { characters: false, recaps: false, description: false },
+        // A hand-placed recaps.json with a summary alone (server#616).
+        files: { characters: false, recaps: true, description: false },
       },
-      {
-        kind: 'sidecars.generate',
-        library_id: 1,
-        path: BOOK_PATH,
-        params: { source: 'auto', contribute: 'issue' },
-      },
+      series: { name: 'Stormlight', more_before: false, more_after: false, books },
+    });
+    const calls = mockFetch(
+      routes({
+        'GET /admin/bridge/estimate': { body },
+        'POST /admin/bridge/jobs': (req) => ({
+          status: 201,
+          body: job({ ...(req.body as Partial<BridgeJob>), state: 'queued' }),
+        }),
+      }),
+    );
+    renderApp(URL);
+    await user.click(await screen.findByRole('button', { name: 'Generate characters and recaps' }));
+    const dialog = await screen.findByRole('dialog');
+    const series = await within(dialog).findByRole('region', { name: 'Series: Stormlight' });
+    for (const label of ["Couldn't check", 'Done', 'Queued', 'Done (community)', 'Not yet']) {
+      expect(within(series).getByText(label)).toBeInTheDocument();
+    }
+    // Nothing else is missing: no choice to make.
+    expect(within(series).queryByRole('radio')).toBeNull();
+    // The book before has community recaps only, and this Bridge can't build on those.
+    expect(
+      within(series).getByText(
+        "Book 1 starts fresh: book 0.9's recaps are the community's, and the Bridge has no notes of it to build on.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getByText("This replaces the book's recaps.json, which holds a summary only."),
+    ).toBeInTheDocument();
+    // The done book with no description is offered one, after the run.
+    const describe = within(dialog).getByRole('checkbox', {
+      name: /also write the missing description for 1 book/i,
+    });
+    expect(describe).not.toBeChecked();
+    await user.click(describe);
+    await user.click(within(dialog).getByRole('button', { name: 'Generate' }));
+    await waitFor(() => expect(queued(calls)).toHaveLength(2));
+    expect(
+      queued(calls).map((c) => [(c.body as BridgeJob).kind, (c.body as BridgeJob).path]),
+    ).toEqual([
+      ['sidecars.generate', BOOK_PATH],
+      ['sidecars.describe', 'B/0.7'],
+    ]);
+  });
+
+  it('says the run builds on community recaps once the Bridge can', async () => {
+    const user = userEvent.setup();
+    mockFetch(
+      routes({
+        'GET /admin/bridge/estimate': {
+          body: estimate({
+            can_carryover: true,
+            series: {
+              name: 'Stormlight',
+              more_before: false,
+              more_after: false,
+              books: [seriesBook('0.9', { state: 'done', recaps_from: 'community' }), thisBook()],
+            },
+          }),
+        },
+      }),
+    );
+    renderApp(URL);
+    await user.click(await screen.findByRole('button', { name: 'Generate characters and recaps' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(await within(dialog).findByText('Book 1 builds on book 0.9.')).toBeInTheDocument();
+    expect(within(dialog).queryByText(/starts fresh/)).toBeNull();
+  });
+
+  it('shows a book busy with another job, counts it apart, and never queues it', async () => {
+    const user = userEvent.setup();
+    const calls = mockFetch(
+      routes({
+        'GET /admin/bridge/estimate': {
+          body: estimate({
+            series: {
+              name: 'Stormlight',
+              more_before: false,
+              more_after: false,
+              books: [
+                seriesBook('0.5'),
+                seriesBook('0.7', { state: 'busy' }),
+                thisBook(),
+                seriesBook('2', { state: 'busy' }),
+                seriesBook('3'),
+              ],
+            },
+          }),
+        },
+        'POST /admin/bridge/jobs': (req) => ({
+          status: 201,
+          body: job({ ...(req.body as Partial<BridgeJob>), state: 'queued' }),
+        }),
+      }),
+    );
+    renderApp(URL);
+    await user.click(await screen.findByRole('button', { name: 'Generate characters and recaps' }));
+    const dialog = await screen.findByRole('dialog');
+    const series = await within(dialog).findByRole('region', { name: 'Series: Stormlight' });
+    expect(within(series).getAllByText('Busy with another job')).toHaveLength(2);
+    // Up to here: the busy book before is passed over, and never goes first.
+    expect(
+      within(series).getByText('1 book busy with another job is skipped this time.'),
+    ).toBeInTheDocument();
+    expect(
+      within(series).getByText(
+        "Book 0.7 is busy with another job and isn't generated now, so book 1 may start without it.",
+      ),
+    ).toBeInTheDocument();
+    // This book alone passes over nothing.
+    await user.click(within(series).getByRole('radio', { name: /just this book/i }));
+    expect(within(series).queryByText(/skipped this time/)).toBeNull();
+    // The whole series: both busy books passed over, the missing ones queued.
+    await user.click(within(series).getByRole('radio', { name: /the whole series/i }));
+    expect(
+      within(series).getByText('2 books busy with another job are skipped this time.'),
+    ).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: 'Generate for 3 books' }));
+    await waitFor(() => expect(queued(calls)).toHaveLength(3));
+    expect(queued(calls).map((c) => (c.body as { path: string }).path)).toEqual([
+      'B/0.5',
+      BOOK_PATH,
+      'B/3',
     ]);
   });
 

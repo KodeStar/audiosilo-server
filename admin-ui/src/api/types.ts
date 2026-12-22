@@ -3337,6 +3337,41 @@ export interface EarlierBook {
   agent_cost_usd: number | null;
 }
 
+/**
+ * A book's state in the estimate's series block (api.seriesState): `done` (recaps
+ * generated here or the community's: `recaps_from`), an open generate job
+ * `queued`, `generating` or `waiting` (parked, needs attention), `busy` (an open
+ * job of another kind refuses a generate job now, a chapter detection, say:
+ * never queued), `missing` (none), or `unknown` (the community couldn't be
+ * asked: never queued).
+ */
+export type SeriesBookState =
+  'done' | 'queued' | 'generating' | 'waiting' | 'busy' | 'missing' | 'unknown';
+
+/** A book of the estimate's series block (api.seriesBook). */
+export interface SeriesBook extends EarlierBook {
+  /** The estimate's own book. */
+  current?: boolean;
+  state: SeriesBookState;
+  /** Where a done book's recaps come from. */
+  recaps_from?: 'generated' | 'community';
+  /** Its open generate job, in an open state. */
+  job_id?: number;
+  /** It has a description, generated here or the community's; absent when not known. */
+  description?: boolean;
+}
+
+/**
+ * The book's numbered series around it (server#638): the nearest 30 books before
+ * and after it in its library in reading order, the book itself among them.
+ */
+export interface BridgeEstimateSeries {
+  name: string;
+  more_before: boolean;
+  more_after: boolean;
+  books: SeriesBook[];
+}
+
 /** GET /admin/bridge/estimate?library_id=&path=&kind=sidecars.generate. */
 export interface BridgeEstimate {
   kind: string;
@@ -3361,6 +3396,12 @@ export interface BridgeEstimate {
   writable: boolean;
   /** The Bridge is online and runs sidecars.describe (a description from the notes it kept). */
   can_describe: boolean;
+  /**
+   * The Bridge builds a book's run on an earlier book's community recaps when
+   * it has no notes of its own of that book; without it that book's successor
+   * runs as a series opener, which the dialog says.
+   */
+  can_carryover: boolean;
   has: {
     community: SidecarsCoverage;
     /**
@@ -3369,11 +3410,21 @@ export interface BridgeEstimate {
      * summary alone.
      */
     local: SidecarsCoverage;
+    /**
+     * Every generated file the book has, a recaps.json holding only a summary
+     * included (server#616): what a run rewrites. Absent from an older server.
+     */
+    files?: SidecarsCoverage;
     /** The community couldn't be asked right now: `community` is no answer. */
     community_unknown?: boolean;
   };
-  /** The nearest earlier books of the series without recaps, in reading order (at most 10). */
+  /**
+   * The nearest earlier books of the series still missing recaps, in reading
+   * order (at most 10): the series block's, for an older client.
+   */
   earlier: EarlierBook[];
+  /** The book's series around it: null for none, absent from a brief answer. */
+  series?: BridgeEstimateSeries | null;
   /**
    * A generate job ending done would queue a read-along from the narration
    * (Bridge Phase 3d); absent from an older server.

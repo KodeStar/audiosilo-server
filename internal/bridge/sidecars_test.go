@@ -722,3 +722,116 @@ func TestUpdateHeldKeepsTheParkAcrossAResume(t *testing.T) {
 		t.Fatalf("heard = %v, want %v", *heard, want)
 	}
 }
+
+// OpenJobsFor reads many books' open jobs of a kind at once: a queued, a
+// running and a parked job each answer for their book; an ended job, another
+// kind's job and another library's book answer nothing.
+func TestOpenJobsFor(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	q := newTestQueue(t)
+	q.beatLibrary(t, true, true, KindVerify, KindSidecars, KindDetectChapters)
+	queued, _, err := q.sidecars("", ptr("S/1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	running, _, err := q.sidecars("", ptr("S/2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ended, _, err := q.sidecars("", ptr("S/3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.Cancel(ctx, ended.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := q.detect("", ptr("S/4")); err != nil {
+		t.Fatal(err)
+	}
+	// The queue claims by id: S/1 first, so S/2 is claimed and run second.
+	first := q.work(t, KindSidecars, "agent_unavailable")
+	second := q.work(t, KindSidecars, "")
+	if first.ID != queued.ID || second.ID != running.ID {
+		t.Fatalf("claimed %d then %d, want %d then %d", first.ID, second.ID, queued.ID, running.ID)
+	}
+	got, err := q.OpenJobsFor(ctx, KindSidecars, q.lib, []string{"S/1", "S/2", "S/3", "S/4", "S/5"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got["S/1"] == nil || got["S/1"].State != StateNeedsAttention ||
+		got["S/2"] == nil || got["S/2"].State != StateRunning {
+		t.Fatalf("OpenJobsFor = %+v", got)
+	}
+	if other, err := q.OpenJobsFor(ctx, KindSidecars, q.lib+1, []string{"S/1", "S/2"}); err != nil || len(other) != 0 {
+		t.Fatalf("another library = %+v, %v", other, err)
+	}
+	if none, err := q.OpenJobsFor(ctx, KindSidecars, q.lib, nil); err != nil || len(none) != 0 {
+		t.Fatalf("no books = %+v, %v", none, err)
+	}
+}
+
+// BlockersFor answers Blocker's rule for many books at once: a queued detect,
+// contribute or read-along job refuses a generate job (denied: its book has
+// that job), while a parked read-along job and a detect job being cancelled
+// give way (allowed: no entry); with two refusing kinds open the first by name
+// answers, as Blocker's; another library's books and no books answer nothing.
+func TestBlockersFor(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	q := newTestQueue(t)
+	q.beatSetup(t, true, true, KindVerify, KindSidecars, KindDetectChapters, KindContribute, KindReadalong)
+	q.ModuleOn = func(string) bool { return true }
+	must := func(j *Job, _ bool, err error) *Job {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return j
+	}
+	// Each claimed in turn before the next of its kind is queued (the queue
+	// hands out the oldest first).
+	stopping := must(q.detect("", ptr("S/5")))
+	q.work(t, KindDetectChapters, "")
+	if _, err := q.Cancel(ctx, stopping.ID); err != nil {
+		t.Fatal(err)
+	}
+	must(q.readalong("", ptr("S/4")))
+	q.work(t, KindReadalong, "no_ebook_text")
+	detect := must(q.detect("", ptr("S/1")))
+	contribute := must(q.contribute("", ptr("S/2")))
+	readalong := must(q.readalong("", ptr("S/3")))
+	must(q.contribute("", ptr("S/6")))
+	both := must(q.readalong("", ptr("S/6")))
+
+	paths := []string{"S/1", "S/2", "S/3", "S/4", "S/5", "S/6", "S/7"}
+	got, err := q.BlockersFor(ctx, KindSidecars, q.lib, paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]int64{"S/1": detect.ID, "S/2": contribute.ID, "S/3": readalong.ID, "S/6": both.ID}
+	if len(got) != len(want) {
+		t.Fatalf("BlockersFor = %+v, want %v", got, want)
+	}
+	for p, id := range want {
+		if got[p] == nil || got[p].ID != id {
+			t.Fatalf("BlockersFor[%s] = %+v, want job %d", p, got[p], id)
+		}
+	}
+	// One rule with Blocker, book by book.
+	for _, p := range paths {
+		one, err := q.Blocker(ctx, KindSidecars, q.lib, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (one == nil) != (got[p] == nil) || (one != nil && one.ID != got[p].ID) {
+			t.Fatalf("Blocker(%s) = %+v, BlockersFor = %+v", p, one, got[p])
+		}
+	}
+	if other, err := q.BlockersFor(ctx, KindSidecars, q.lib+1, paths); err != nil || len(other) != 0 {
+		t.Fatalf("another library = %+v, %v", other, err)
+	}
+	if none, err := q.BlockersFor(ctx, KindSidecars, q.lib, nil); err != nil || len(none) != 0 {
+		t.Fatalf("no books = %+v, %v", none, err)
+	}
+}

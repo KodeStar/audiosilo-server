@@ -398,11 +398,13 @@ func seriesMembersQuery(libraryID int64, relPath string, series string, scope Sc
 }
 
 // SeriesMember is a book of a series with its place in that series (a range's
-// start and end, End 0 when it isn't one).
+// start and end, End 0 when it isn't one). RecapList is read by SeriesAround
+// alone: the book's generated recaps hold a recap list.
 type SeriesMember struct {
 	Book
 	Position    float64
 	PositionEnd float64
+	RecapList   bool
 }
 
 // book is the member's book, nil for none.
@@ -425,20 +427,33 @@ func scanMember(ctx context.Context, rows *sql.Rows) (*SeriesMember, error) {
 	return &m, nil
 }
 
-// maxEarlierInSeries bounds EarlierInSeries: a long series, read whole.
-const maxEarlierInSeries = 200
+// SeriesNear is a book's numbered series around it (SeriesAround): the
+// series' name as the book spells it, the book's own place in it, the nearest
+// members before and after it in reading order, and whether the series holds
+// more beyond either bound.
+type SeriesNear struct {
+	Name                  string
+	Position, PositionEnd float64
+	Before, After         []SeriesMember
+	MoreBefore, MoreAfter bool
+}
 
-// EarlierInSeries returns the books of one library before book in its series
-// that have no generated recaps (book_attachments with no recap list,
-// recapListExpr: a summary alone isn't recaps), the nearest
-// maxEarlierInSeries of them in reading order (position, then a range's end,
-// then path), list shape: the series is book's first numbered one (its main
-// series when that has a position, else the first of its others that does), any
-// spelling of it, and a member is any book numbered below book's own position
-// there, through its main series or its list (numberedSeriesMembers). Nil when
-// book has no numbered series. The Bridge's confirmation dialog offers these to
-// be generated first.
-func (c *Catalog) EarlierInSeries(ctx context.Context, libraryID int64, book *Book) ([]SeriesMember, error) {
+// SeriesAround returns the books of book's library within scope around book in
+// its series, list shape, each with RecapList (book_attachments' recaps hold a
+// recap list, recapListExpr: a summary alone isn't recaps): the nearest before
+// members before it and the nearest after members after it, both in reading
+// order (position, then a range's end, then path; a book at book's own place
+// falls before or after it by that order). The series is book's first numbered
+// one (its main series when that has a position, else the first of its others
+// that does), any spelling of it, and a member is any other book numbered in
+// it, through its main series or its list (numberedSeriesMembers), so a book
+// outside scope is never one. Nil when book has no numbered series, and for a
+// scope of another library than book's (it grants none of book's library).
+// The Bridge's confirmation dialog lists these with their state.
+func (c *Catalog) SeriesAround(ctx context.Context, book *Book, scope Scope, before, after int) (*SeriesNear, error) {
+	if scope.LibraryID != book.LibraryID {
+		return nil, nil
+	}
 	var series *SeriesRef
 	for _, s := range book.AllSeries() {
 		if s.Position > 0 {
@@ -449,28 +464,34 @@ func (c *Catalog) EarlierInSeries(ctx context.Context, libraryID int64, book *Bo
 	if series == nil {
 		return nil, nil
 	}
-	q, args := numberedSeriesMembers(libraryID, book.RelPath, series.Name, Scope{LibraryID: libraryID, AllowAll: true})
-	// The nearest are read (newest position first), then put back into reading
-	// order.
-	rows, err := c.db.QueryContext(ctx, `SELECT `+derivedBookCols+`, pos, pos_end FROM (`+q+`) m
-		   LEFT JOIN book_attachments a ON a.book_id = m.id
-		 WHERE pos < ? AND NOT `+recapListExpr("a.recaps")+`
-		 ORDER BY pos DESC, pos_end DESC, rel_path DESC LIMIT ?`, append(args, series.Position, maxEarlierInSeries)...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []SeriesMember
-	for rows.Next() {
-		m, err := scanMember(ctx, rows)
+	near := &SeriesNear{Name: series.Name, Position: series.Position, PositionEnd: series.PositionEnd}
+	q, args := numberedSeriesMembers(book.LibraryID, book.RelPath, series.Name, scope)
+	side := func(cmp, order string, n int) ([]SeriesMember, bool, error) {
+		// One more than asked says whether more lie beyond.
+		members, err := queryRows(ctx, c.db, func(r *sql.Rows, m *SeriesMember) error {
+			dest, finish := bookDest(ctx, &m.Book)
+			if err := r.Scan(append(dest, &m.Position, &m.PositionEnd, &m.RecapList)...); err != nil {
+				return err
+			}
+			finish()
+			return nil
+		}, `SELECT `+derivedBookCols+`, pos, pos_end, `+recapListExpr("a.recaps")+` FROM (`+q+`) m
+			   LEFT JOIN book_attachments a ON a.book_id = m.id
+			 WHERE (pos, pos_end, rel_path) `+cmp+` (?, ?, ?)
+			 ORDER BY pos `+order+`, pos_end `+order+`, rel_path `+order+` LIMIT ?`,
+			append(slices.Clone(args), series.Position, series.PositionEnd, book.RelPath, n+1)...)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		out = append(out, *m)
+		return members[:min(len(members), n)], len(members) > n, nil
 	}
-	if err := rows.Err(); err != nil {
+	var err error
+	if near.Before, near.MoreBefore, err = side("<", "DESC", before); err != nil {
 		return nil, err
 	}
-	slices.Reverse(out)
-	return out, nil
+	slices.Reverse(near.Before) // the nearest were read first
+	if near.After, near.MoreAfter, err = side(">", "ASC", after); err != nil {
+		return nil, err
+	}
+	return near, nil
 }

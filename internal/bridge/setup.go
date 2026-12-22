@@ -198,6 +198,11 @@ const AcceptInternetReachable = "internet_reachable"
 // (Status.ReadalongNarration, Phase 3d).
 const AcceptReadalongNarration = "readalong_narration"
 
+// AcceptFlags names the optional flags list (Status.Flags): one list for the
+// Bridge's abilities that need no block of their own, so a later flag needs
+// no negotiation of its own.
+const AcceptFlags = "flags"
+
 // HeartbeatAccepts advertises optional heartbeat blocks and claim options.
 // A Bridge sends one of these only after negotiation with this server. A
 // claim's query flag that an older server can safely ignore needs none and is
@@ -205,5 +210,5 @@ const AcceptReadalongNarration = "readalong_narration"
 // held there, as before. The same holds for /bridge/progress's refuse_stale=1
 // (the Bridge reads its feed again after a refused cursor).
 func HeartbeatAccepts() []string {
-	return []string{AcceptSetup, AcceptClaimMinPriority, AcceptInternetReachable, AcceptReadalongNarration}
+	return []string{AcceptSetup, AcceptClaimMinPriority, AcceptInternetReachable, AcceptReadalongNarration, AcceptFlags}
 }

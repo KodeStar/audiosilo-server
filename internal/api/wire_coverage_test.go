@@ -48,6 +48,8 @@ var wireUnseen = map[string]string{
 		"(the libraries golden, an admin's, carries root)",
 	"library.Entry.split_discs": "the console's: set for an admin caller only (annotateWithBooks); the player mirrors it but never acts on it",
 	"library.Listing.folder":    "the console's: an admin's ?detail=1 only",
+	"api.bridgeEstimate.open_job": "a bridge.Job, the console's job envelope, which no golden pins (its times, params, progress and " +
+		"result are null until a job's state sets them, a variant per state); the player's Generate reads only its kind, state and cancel_requested",
 }
 
 // checkWireCoverage runs the guard over the cases' goldens' shapes (by case

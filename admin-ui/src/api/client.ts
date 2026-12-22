@@ -575,8 +575,8 @@ export const api = {
   /**
    * What a job would cost for one book (the generate dialog): 404 when the book
    * isn't indexed, 409 kind_unavailable when the Bridge doesn't offer the kind.
-   * `brief` skips the costly parts (the earlier books, the ebook look-up): the
-   * same shape with `earlier: []` and `source: "audio"`, for what a book has.
+   * `brief` skips the costly parts (the series, the ebook look-up): the same
+   * shape with `earlier: []`, no `series` and `source: "audio"`, for what a book has.
    */
   bridgeEstimate: (libraryId: number, path: string, kind: string, brief = false) =>
     request<BridgeEstimate>(

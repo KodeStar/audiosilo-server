@@ -59,7 +59,7 @@ func TestBridgeHeartbeatSetup(t *testing.T) {
 		Accepts []string `json:"accepts"`
 	}
 	decodeInto(t, reply, &r)
-	if !slices.Equal(r.Accepts, []string{"setup", "claim_min_priority", "internet_reachable", "readalong_narration"}) {
+	if !slices.Equal(r.Accepts, []string{"setup", "claim_min_priority", "internet_reachable", "readalong_narration", "flags"}) {
 		t.Fatalf("accepts = %s", reply)
 	}
 	// No setup sent: none shown.
@@ -605,5 +605,40 @@ func TestCorrectionFieldsAreOverridable(t *testing.T) {
 		if !slices.Contains(catalog.OverrideFields, f) {
 			t.Errorf("correction field %q is not in catalog.OverrideFields", f)
 		}
+	}
+}
+
+// A heartbeat's flags (Bridge 21c) reach the server's bridge features through
+// the real route: carryover_community while the Bridge sent it and runs
+// sidecars.generate, none from an older Bridge that sends no flags. The
+// generate estimate's can_carryover follows it.
+func TestBridgeHeartbeatFlags(t *testing.T) {
+	t.Parallel()
+	b := newBridgeEnv(t)
+	features := func() []string {
+		t.Helper()
+		var info struct {
+			Bridge struct {
+				Features []string `json:"features"`
+			} `json:"bridge"`
+		}
+		_, body := b.do(t, "GET", "/api/v1/server", b.adminTok, "")
+		decodeInto(t, body, &info)
+		return info.Bridge.Features
+	}
+	b.beatKinds(t, `,"flags":["carryover_community","not_yet_known"]`, bridge.KindVerify, bridge.KindSidecars)
+	if got := features(); !slices.Contains(got, bridge.FeatureCarryoverCommunity) || slices.Contains(got, "not_yet_known") {
+		t.Fatalf("features with the flag = %v", got)
+	}
+	if est := b.briefEstimate(t, b.lib.ID, mistbornBook); !est.CanCarryover {
+		t.Fatalf("estimate with the flag = %+v, want can_carryover", est)
+	}
+	b.beatKinds(t, "", bridge.KindVerify, bridge.KindSidecars)
+	if got := features(); slices.Contains(got, bridge.FeatureCarryoverCommunity) {
+		t.Fatalf("features from an older Bridge = %v", got)
+	}
+	if _, est, body := b.estimateQuery(t, b.adminTok, b.lib.ID, mistbornBook, ""); est.CanCarryover ||
+		!strings.Contains(body, `"can_carryover":false`) {
+		t.Fatalf("estimate from an older Bridge = %s", body)
 	}
 }

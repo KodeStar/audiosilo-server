@@ -75,7 +75,7 @@ func sigParts(sig string) metadata.AttachmentParts {
 
 // recapListExpr is whether col, a book_attachments recaps value (NULL from an
 // outer join), holds a recap list: the one meaning of "has generated recaps"
-// (BookAttachmentParts, EarlierInSeries). A file with only a whole-book summary
+// (BookAttachmentParts, SeriesAround). A file with only a whole-book summary
 // has none, as a community work with only a recap_summary has none on /meta.
 // The CASE keeps json_array_length (which fails the query on anything but
 // JSON) off an empty value and one that isn't JSON at all, which read as none,

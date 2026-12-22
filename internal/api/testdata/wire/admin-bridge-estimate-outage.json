@@ -1,0 +1,69 @@
+{
+  "route": "GET /api/v1/admin/bridge/estimate?library_id=&path=<a book of a numbered series, the community unreachable>&kind=sidecars.generate (an admin)",
+  "shape": {
+    "agent_cost_usd": "number",
+    "agent_ready": "boolean",
+    "asr_hours": "number",
+    "can_carryover": "boolean",
+    "can_contribute": "boolean",
+    "can_describe": "boolean",
+    "duration_seconds": "number",
+    "earlier": [
+      {
+        "agent_cost_usd": "number",
+        "asr_hours": "number",
+        "library_id": "number",
+        "path": "string",
+        "series_index": "string",
+        "title": "string"
+      }
+    ],
+    "ebook": "string",
+    "figures": "boolean",
+    "has": {
+      "community": {
+        "characters": "boolean",
+        "description": "boolean",
+        "recaps": "boolean"
+      },
+      "community_unknown": "boolean",
+      "files": {
+        "characters": "boolean",
+        "description": "boolean",
+        "recaps": "boolean"
+      },
+      "local": {
+        "characters": "boolean",
+        "description": "boolean",
+        "recaps": "boolean"
+      }
+    },
+    "kind": "string",
+    "library_id": "number",
+    "path": "string",
+    "readalong_follows": "boolean",
+    "series": {
+      "books": [
+        {
+          "agent_cost_usd": "number",
+          "asr_hours": "number",
+          "current": "boolean",
+          "description": "boolean",
+          "job_id": "number",
+          "library_id": "number",
+          "path": "string",
+          "recaps_from": "string",
+          "series_index": "string",
+          "state": "string",
+          "title": "string"
+        }
+      ],
+      "more_after": "boolean",
+      "more_before": "boolean",
+      "name": "string"
+    },
+    "source": "string",
+    "subscription": "boolean",
+    "writable": "boolean"
+  }
+}

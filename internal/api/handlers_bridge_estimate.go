@@ -2,8 +2,11 @@ package api
 
 import (
 	"context"
+	"encoding/json"
+	"maps"
 	"net/http"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/kodestar/audiosilo-server/internal/bridge"
@@ -14,14 +17,16 @@ import (
 
 // The Bridge's confirmation dialog (GET /admin/bridge/estimate): what generating
 // a book's characters and recaps would read and cost, what the book already has,
-// and the earlier books of its series that have none, so an admin can queue
-// those first.
+// and its series around it with each book's state, so an admin can queue the
+// earlier books first, or the whole series (server#638).
 
-// maxEarlier bounds the estimate's earlier books, and maxEarlierChecked how many
-// of the nearest earlier books are checked against the community to find them.
+// maxEarlier bounds the estimate's earlier books, seriesAround how many of the
+// series' books before the book and after it the series block lists, and
+// coverageChunk how many books one community ask carries.
 const (
-	maxEarlier        = 10
-	maxEarlierChecked = 3 * maxEarlier
+	maxEarlier    = 10
+	seriesAround  = 30
+	coverageChunk = 10
 )
 
 // bridgeEstimate is GET /admin/bridge/estimate's answer. The cost figures are
@@ -42,9 +47,21 @@ type bridgeEstimate struct {
 	Writable bool `json:"writable"`
 	// CanDescribe: the Bridge is online and runs sidecars.describe (a
 	// description from the notes it kept, Phase 1c); an older Bridge doesn't.
-	CanDescribe bool          `json:"can_describe"`
-	Has         estimateHas   `json:"has"`
-	Earlier     []earlierBook `json:"earlier"`
+	CanDescribe bool `json:"can_describe"`
+	// CanCarryover: the Bridge builds a book's run on an earlier book's
+	// community recaps when it has no notes of its own of that book
+	// (bridge.FeatureCarryoverCommunity), so the dialog's sentence for a book
+	// after a community-only one says it builds on it, not that it runs as a
+	// series opener.
+	CanCarryover bool        `json:"can_carryover"`
+	Has          estimateHas `json:"has"`
+	// Earlier is the nearest maxEarlier books before this one in its series
+	// whose state is missing (the series block's), in reading order: what an
+	// older dialog queues first. Empty under brief.
+	Earlier []earlierBook `json:"earlier"`
+	// Series is the book's series around it (seriesBlock), null for a book in
+	// no numbered series, absent from a brief answer.
+	Series estimateSeries `json:"series,omitzero"`
 	// OpenJob is the book's open generate job, else the open job of another
 	// kind that refuses a new one now (bridge.Service.Blocker: a queued or
 	// working chapters.detect or sidecars.contribute job, never a share held
@@ -67,6 +84,11 @@ type bridgeEstimate struct {
 // couldn't be asked right now, so community is no answer (never read it as
 // "none").
 //
+// Files is every generated file the book has, by its attachments signature
+// (Book.GeneratedParts): a recaps.json holding only a whole-book summary
+// counts, so the dialog warns that a run rewrites it (server#616), where local,
+// the Regenerate rule's, doesn't.
+//
 // Characters or recaps are generated here AND shown (the console's
 // Regenerate, the player's from /meta's work.generated: one rule,
 // CONVENTIONS.md Bridge attachments) when local has them and community
@@ -76,6 +98,7 @@ type bridgeEstimate struct {
 type estimateHas struct {
 	Community        hasContent `json:"community"`
 	Local            hasContent `json:"local"`
+	Files            hasContent `json:"files"`
 	CommunityUnknown bool       `json:"community_unknown,omitempty"`
 }
 
@@ -98,6 +121,99 @@ type earlierBook struct {
 	AgentCostUSD *float64 `json:"agent_cost_usd"`
 }
 
+// estimateSeries is the estimate's series block: absent while not set (a
+// brief answer), else the block, null for none.
+type estimateSeries struct {
+	set   bool
+	block *seriesBlock
+}
+
+func (s estimateSeries) IsZero() bool { return !s.set }
+
+func (s estimateSeries) MarshalJSON() ([]byte, error) { return json.Marshal(s.block) }
+
+func (s *estimateSeries) UnmarshalJSON(b []byte) error {
+	s.set = true
+	return json.Unmarshal(b, &s.block)
+}
+
+// seriesBlock is a book's numbered series around it (catalog.SeriesAround: the
+// seriesAround books before it and after it in its library, by the series'
+// name as the book spells it), the book itself among them (current), in
+// reading order, with whether the series holds more beyond either end.
+type seriesBlock struct {
+	Name       string       `json:"name"`
+	MoreBefore bool         `json:"more_before"`
+	MoreAfter  bool         `json:"more_after"`
+	Books      []seriesBook `json:"books"`
+}
+
+// Series states (seriesState).
+const (
+	seriesDone       = "done"
+	seriesQueued     = "queued"
+	seriesGenerating = "generating"
+	seriesWaiting    = "waiting"
+	seriesBusy       = "busy"
+	seriesMissing    = "missing"
+	seriesUnknown    = "unknown"
+)
+
+// seriesBook is a book of the series block: its place and cost (earlierBook's
+// fields), its state (seriesState: done, queued, generating, waiting, busy,
+// missing or unknown), where its recaps come from when done (generated or
+// community), its open generate job's id in an open state, and
+// whether it has a description, generated here or the community's: absent when
+// that isn't known (the community wasn't asked, or couldn't be, and none is
+// generated), so the dialog never offers one on a guess.
+type seriesBook struct {
+	earlierBook
+	Current     bool   `json:"current,omitempty"`
+	State       string `json:"state"`
+	RecapsFrom  string `json:"recaps_from,omitempty"`
+	JobID       int64  `json:"job_id,omitempty"`
+	Description *bool  `json:"description,omitempty"`
+	// start is its position (a range's start), never sent: earlierOf's.
+	start float64
+}
+
+// seriesState is a book's state in the series block, one rule for both
+// clients: its open generate job (nil for none, a job being cancelled
+// included) says how far it is (queued or claimed: queued; running:
+// generating; parked: waiting), else recaps generated here (a recap list) or
+// the community's make it done, else an open job of another kind that refuses
+// a generate job now (blocked: bridge.Service.BlockersFor, a queued or working
+// chapter detection, say) makes it busy (never queued: its request would be
+// refused), else a community that couldn't be asked leaves it unknown (never
+// queued on a guess), else it is missing. An open generate job comes first:
+// the Bridge holds a later book's run for an earlier one it hasn't finished, a
+// run over recaps already there included. A done book stays done whatever else
+// runs on it (a read-along made after its run, say): its recaps are built on
+// all the same. Its second answer is where done's recaps come from.
+func seriesState(job *bridge.Job, blocked, recapList, communityRecaps, communityUnknown bool) (state, from string) {
+	if job != nil {
+		switch job.State {
+		case bridge.StateRunning:
+			return seriesGenerating, ""
+		case bridge.StateNeedsAttention:
+			return seriesWaiting, ""
+		default:
+			return seriesQueued, ""
+		}
+	}
+	switch {
+	case recapList:
+		return seriesDone, "generated"
+	case communityRecaps:
+		return seriesDone, "community"
+	case blocked:
+		return seriesBusy, ""
+	case communityUnknown:
+		return seriesUnknown, ""
+	}
+	return seriesMissing, ""
+}
+
 // handleAdminBridgeEstimate serves GET /admin/bridge/estimate?library_id=&path=
 // &kind=sidecars.generate (kind may be left out) or kind=readalong.align
 // (readalongEstimate): the estimate for queueing that job on an indexed book. 400 without a library or a path, or for a kind with
@@ -106,9 +222,9 @@ type earlierBook struct {
 //
 // brief=1 is the cheap answer for a label or a batch (the book card, a whole
 // series): the same shape, but no look into the book's folder for an ebook
-// (source audio, ebook omitted) and no scan of the series (earlier []). Both
-// carry can_describe and has.*.description, which the book card's "Write a
-// description" reads.
+// (source audio, ebook omitted) and no scan of the series (earlier [], series
+// absent). Both carry can_describe and has.*.description, which the book
+// card's "Write a description" reads.
 func (a *API) handleAdminBridgeEstimate(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	kind := q.Get("kind")
@@ -149,7 +265,8 @@ func (a *API) handleAdminBridgeEstimate(w http.ResponseWriter, r *http.Request) 
 	}
 
 	out := bridgeEstimate{Kind: kind, LibraryID: lib.ID, Path: book.RelPath, DurationSeconds: book.Duration,
-		Writable: h.Writable(lib.ID), CanDescribe: h.Online(time.Now()) && h.Offers(bridge.KindDescribe), Earlier: []earlierBook{}}
+		Writable: h.Writable(lib.ID), CanDescribe: h.Online(time.Now()) && h.Offers(bridge.KindDescribe),
+		CanCarryover: slices.Contains(h.Features(), bridge.FeatureCarryoverCommunity), Earlier: []earlierBook{}}
 	if !brief {
 		out.Ebook = a.estimateEbook(ctx, lib, book)
 	}
@@ -162,15 +279,18 @@ func (a *API) handleAdminBridgeEstimate(w http.ResponseWriter, r *http.Request) 
 		a.writeCatalogError(w, err, "bridge estimate failed", "could not read the book's attachments")
 		return
 	}
-	if !brief {
-		if out.Earlier, err = a.earlierWithoutRecaps(ctx, book, h.Status); err != nil {
-			a.writeCatalogError(w, err, "bridge estimate failed", "could not list the series")
-			return
-		}
-	}
+	out.Has.Files = hasContent(book.GeneratedParts)
 	if out.OpenJob, err = a.openOrBlocker(ctx, kind, lib.ID, book.RelPath); err != nil {
 		a.writeCatalogError(w, err, "bridge estimate failed", "could not read the jobs")
 		return
+	}
+	if !brief {
+		out.Series.set = true
+		if out.Series.block, err = a.estimateSeriesOf(ctx, book, &out, h.Status); err != nil {
+			a.writeCatalogError(w, err, "bridge estimate failed", "could not list the series")
+			return
+		}
+		out.Earlier = earlierOf(out.Series.block)
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -220,7 +340,12 @@ func (a *API) communityContent(ctx context.Context, book *catalog.Book) (has has
 	if !c.Known && ctx.Err() == nil {
 		a.log.Warn("community lookup for the bridge estimate failed", "library", book.LibraryID, "path", book.RelPath)
 	}
-	return hasContent{Characters: c.Characters, Recaps: c.Recaps, Description: c.Description}, !c.Known
+	return coverageContent(c), !c.Known
+}
+
+// coverageContent is what a community work carries, as the estimate says it.
+func coverageContent(c meta.Coverage) hasContent {
+	return hasContent{Characters: c.Characters, Recaps: c.Recaps, Description: c.Description}
 }
 
 // coverageBooks is what meta.Service.Coverages asks about books by: each one's
@@ -262,48 +387,133 @@ func (a *API) localContent(ctx context.Context, book *catalog.Book) (hasContent,
 	return hasContent{Characters: p.Characters, Recaps: p.Recaps, Description: p.Description}, err
 }
 
-// earlierWithoutRecaps is the books of the library before book in its series
-// with no recaps yet, the nearest maxEarlier (a book's recaps build on the ones
-// just before it), in reading order: those with no generated recaps
-// (catalog.EarlierInSeries, any spelling of the series) and, metadata on, whose
-// community work has none either (meta.Service.Coverages, batched a chunk at a
-// time over the nearest maxEarlierChecked at most; a book it can't ask about
-// right now is left out, never offered on a guess). Each carries what generating
-// it is expected to cost, from the Bridge's figures in st (audio: no look into its folder).
-func (a *API) earlierWithoutRecaps(ctx context.Context, book *catalog.Book, st bridge.Status) ([]earlierBook, error) {
-	members, err := a.cat.EarlierInSeries(ctx, book.LibraryID, book)
+// estimateSeriesOf is the series block of book (nil for a book in no numbered
+// series): the books around it in its library (catalog.SeriesAround, any
+// spelling of the series), the book itself among them from what out already
+// holds, each with its state (seriesState: their open generate jobs and the
+// open jobs that refuse one read at once, bridge.Service.OpenJobsFor and
+// BlockersFor) and what generating it is expected to cost, from the Bridge's
+// figures in st (audio: no look into its folder). The
+// community is asked (meta.Service.Coverages, coverageChunk books an ask, the
+// asks at once) only about the books it can change something for: those with
+// no open job whose recaps or description aren't generated here.
+func (a *API) estimateSeriesOf(ctx context.Context, book *catalog.Book, out *bridgeEstimate, st bridge.Status) (*seriesBlock, error) {
+	near, err := a.cat.SeriesAround(ctx, book, catalog.Scope{LibraryID: book.LibraryID, AllowAll: true}, seriesAround, seriesAround)
+	if err != nil || near == nil {
+		return nil, err
+	}
+	members := slices.Concat(near.Before, []catalog.SeriesMember{{Book: *book, Position: near.Position,
+		PositionEnd: near.PositionEnd, RecapList: out.Has.Local.Recaps}}, near.After)
+	current := len(near.Before)
+	paths := make([]string, len(members))
+	for i, m := range members {
+		paths[i] = m.RelPath
+	}
+	jobs, err := a.bridge.OpenJobsFor(ctx, bridge.KindSidecars, book.LibraryID, paths)
 	if err != nil {
 		return nil, err
 	}
-	out := []earlierBook{} // nearest first, until reversed
-	for end, checked := len(members), 0; end > 0 && len(out) < maxEarlier && checked < maxEarlierChecked; end -= maxEarlier {
-		chunk := members[max(0, end-maxEarlier):end]
-		checked += len(chunk)
-		var cov []meta.Coverage
-		if a.metadataOn() {
-			books := make([]*catalog.Book, len(chunk))
-			for i := range chunk {
-				books[i] = &chunk[i].Book
-			}
-			ids, err := a.coverageBooks(ctx, books)
-			if err != nil {
-				return nil, err
-			}
-			cov = a.meta.Coverages(ctx, ids)
-		}
-		for i := len(chunk) - 1; i >= 0 && len(out) < maxEarlier; i-- {
-			if cov != nil && (cov[i].Recaps || !cov[i].Known) {
-				continue
-			}
-			m := chunk[i]
-			c := st.EstimateSidecars(m.Duration, false)
-			out = append(out, earlierBook{LibraryID: m.LibraryID, Path: m.RelPath, Title: m.Title,
-				SeriesIndex: catalog.FormatSeriesRange(m.Position, m.PositionEnd),
-				ASRHours:    c.ASRHours, AgentCostUSD: c.AgentCostUSD})
+	// A job being cancelled is no longer open here: its book is offered again.
+	maps.DeleteFunc(jobs, func(_ string, j *bridge.Job) bool { return j.CancelRequested })
+	blockers, err := a.bridge.BlockersFor(ctx, bridge.KindSidecars, book.LibraryID, paths)
+	if err != nil {
+		return nil, err
+	}
+	// known: what the community carries for the book is known (none with
+	// metadata off); false while it wasn't asked or couldn't be.
+	type community struct {
+		has   hasContent
+		known bool
+	}
+	comm := make([]community, len(members))
+	comm[current] = community{has: out.Has.Community, known: !out.Has.CommunityUnknown}
+	var ask []int
+	for i, m := range members {
+		switch {
+		case i == current || jobs[m.RelPath] != nil:
+		case !a.metadataOn():
+			comm[i].known = true // nothing to ask: none
+		case !m.RecapList || !m.GeneratedParts.Description:
+			ask = append(ask, i)
 		}
 	}
-	slices.Reverse(out)
-	return out, nil
+	if len(ask) > 0 {
+		books := make([]*catalog.Book, len(ask))
+		for j, i := range ask {
+			books[j] = &members[i].Book
+		}
+		ids, err := a.coverageBooks(ctx, books)
+		if err != nil {
+			// As communityContent: their matches can't be read right now, so
+			// the community can't be asked about them (unknown), never a failed
+			// estimate.
+			if ctx.Err() == nil {
+				a.log.Warn("read the series' matches for the bridge estimate failed", "err", err, "library", book.LibraryID, "path", book.RelPath)
+			}
+			ids = nil
+		}
+		// The chunks are asked at once: one after another, a community that
+		// stalls would hold the estimate for a lookup budget per chunk.
+		var wg sync.WaitGroup
+		for lo := 0; lo < len(ids); lo += coverageChunk {
+			chunk := ids[lo:min(lo+coverageChunk, len(ids))]
+			wg.Go(func() {
+				// Each chunk writes only its own books' entries.
+				for j, c := range a.meta.Coverages(ctx, chunk) {
+					comm[ask[lo+j]] = community{has: coverageContent(c), known: c.Known}
+				}
+			})
+		}
+		wg.Wait()
+	}
+	block := &seriesBlock{Name: near.Name, MoreBefore: near.MoreBefore, MoreAfter: near.MoreAfter,
+		Books: make([]seriesBook, len(members))}
+	for i, m := range members {
+		cost := st.EstimateSidecars(m.Duration, false)
+		if i == current {
+			cost = out.SidecarsCost
+		}
+		b := seriesBook{earlierBook: earlierBook{LibraryID: m.LibraryID, Path: m.RelPath, Title: m.Title,
+			SeriesIndex: catalog.FormatSeriesRange(m.Position, m.PositionEnd),
+			ASRHours:    cost.ASRHours, AgentCostUSD: cost.AgentCostUSD}, Current: i == current, start: m.Position}
+		job := jobs[m.RelPath]
+		// A book not asked about has an open job (its state says so first) or
+		// a recap list (done), so unknown matters only for one asked about.
+		b.State, b.RecapsFrom = seriesState(job, blockers[m.RelPath] != nil, m.RecapList, comm[i].has.Recaps, !comm[i].known)
+		if job != nil {
+			b.JobID = job.ID
+		}
+		if desc := m.GeneratedParts.Description || comm[i].has.Description; desc || comm[i].known {
+			b.Description = &desc
+		}
+		block.Books[i] = b
+	}
+	return block, nil
+}
+
+// earlierOf is the estimate's earlier books from its series block: the nearest
+// maxEarlier missing books before the current one, in reading order, so a book
+// with an open generate job or recaps (generated or the community's) is never
+// offered again, nor one busy with a job that refuses a generate job, nor one
+// the community couldn't be asked about. Only a book starting below the
+// current one's place is earlier: the block lists a copy at its place, or a
+// single book at a range's start, before it by path or end, but neither is
+// generated first.
+func earlierOf(block *seriesBlock) []earlierBook {
+	out := []earlierBook{}
+	if block == nil {
+		return out
+	}
+	at := slices.IndexFunc(block.Books, func(b seriesBook) bool { return b.Current })
+	if at < 0 {
+		return out
+	}
+	for _, b := range block.Books[:at] {
+		if b.State == seriesMissing && b.start < block.Books[at].start {
+			out = append(out, b.earlierBook)
+		}
+	}
+	return out[max(0, len(out)-maxEarlier):]
 }
 
 // readalongEstimate is GET /admin/bridge/estimate?kind=readalong.align's
