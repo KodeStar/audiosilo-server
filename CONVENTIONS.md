@@ -4265,8 +4265,12 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   `textclean.Clean` (the server's one cleaner for free text it keeps or shows: Bridge reports, Audible titles, podcast directory and OPML titles), never refused, as is a job report's `error` (line breaks kept): it is partly the outside
   world's, and a refused report is retried for ever while its job is re-run; one row, never a history)
   answers `{server_time,
-  libraries[{id, name, root}], accepts}` (`bridge.HeartbeatAccepts` lists `setup`, `claim_min_priority` and
-  `internet_reachable`. The Bridge sends an optional heartbeat field only after a reply lists it,
+  libraries[{id, name, root}], accepts}` (`bridge.HeartbeatAccepts` lists `setup`, `claim_min_priority`,
+  `internet_reachable`, `readalong_narration` and `flags`: one optional list of the Bridge's abilities that need no
+  block of their own, read leniently (`flagList`: what isn't a list is none, entries that aren't strings dropped)
+  and only the known ones kept (`knownFlags`), so a later flag needs no negotiation of its own; `carryover_community`
+  (Bridge 21c: a run builds on an earlier book's community recaps) is the feature `FeatureCarryoverCommunity`
+  while the Bridge also runs `sidecars.generate`, which the console's Generate reads. The Bridge sends an optional heartbeat field only after a reply lists it,
   then drops the optional fields and retries once if the server answers 400). **Setup** (Phase 2b,
   `bridge/setup.go`): `setup {items[{id, done, required, detail?, library_ids?, needs_worker?}],
   can_contribute, github_login?, github_state?, agent_credential?}` (`needs_worker`: the step waits for an ASR

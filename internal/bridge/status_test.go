@@ -64,6 +64,52 @@ func TestFeaturesAreKnownFamilies(t *testing.T) {
 	}
 }
 
+// The heartbeat's flags (Bridge 21c): carryover_community is a feature while
+// the Bridge sent it and runs sidecars.generate; an older Bridge (no flags)
+// has none; unknown flags, entries that aren't strings and a list that isn't
+// one are dropped, never refusing the heartbeat.
+func TestHeartbeatFlags(t *testing.T) {
+	t.Parallel()
+	decode := func(body string) Status {
+		t.Helper()
+		var st Status
+		if err := json.Unmarshal([]byte(body), &st); err != nil {
+			t.Fatalf("decode %s: %v", body, err)
+		}
+		if err := st.Validate(); err != nil {
+			t.Fatalf("validate %s: %v", body, err)
+		}
+		return st
+	}
+	carries := func(st Status) bool { return slices.Contains(st.Features(), FeatureCarryoverCommunity) }
+	st := decode(`{"kinds":["sidecars.generate"],"flags":["carryover_community","later_flag",7,{"x":1},"carryover_community"]}`)
+	if !slices.Equal(st.Flags, []string{FeatureCarryoverCommunity}) || !carries(st) {
+		t.Fatalf("flags = %v, features = %v", st.Flags, st.Features())
+	}
+	// The flag without sidecars.generate is no feature.
+	if st := decode(`{"kinds":["bridge.verify"],"flags":["carryover_community"]}`); carries(st) {
+		t.Fatalf("without sidecars.generate: features = %v", st.Features())
+	}
+	// An older Bridge sends none.
+	if st := decode(`{"kinds":["sidecars.generate"]}`); st.Flags != nil || carries(st) {
+		t.Fatalf("no flags: %v, features = %v", st.Flags, st.Features())
+	}
+	// Junk: not a list, and a long list of unknown ones.
+	if st := decode(`{"kinds":["sidecars.generate"],"flags":"carryover_community"}`); st.Flags != nil || carries(st) {
+		t.Fatalf("flags not a list = %v", st.Flags)
+	}
+	long := `"` + strings.Repeat("x", maxLongText) + `"`
+	if st := decode(`{"kinds":["sidecars.generate"],"flags":[` + strings.Repeat(long+",", maxListRead+10) + `"carryover_community"]}`); st.Flags != nil {
+		// The flag past the bound is never read.
+		t.Fatalf("an oversized list kept %v", st.Flags)
+	}
+	// A stored heartbeat reads its flags back.
+	raw, err := json.Marshal(decode(`{"kinds":["sidecars.generate"],"flags":["carryover_community"]}`))
+	if err != nil || !strings.Contains(string(raw), `"flags":["carryover_community"]`) {
+		t.Fatalf("stored = %s, %v", raw, err)
+	}
+}
+
 func TestHeartbeatOnlineWindow(t *testing.T) {
 	t.Parallel()
 	q := newTestQueue(t)

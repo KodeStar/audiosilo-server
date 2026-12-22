@@ -51,6 +51,11 @@ type Status struct {
 	// the narration of a book with no ebook (Phase 3d; sent only once this
 	// server's heartbeat reply accepts it, AcceptReadalongNarration).
 	ReadalongNarration bool `json:"readalong_narration,omitempty"`
+	// Flags are the Bridge's optional abilities that need no block of their
+	// own (sent only once this server's heartbeat reply accepts them,
+	// AcceptFlags): read leniently (flagList), and only the ones this server
+	// knows are kept (knownFlags), so a newer Bridge's never refuse a heartbeat.
+	Flags flagList `json:"flags,omitempty"`
 }
 
 // Estimates are the Bridge's costing figures, one block per job family. A key the
@@ -188,6 +193,16 @@ func (h *Heartbeat) Online(now time.Time) bool {
 // CanContribute). The contributions module needs it.
 const FeatureContribute = "contribute"
 
+// FeatureCarryoverCommunity is the feature of a Bridge whose generate run
+// builds on an earlier book's community recaps when it has no notes of its
+// own of that book (Bridge 21c): it sent the heartbeat flag of the same name
+// (Flags) and runs sidecars.generate. Without it the console's Generate warns
+// that such a book's successor runs as a series opener.
+const FeatureCarryoverCommunity = "carryover_community"
+
+// knownFlags are the heartbeat flags this server keeps (Status.Flags).
+var knownFlags = []string{FeatureCarryoverCommunity}
+
 // FeatureReadalongNarration is the feature of a Bridge that makes a read-along
 // from the narration of a book with no ebook (Status.ReadalongNarration, while
 // it runs readalong.align).
@@ -201,8 +216,9 @@ func (st Status) InternetOffline() bool {
 
 // Features are what the Bridge offers that the server knows: the job families
 // (the part of each known kind before its dot, "bridge.verify" is "bridge"),
-// plus FeatureContribute while CanContribute and FeatureReadalongNarration
-// while NarrationReadalong; sorted, once each, and never nil
+// plus FeatureContribute while CanContribute, FeatureReadalongNarration
+// while NarrationReadalong and FeatureCarryoverCommunity while it sent that
+// flag and runs sidecars.generate; sorted, once each, and never nil
 // (the wire's features is a list, empty for none). The bridge capability
 // carries them, and a module's RequiresBridge names one.
 func (st Status) Features() []string {
@@ -221,6 +237,9 @@ func (st Status) Features() []string {
 	}
 	if st.NarrationReadalong() {
 		out = append(out, FeatureReadalongNarration)
+	}
+	if slices.Contains(st.Flags, FeatureCarryoverCommunity) && st.Offers(KindSidecars) {
+		out = append(out, FeatureCarryoverCommunity)
 	}
 	slices.Sort(out)
 	return out
@@ -320,6 +339,24 @@ type (
 	libraryList []LibraryStatus
 	workerList  []Worker
 )
+
+// flagList is a heartbeat's flags, read leniently: up to maxListRead entries
+// read (readList), the strings among them kept, and anything that isn't a list
+// read as none, so a malformed one never refuses the heartbeat. Validate keeps
+// the known ones.
+type flagList []string
+
+func (l *flagList) UnmarshalJSON(b []byte) error {
+	*l = nil
+	raw, _ := readList[json.RawMessage](b, false) // lenient: a malformed list is no flags
+	for _, r := range raw {
+		var f string
+		if json.Unmarshal(r, &f) == nil {
+			*l = append(*l, f)
+		}
+	}
+	return nil
+}
 
 func (l *kindList) UnmarshalJSON(b []byte) (err error) {
 	*l, err = readList[string](b, true)
@@ -424,6 +461,11 @@ func (st *Status) Validate() error {
 	}
 	st.Estimates.validate()
 	st.Setup = st.Setup.validate()
+	st.Flags = slices.DeleteFunc(slices.Compact(slices.Sorted(slices.Values(st.Flags))),
+		func(f string) bool { return !slices.Contains(knownFlags, f) })
+	if len(st.Flags) == 0 {
+		st.Flags = nil
+	}
 	if st.Kinds == nil {
 		st.Kinds = []string{}
 	}
