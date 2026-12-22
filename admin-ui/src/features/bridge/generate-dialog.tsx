@@ -376,7 +376,16 @@ function SeriesSection({
   };
   const listRef = useRef<HTMLOListElement>(null);
   useEffect(() => {
-    listRef.current?.querySelector('[aria-current]')?.scrollIntoView?.({ block: 'nearest' });
+    // Only the list scrolls, by the least that shows the row (the books
+    // before it stay in view): scrollIntoView would scroll the dialog's body
+    // too, opening it past the cost when the series sits below the fold.
+    const list = listRef.current;
+    const row = list?.querySelector('[aria-current]');
+    if (!list || !row) return;
+    const r = row.getBoundingClientRect();
+    const l = list.getBoundingClientRect();
+    if (r.top < l.top) list.scrollTop += r.top - l.top;
+    else if (r.bottom > l.bottom) list.scrollTop += r.bottom - l.bottom;
   }, []);
   const more = (key: string) => <li className="ml-10 text-muted-foreground">{t(key)}</li>;
   return (
