@@ -1018,27 +1018,45 @@ export function planEstimate(
  */
 export type SeriesChoice = 'upTo' | 'whole' | 'just';
 
-/** The series block's books split around the dialog's book, in reading order. */
-function aroundCurrent(books: readonly SeriesBook[]) {
+/** Where a listed book's place in the series starts (a range's start). */
+const placeStart = (b: SeriesBook) => parseFloat(b.series_index);
+
+/**
+ * The series block's books split around the dialog's book, in reading order,
+ * and `earlier`: the ones before it that start below its place. A copy at its
+ * place, or a single book at a range's start, is listed before it but is never
+ * generated first or built on (the server's `earlier` alike).
+ */
+function aroundCurrent(books: readonly SeriesBook[]): {
+  before: SeriesBook[];
+  earlier: SeriesBook[];
+  current?: SeriesBook;
+  after: SeriesBook[];
+} {
   const at = books.findIndex((b) => b.current);
+  if (at < 0) return { before: [], earlier: [], after: [] };
+  const current = books[at];
+  const before = books.slice(0, at);
+  const start = placeStart(current);
   return {
-    before: at < 0 ? [] : books.slice(0, at),
-    current: at < 0 ? undefined : books[at],
-    after: at < 0 ? [] : books.slice(at + 1),
+    before,
+    earlier: before.filter((b) => !(placeStart(b) >= start)),
+    current,
+    after: books.slice(at + 1),
   };
 }
 
 const missing = (b: SeriesBook) => b.state === 'missing';
 
 /**
- * The choices worth offering, in order: `upTo` while a book before it is
+ * The choices worth offering, in order: `upTo` while an earlier book is
  * missing, `whole` while one after it is, and `just` beside either; none when
  * every choice would queue the book alone.
  */
 export function seriesChoices(books: readonly SeriesBook[]): SeriesChoice[] {
-  const { before, after } = aroundCurrent(books);
+  const { earlier, after } = aroundCurrent(books);
   const out: SeriesChoice[] = [];
-  if (before.some(missing)) out.push('upTo');
+  if (earlier.some(missing)) out.push('upTo');
   if (after.some(missing)) out.push('whole');
   return out.length ? [...out, 'just'] : [];
 }
@@ -1051,22 +1069,23 @@ export function defaultSeriesChoice(books: readonly SeriesBook[]): SeriesChoice 
 /**
  * The books a choice queues besides the dialog's book, in reading order: only
  * missing ones (a book done, with an open generate job, or that couldn't be
- * checked is never queued). The dialog's book goes in its place among them.
+ * checked is never queued), `upTo` only the earlier ones. The dialog's book
+ * goes in its place among them.
  */
 export function seriesChoiceBooks(
   books: readonly SeriesBook[],
   choice: SeriesChoice,
 ): { before: SeriesBook[]; after: SeriesBook[] } {
-  const { before, after } = aroundCurrent(books);
+  const { before, earlier, after } = aroundCurrent(books);
   return {
-    before: choice === 'just' ? [] : before.filter(missing),
+    before: choice === 'just' ? [] : (choice === 'upTo' ? earlier : before).filter(missing),
     after: choice === 'whole' ? after.filter(missing) : [],
   };
 }
 
 /**
- * The one sentence saying what the run builds on, from the nearest book before
- * the dialog's book: an open generate job there means it waits for that book
+ * The one sentence saying what the run builds on, from the nearest earlier book
+ * (aroundCurrent): an open generate job there means it waits for that book
  * and builds on it; a missing one goes first when the choice queues it, else
  * the book starts without it; a done one is built on, unless its recaps are
  * only the community's and the Bridge can't build on those
@@ -1079,8 +1098,8 @@ export function seriesSentence(
   choice: SeriesChoice,
   carryover: boolean,
 ): Phrase {
-  const { before, current } = aroundCurrent(books);
-  const prev = before.at(-1);
+  const { earlier, current } = aroundCurrent(books);
+  const prev = earlier.at(-1);
   const values = { book: current?.series_index ?? '', prev: prev?.series_index ?? '' };
   if (!prev) return { key: 'bridge.generate.series.opens', values };
   switch (prev.state) {

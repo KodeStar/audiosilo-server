@@ -801,6 +801,43 @@ func TestBridgeEstimateSeriesBounds(t *testing.T) {
 	}
 }
 
+// Earlier holds only books that start below the book's own place: a copy at
+// its place listed before it by path, or a single book at a range's start, is
+// in the series block but never generated first (as EarlierInSeries' pos < ?
+// had it), so an older client's Generate never queues it.
+func TestBridgeEstimateEarlierSkipsItsPlace(t *testing.T) {
+	t.Parallel()
+	b := newBridgeEnv(t)
+	ctx := context.Background()
+	for _, bk := range []catalog.Book{
+		{RelPath: "Dup/1", SeriesIndex: 1},
+		{RelPath: "Dup/2 a", SeriesIndex: 2},
+		{RelPath: "Dup/2 b", SeriesIndex: 2},
+		{RelPath: "Dup/3", SeriesIndex: 3},
+		{RelPath: "Dup/3-4", SeriesIndex: 3, SeriesIndexEnd: 4},
+	} {
+		bk.LibraryID, bk.Title, bk.Series, bk.AddedAt = b.lib.ID, "Book "+bk.RelPath, "Dup", "2020-01-01"
+		if _, err := b.cat.UpsertBook(ctx, &bk); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b.beatWith(t, true, true, sidecarsEstimates)
+	for path, want := range map[string][]string{
+		"Dup/2 b": {"Dup/1"},
+		"Dup/3-4": {"Dup/1", "Dup/2 a", "Dup/2 b"},
+	} {
+		_, est, body := b.estimate(t, b.adminTok, b.lib.ID, path)
+		if got := earlierPaths(est); !slices.Equal(got, want) {
+			t.Fatalf("earlier for %s = %v, want %v (%s)", path, got, want, body)
+		}
+	}
+	// Listed all the same: the copy and the range's start are before it.
+	_, est, _ := b.estimate(t, b.adminTok, b.lib.ID, "Dup/3-4")
+	if got, want := seriesStates(est), []string{"Dup/1=missing", "Dup/2 a=missing", "Dup/2 b=missing", "Dup/3=missing", "Dup/3-4=missing*"}; !slices.Equal(got, want) {
+		t.Fatalf("series = %v, want %v", got, want)
+	}
+}
+
 // Metadata off: nothing is community, nothing is looked up.
 func TestBridgeEstimateMetadataOff(t *testing.T) {
 	t.Parallel()

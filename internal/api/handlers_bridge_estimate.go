@@ -170,6 +170,8 @@ type seriesBook struct {
 	RecapsFrom  string `json:"recaps_from,omitempty"`
 	JobID       int64  `json:"job_id,omitempty"`
 	Description *bool  `json:"description,omitempty"`
+	// start is its position (a range's start), never sent: earlierOf's.
+	start float64
 }
 
 // seriesState is a book's state in the series block, one rule for both
@@ -445,7 +447,7 @@ func (a *API) estimateSeriesOf(ctx context.Context, book *catalog.Book, out *bri
 		}
 		b := seriesBook{earlierBook: earlierBook{LibraryID: m.LibraryID, Path: m.RelPath, Title: m.Title,
 			SeriesIndex: catalog.FormatSeriesRange(m.Position, m.PositionEnd),
-			ASRHours:    cost.ASRHours, AgentCostUSD: cost.AgentCostUSD}, Current: i == current}
+			ASRHours:    cost.ASRHours, AgentCostUSD: cost.AgentCostUSD}, Current: i == current, start: m.Position}
 		job := jobs[m.RelPath]
 		// A book not asked about has an open job (its state says so first) or
 		// a recap list (done), so unknown matters only for one asked about.
@@ -464,17 +466,21 @@ func (a *API) estimateSeriesOf(ctx context.Context, book *catalog.Book, out *bri
 // earlierOf is the estimate's earlier books from its series block: the nearest
 // maxEarlier missing books before the current one, in reading order, so a book
 // with an open generate job or recaps (generated or the community's) is never
-// offered again, nor one the community couldn't be asked about.
+// offered again, nor one the community couldn't be asked about. Only a book
+// starting below the current one's place is earlier: the block lists a copy at
+// its place, or a single book at a range's start, before it by path or end,
+// but neither is generated first.
 func earlierOf(block *seriesBlock) []earlierBook {
 	out := []earlierBook{}
 	if block == nil {
 		return out
 	}
-	for _, b := range block.Books {
-		if b.Current {
-			break
-		}
-		if b.State == seriesMissing {
+	at := slices.IndexFunc(block.Books, func(b seriesBook) bool { return b.Current })
+	if at < 0 {
+		return out
+	}
+	for _, b := range block.Books[:at] {
+		if b.State == seriesMissing && b.start < block.Books[at].start {
 			out = append(out, b.earlierBook)
 		}
 	}

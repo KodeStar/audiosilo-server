@@ -4442,8 +4442,9 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   a recap list here or the community's recaps is `done` with `recaps_from`, else `unknown` when the community
   couldn't be asked, else `missing`; the community asked, a chunk of 10 at a time, only about books with no open job
   whose recaps or description aren't generated here; `description` absent when not known; null for a book in no
-  numbered series, absent under `brief`), `earlier` (the nearest 10 `missing` books before it, from the series
-  block, kept for older clients: a book with an open job is never in it), and any
+  numbered series, absent under `brief`), `earlier` (the nearest 10 `missing` books before it that start below its
+  place, from the series block, kept for older clients: a book with an open job is never in it, nor a copy at its
+  place or a single book at its range's start; the console's Up to here and its sentence read the same rule), and any
   open job (`open_job`: the book's open generate job, else the job of another kind that refuses a generate
   job now, `Service.Blocker`, i.e. a queued or working `chapters.detect` or `sidecars.contribute` job, never
   a share held while `contributions` is off; its `kind` says which, additive: the player's Generate holds

@@ -605,6 +605,20 @@ describe('the series in the generate dialog (server#638)', () => {
     expect([paths(just.before), paths(just.after)]).toEqual([[], []]);
   });
 
+  it('never takes a copy at its place, or a single book at a range start, as an earlier book', () => {
+    // A copy of book 3 listed before it by path: not offered up to here, not built on.
+    const copy = [sb('2', { state: 'done', recaps_from: 'generated' }), sb('3 copy'), cur()];
+    copy[1].series_index = '3';
+    expect(seriesChoices(copy)).toEqual([]);
+    expect(paths(seriesChoiceBooks(copy, 'upTo').before)).toEqual([]);
+    expect(sentence(copy)).toBe('Book 3 builds on book 2.');
+    // Book 3 before the omnibus 3-4: the omnibus opens with it.
+    const omnibus = [sb('2'), sb('3'), sb('3-4', { current: true })];
+    expect(seriesChoices(omnibus)).toEqual(['upTo', 'just']);
+    expect(paths(seriesChoiceBooks(omnibus, 'upTo').before)).toEqual(['S/2']);
+    expect(sentence(omnibus)).toBe('Book 2 goes first; book 3-4 waits for it and builds on it.');
+  });
+
   it('says in one sentence what the run builds on, from the nearest book before it', () => {
     expect(sentence([cur(), sb('4')])).toBe('Book 3 opens the series.');
     for (const state of ['queued', 'generating', 'waiting'] as const) {
