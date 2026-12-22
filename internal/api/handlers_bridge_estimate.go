@@ -6,6 +6,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/kodestar/audiosilo-server/internal/bridge"
@@ -384,9 +385,9 @@ func (a *API) localContent(ctx context.Context, book *catalog.Book) (hasContent,
 // holds, each with its state (seriesState: their open generate jobs read at
 // once, bridge.Service.OpenJobsFor) and what generating it is expected to
 // cost, from the Bridge's figures in st (audio: no look into its folder). The
-// community is asked (meta.Service.Coverages, coverageChunk books at a time)
-// only about the books it can change something for: those with no open job
-// whose recaps or description aren't generated here.
+// community is asked (meta.Service.Coverages, coverageChunk books an ask, the
+// asks at once) only about the books it can change something for: those with
+// no open job whose recaps or description aren't generated here.
 func (a *API) estimateSeriesOf(ctx context.Context, book *catalog.Book, out *bridgeEstimate, st bridge.Status) (*seriesBlock, error) {
 	near, err := a.cat.SeriesAround(ctx, book, catalog.Scope{LibraryID: book.LibraryID, AllowAll: true}, seriesAround, seriesAround)
 	if err != nil || near == nil {
@@ -438,11 +439,19 @@ func (a *API) estimateSeriesOf(ctx context.Context, book *catalog.Book, out *bri
 			}
 			ids = nil
 		}
+		// The chunks are asked at once: one after another, a community that
+		// stalls would hold the estimate for a lookup budget per chunk.
+		var wg sync.WaitGroup
 		for lo := 0; lo < len(ids); lo += coverageChunk {
-			for j, c := range a.meta.Coverages(ctx, ids[lo:min(lo+coverageChunk, len(ids))]) {
-				comm[ask[lo+j]] = community{has: coverageContent(c), known: c.Known}
-			}
+			chunk := ids[lo:min(lo+coverageChunk, len(ids))]
+			wg.Go(func() {
+				// Each chunk writes only its own books' entries.
+				for j, c := range a.meta.Coverages(ctx, chunk) {
+					comm[ask[lo+j]] = community{has: coverageContent(c), known: c.Known}
+				}
+			})
 		}
+		wg.Wait()
 	}
 	block := &seriesBlock{Name: near.Name, MoreBefore: near.MoreBefore, MoreAfter: near.MoreAfter,
 		Books: make([]seriesBook, len(members))}
