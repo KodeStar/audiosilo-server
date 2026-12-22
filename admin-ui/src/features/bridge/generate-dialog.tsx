@@ -117,7 +117,8 @@ function GenerateForm({
   const series = e?.series ?? undefined;
   const seriesChoice = choice ?? defaultSeriesChoice(series?.books ?? []);
   const chosen = seriesChoiceBooks(series?.books ?? [], seriesChoice);
-  const describeBooks = e && describe ? describeCandidates(e) : [];
+  const candidates = e ? describeCandidates(e) : [];
+  const describeBooks = describe ? candidates : [];
   // Contributing only while the module is on and the Bridge can (the server
   // refuses it otherwise).
   const canContribute = contributeOffered(server, Boolean(e?.can_contribute));
@@ -192,7 +193,7 @@ function GenerateForm({
                 />
               ) : null
             }
-            describeCount={describeCandidates(e).length}
+            describeCount={candidates.length}
             describe={describe}
             onDescribe={setDescribe}
           />
@@ -420,17 +421,17 @@ function SeriesSection({
           label={t('bridge.generate.series.choice')}
           value={choice}
           onValueChange={onChoice}
-          options={choices.map((c) => ({
-            value: c,
-            title: t(`bridge.generate.series.${c}`),
-            description:
-              c === 'just'
-                ? t('bridge.generate.series.justBody')
-                : t(`bridge.generate.series.${c}Body`, {
-                    count: count(c),
-                    n: formatNumber(count(c), lang),
-                  }),
-          }))}
+          options={choices.map((c) => {
+            const n = count(c);
+            return {
+              value: c,
+              title: t(`bridge.generate.series.${c}`),
+              description: t(`bridge.generate.series.${c}Body`, {
+                count: n,
+                n: formatNumber(n, lang),
+              }),
+            };
+          })}
         />
       ) : null}
       <p className="text-[12.5px]">
