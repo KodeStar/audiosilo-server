@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"slices"
 	"time"
@@ -166,15 +167,16 @@ type seriesBook struct {
 }
 
 // seriesState is a book's state in the series block, one rule for both
-// clients: an open generate job not being cancelled says how far it is (queued
-// or claimed: queued; running: generating; parked: waiting), else recaps
-// generated here (a recap list) or the community's make it done, else a
-// community that couldn't be asked leaves it unknown (never queued on a
-// guess), else it is missing. An open job comes first: the Bridge holds a
-// later book's run for an earlier one it hasn't finished, a run over recaps
-// already there included. Its second answer is where done's recaps come from.
-func seriesState(job *bridge.Job, recapList bool, community hasContent, communityUnknown bool) (state, from string) {
-	if job != nil && !job.CancelRequested {
+// clients: its open generate job (nil for none, a job being cancelled
+// included) says how far it is (queued or claimed: queued; running:
+// generating; parked: waiting), else recaps generated here (a recap list) or
+// the community's make it done, else a community that couldn't be asked leaves
+// it unknown (never queued on a guess), else it is missing. An open job comes
+// first: the Bridge holds a later book's run for an earlier one it hasn't
+// finished, a run over recaps already there included. Its second answer is
+// where done's recaps come from.
+func seriesState(job *bridge.Job, recapList, communityRecaps, communityUnknown bool) (state, from string) {
+	if job != nil {
 		switch job.State {
 		case bridge.StateRunning:
 			return seriesGenerating, ""
@@ -187,7 +189,7 @@ func seriesState(job *bridge.Job, recapList bool, community hasContent, communit
 	switch {
 	case recapList:
 		return seriesDone, "generated"
-	case community.Recaps:
+	case communityRecaps:
 		return seriesDone, "community"
 	case communityUnknown:
 		return seriesUnknown, ""
@@ -320,7 +322,12 @@ func (a *API) communityContent(ctx context.Context, book *catalog.Book) (has has
 	if !c.Known && ctx.Err() == nil {
 		a.log.Warn("community lookup for the bridge estimate failed", "library", book.LibraryID, "path", book.RelPath)
 	}
-	return hasContent{Characters: c.Characters, Recaps: c.Recaps, Description: c.Description}, !c.Known
+	return coverageContent(c), !c.Known
+}
+
+// coverageContent is what a community work carries, as the estimate says it.
+func coverageContent(c meta.Coverage) hasContent {
+	return hasContent{Characters: c.Characters, Recaps: c.Recaps, Description: c.Description}
 }
 
 // coverageBooks is what meta.Service.Coverages asks about books by: each one's
@@ -387,38 +394,39 @@ func (a *API) estimateSeriesOf(ctx context.Context, book *catalog.Book, out *bri
 	if err != nil {
 		return nil, err
 	}
+	// A job being cancelled is no longer open here: its book is offered again.
+	maps.DeleteFunc(jobs, func(_ string, j *bridge.Job) bool { return j.CancelRequested })
+	// known: what the community carries for the book is known (none with
+	// metadata off); false while it wasn't asked or couldn't be.
 	type community struct {
-		has     hasContent
-		unknown bool
-		asked   bool
+		has   hasContent
+		known bool
 	}
 	comm := make([]community, len(members))
-	comm[current] = community{has: out.Has.Community, unknown: out.Has.CommunityUnknown, asked: true}
+	comm[current] = community{has: out.Has.Community, known: !out.Has.CommunityUnknown}
 	var ask []int
 	for i, m := range members {
-		if i == current || (jobs[m.RelPath] != nil && !jobs[m.RelPath].CancelRequested) {
-			continue
-		}
-		if !a.metadataOn() {
-			comm[i].asked = true // nothing to ask: none
-			continue
-		}
-		if !m.RecapList || !m.GeneratedParts.Description {
+		switch {
+		case i == current || jobs[m.RelPath] != nil:
+		case !a.metadataOn():
+			comm[i].known = true // nothing to ask: none
+		case !m.RecapList || !m.GeneratedParts.Description:
 			ask = append(ask, i)
 		}
 	}
-	for chunk := range slices.Chunk(ask, coverageChunk) {
-		books := make([]*catalog.Book, len(chunk))
-		for j, i := range chunk {
+	if len(ask) > 0 {
+		books := make([]*catalog.Book, len(ask))
+		for j, i := range ask {
 			books[j] = &members[i].Book
 		}
 		ids, err := a.coverageBooks(ctx, books)
 		if err != nil {
 			return nil, err
 		}
-		for j, c := range a.meta.Coverages(ctx, ids) {
-			comm[chunk[j]] = community{has: hasContent{Characters: c.Characters, Recaps: c.Recaps, Description: c.Description},
-				unknown: !c.Known, asked: true}
+		for lo := 0; lo < len(ask); lo += coverageChunk {
+			for j, c := range a.meta.Coverages(ctx, ids[lo:min(lo+coverageChunk, len(ask))]) {
+				comm[ask[lo+j]] = community{has: coverageContent(c), known: c.Known}
+			}
 		}
 	}
 	block := &seriesBlock{Name: near.Name, MoreBefore: near.MoreBefore, MoreAfter: near.MoreAfter,
@@ -432,11 +440,13 @@ func (a *API) estimateSeriesOf(ctx context.Context, book *catalog.Book, out *bri
 			SeriesIndex: catalog.FormatSeriesRange(m.Position, m.PositionEnd),
 			ASRHours:    cost.ASRHours, AgentCostUSD: cost.AgentCostUSD}, Current: i == current}
 		job := jobs[m.RelPath]
-		b.State, b.RecapsFrom = seriesState(job, m.RecapList, comm[i].has, comm[i].unknown)
-		if job != nil && !job.CancelRequested {
+		// A book not asked about has an open job (its state says so first) or
+		// a recap list (done), so unknown matters only for one asked about.
+		b.State, b.RecapsFrom = seriesState(job, m.RecapList, comm[i].has.Recaps, !comm[i].known)
+		if job != nil {
 			b.JobID = job.ID
 		}
-		if desc := m.GeneratedParts.Description || comm[i].has.Description; desc || (comm[i].asked && !comm[i].unknown) {
+		if desc := m.GeneratedParts.Description || comm[i].has.Description; desc || comm[i].known {
 			b.Description = &desc
 		}
 		block.Books[i] = b
