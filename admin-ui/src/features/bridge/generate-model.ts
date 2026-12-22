@@ -846,7 +846,7 @@ export type Contribute = NonNullable<SidecarsGenerateParams['contribute']>;
 
 /**
  * The jobs queued for books already in reading order (the book dialog's
- * earlier books then the book, or the series batch's queue), each book once.
+ * chosen series books around the book, or the series batch's queue), each book once.
  * Ids ascend, so the Bridge claims them in that order.
  */
 export function generatePlan(

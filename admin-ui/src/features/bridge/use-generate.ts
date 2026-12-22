@@ -78,8 +78,8 @@ export function useBookGenerateJob(
 
 /**
  * A book's generate estimate. The full one (the confirmation dialog) holds the
- * source, the earlier books of the series and the cost; the `brief` one leaves
- * out the costly look-ups (`earlier: []`, `source: "audio"`) but still says
+ * source, the series around the book and the cost; the `brief` one leaves
+ * out the costly look-ups (`earlier: []`, no `series`, `source: "audio"`) but still says
  * what the book has, whether a job is open, whether the library is writable,
  * and the cost figures: enough for the card's action and the series batch.
  * Each has its own key.
