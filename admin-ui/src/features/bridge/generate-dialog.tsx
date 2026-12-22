@@ -389,8 +389,11 @@ function SeriesSection({
     if (!list || !row) return;
     const r = row.getBoundingClientRect();
     const l = list.getBoundingClientRect();
-    if (r.top < l.top) list.scrollTop += r.top - l.top;
-    else if (r.bottom > l.bottom) list.scrollTop += r.bottom - l.bottom;
+    // The dialog opens with a zoom, so the rects are scaled: turn on-screen
+    // pixels back into the list's own (scrollTop) pixels.
+    const scale = l.height > 0 ? list.offsetHeight / l.height : 1;
+    if (r.top < l.top) list.scrollTop += (r.top - l.top) * scale;
+    else if (r.bottom > l.bottom) list.scrollTop += (r.bottom - l.bottom) * scale;
   }, []);
   const more = (key: string) => <li className="ml-10 text-muted-foreground">{t(key)}</li>;
   return (
