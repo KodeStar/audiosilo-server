@@ -154,13 +154,15 @@ const (
 	seriesQueued     = "queued"
 	seriesGenerating = "generating"
 	seriesWaiting    = "waiting"
+	seriesBusy       = "busy"
 	seriesMissing    = "missing"
 	seriesUnknown    = "unknown"
 )
 
 // seriesBook is a book of the series block: its place and cost (earlierBook's
-// fields), its state (seriesState), where its recaps come from when done
-// (generated or community), its open generate job's id in an open state, and
+// fields), its state (seriesState: done, queued, generating, waiting, busy,
+// missing or unknown), where its recaps come from when done (generated or
+// community), its open generate job's id in an open state, and
 // whether it has a description, generated here or the community's: absent when
 // that isn't known (the community wasn't asked, or couldn't be, and none is
 // generated), so the dialog never offers one on a guess.
@@ -179,12 +181,16 @@ type seriesBook struct {
 // clients: its open generate job (nil for none, a job being cancelled
 // included) says how far it is (queued or claimed: queued; running:
 // generating; parked: waiting), else recaps generated here (a recap list) or
-// the community's make it done, else a community that couldn't be asked leaves
-// it unknown (never queued on a guess), else it is missing. An open job comes
-// first: the Bridge holds a later book's run for an earlier one it hasn't
-// finished, a run over recaps already there included. Its second answer is
-// where done's recaps come from.
-func seriesState(job *bridge.Job, recapList, communityRecaps, communityUnknown bool) (state, from string) {
+// the community's make it done, else an open job of another kind that refuses
+// a generate job now (blocked: bridge.Service.BlockersFor, a queued or working
+// chapter detection, say) makes it busy (never queued: its request would be
+// refused), else a community that couldn't be asked leaves it unknown (never
+// queued on a guess), else it is missing. An open generate job comes first:
+// the Bridge holds a later book's run for an earlier one it hasn't finished, a
+// run over recaps already there included. A done book stays done whatever else
+// runs on it (a read-along made after its run, say): its recaps are built on
+// all the same. Its second answer is where done's recaps come from.
+func seriesState(job *bridge.Job, blocked, recapList, communityRecaps, communityUnknown bool) (state, from string) {
 	if job != nil {
 		switch job.State {
 		case bridge.StateRunning:
@@ -200,6 +206,8 @@ func seriesState(job *bridge.Job, recapList, communityRecaps, communityUnknown b
 		return seriesDone, "generated"
 	case communityRecaps:
 		return seriesDone, "community"
+	case blocked:
+		return seriesBusy, ""
 	case communityUnknown:
 		return seriesUnknown, ""
 	}
@@ -382,9 +390,10 @@ func (a *API) localContent(ctx context.Context, book *catalog.Book) (hasContent,
 // estimateSeriesOf is the series block of book (nil for a book in no numbered
 // series): the books around it in its library (catalog.SeriesAround, any
 // spelling of the series), the book itself among them from what out already
-// holds, each with its state (seriesState: their open generate jobs read at
-// once, bridge.Service.OpenJobsFor) and what generating it is expected to
-// cost, from the Bridge's figures in st (audio: no look into its folder). The
+// holds, each with its state (seriesState: their open generate jobs and the
+// open jobs that refuse one read at once, bridge.Service.OpenJobsFor and
+// BlockersFor) and what generating it is expected to cost, from the Bridge's
+// figures in st (audio: no look into its folder). The
 // community is asked (meta.Service.Coverages, coverageChunk books an ask, the
 // asks at once) only about the books it can change something for: those with
 // no open job whose recaps or description aren't generated here.
@@ -406,6 +415,10 @@ func (a *API) estimateSeriesOf(ctx context.Context, book *catalog.Book, out *bri
 	}
 	// A job being cancelled is no longer open here: its book is offered again.
 	maps.DeleteFunc(jobs, func(_ string, j *bridge.Job) bool { return j.CancelRequested })
+	blockers, err := a.bridge.BlockersFor(ctx, bridge.KindSidecars, book.LibraryID, paths)
+	if err != nil {
+		return nil, err
+	}
 	// known: what the community carries for the book is known (none with
 	// metadata off); false while it wasn't asked or couldn't be.
 	type community struct {
@@ -466,7 +479,7 @@ func (a *API) estimateSeriesOf(ctx context.Context, book *catalog.Book, out *bri
 		job := jobs[m.RelPath]
 		// A book not asked about has an open job (its state says so first) or
 		// a recap list (done), so unknown matters only for one asked about.
-		b.State, b.RecapsFrom = seriesState(job, m.RecapList, comm[i].has.Recaps, !comm[i].known)
+		b.State, b.RecapsFrom = seriesState(job, blockers[m.RelPath] != nil, m.RecapList, comm[i].has.Recaps, !comm[i].known)
 		if job != nil {
 			b.JobID = job.ID
 		}
@@ -481,10 +494,11 @@ func (a *API) estimateSeriesOf(ctx context.Context, book *catalog.Book, out *bri
 // earlierOf is the estimate's earlier books from its series block: the nearest
 // maxEarlier missing books before the current one, in reading order, so a book
 // with an open generate job or recaps (generated or the community's) is never
-// offered again, nor one the community couldn't be asked about. Only a book
-// starting below the current one's place is earlier: the block lists a copy at
-// its place, or a single book at a range's start, before it by path or end,
-// but neither is generated first.
+// offered again, nor one busy with a job that refuses a generate job, nor one
+// the community couldn't be asked about. Only a book starting below the
+// current one's place is earlier: the block lists a copy at its place, or a
+// single book at a range's start, before it by path or end, but neither is
+// generated first.
 func earlierOf(block *seriesBlock) []earlierBook {
 	out := []earlierBook{}
 	if block == nil {

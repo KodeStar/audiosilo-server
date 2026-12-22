@@ -1068,18 +1068,25 @@ export function defaultSeriesChoice(books: readonly SeriesBook[]): SeriesChoice 
 
 /**
  * The books a choice queues besides the dialog's book, in reading order: only
- * missing ones (a book done, with an open generate job, or that couldn't be
- * checked is never queued), `upTo` only the earlier ones. The dialog's book
- * goes in its place among them.
+ * missing ones (a book done, with an open generate job, busy with another job
+ * or that couldn't be checked is never queued), `upTo` only the earlier ones.
+ * The dialog's book goes in its place among them. `busy` is the busy books the
+ * choice passes over (its range's, none for `just`), which the dialog counts
+ * apart.
  */
 export function seriesChoiceBooks(
   books: readonly SeriesBook[],
   choice: SeriesChoice,
-): { before: SeriesBook[]; after: SeriesBook[] } {
+): { before: SeriesBook[]; after: SeriesBook[]; busy: SeriesBook[] } {
   const { before, earlier, after } = aroundCurrent(books);
+  const range =
+    choice === 'just'
+      ? { before: [], after: [] }
+      : { before: choice === 'upTo' ? earlier : before, after: choice === 'whole' ? after : [] };
   return {
-    before: choice === 'just' ? [] : (choice === 'upTo' ? earlier : before).filter(missing),
-    after: choice === 'whole' ? after.filter(missing) : [],
+    before: range.before.filter(missing),
+    after: range.after.filter(missing),
+    busy: [...range.before, ...range.after].filter((b) => b.state === 'busy'),
   };
 }
 
@@ -1090,8 +1097,9 @@ export function seriesChoiceBooks(
  * the book starts without it; a done one is built on, unless its recaps are
  * only the community's and the Bridge can't build on those
  * (the estimate's `can_carryover`, `carryover`): then the book runs as a series
- * opener; one that couldn't be checked may be missed. No book before it: it
- * opens the series.
+ * opener; one busy with another job isn't generated now, so the book may start
+ * without it (it never goes first); one that couldn't be checked may be missed.
+ * No book before it: it opens the series.
  */
 export function seriesSentence(
   books: readonly SeriesBook[],
@@ -1112,6 +1120,8 @@ export function seriesSentence(
         key: choice === 'just' ? 'bridge.generate.series.without' : 'bridge.generate.series.first',
         values,
       };
+    case 'busy':
+      return { key: 'bridge.generate.series.busy', values };
     case 'unknown':
       return { key: 'bridge.generate.series.unchecked', values };
     default:

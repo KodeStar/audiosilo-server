@@ -410,6 +410,63 @@ describe('generate characters and recaps', () => {
     expect(within(dialog).queryByText(/starts fresh/)).toBeNull();
   });
 
+  it('shows a book busy with another job, counts it apart, and never queues it', async () => {
+    const user = userEvent.setup();
+    const calls = mockFetch(
+      routes({
+        'GET /admin/bridge/estimate': {
+          body: estimate({
+            series: {
+              name: 'Stormlight',
+              more_before: false,
+              more_after: false,
+              books: [
+                seriesBook('0.5'),
+                seriesBook('0.7', { state: 'busy' }),
+                thisBook(),
+                seriesBook('2', { state: 'busy' }),
+                seriesBook('3'),
+              ],
+            },
+          }),
+        },
+        'POST /admin/bridge/jobs': (req) => ({
+          status: 201,
+          body: job({ ...(req.body as Partial<BridgeJob>), state: 'queued' }),
+        }),
+      }),
+    );
+    renderApp(URL);
+    await user.click(await screen.findByRole('button', { name: 'Generate characters and recaps' }));
+    const dialog = await screen.findByRole('dialog');
+    const series = await within(dialog).findByRole('region', { name: 'Series: Stormlight' });
+    expect(within(series).getAllByText('Busy with another job')).toHaveLength(2);
+    // Up to here: the busy book before is passed over, and never goes first.
+    expect(
+      within(series).getByText('1 book busy with another job is skipped this time.'),
+    ).toBeInTheDocument();
+    expect(
+      within(series).getByText(
+        "Book 0.7 is busy with another job and isn't generated now, so book 1 may start without it.",
+      ),
+    ).toBeInTheDocument();
+    // This book alone passes over nothing.
+    await user.click(within(series).getByRole('radio', { name: /just this book/i }));
+    expect(within(series).queryByText(/skipped this time/)).toBeNull();
+    // The whole series: both busy books passed over, the missing ones queued.
+    await user.click(within(series).getByRole('radio', { name: /the whole series/i }));
+    expect(
+      within(series).getByText('2 books busy with another job are skipped this time.'),
+    ).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: 'Generate for 3 books' }));
+    await waitFor(() => expect(queued(calls)).toHaveLength(3));
+    expect(queued(calls).map((c) => (c.body as { path: string }).path)).toEqual([
+      'B/0.5',
+      BOOK_PATH,
+      'B/3',
+    ]);
+  });
+
   it("won't queue while the Bridge can't write to the library", async () => {
     const user = userEvent.setup();
     mockFetch(routes({ 'GET /admin/bridge/estimate': { body: estimate({ writable: false }) } }));

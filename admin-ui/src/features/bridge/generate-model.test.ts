@@ -605,6 +605,40 @@ describe('the series in the generate dialog (server#638)', () => {
     expect([paths(just.before), paths(just.after)]).toEqual([[], []]);
   });
 
+  it('never queues a busy book under any choice, and counts the ones a choice passes over', () => {
+    const books = [
+      sb('1', { state: 'busy' }),
+      sb('2'),
+      sb('2.5', { state: 'busy' }),
+      cur(),
+      sb('4', { state: 'busy' }),
+      sb('5'),
+    ];
+    expect(seriesChoices(books)).toEqual(['upTo', 'whole', 'just']);
+    const up = seriesChoiceBooks(books, 'upTo');
+    expect([paths(up.before), paths(up.after), paths(up.busy)]).toEqual([
+      ['S/2'],
+      [],
+      ['S/1', 'S/2.5'],
+    ]);
+    const whole = seriesChoiceBooks(books, 'whole');
+    expect([paths(whole.before), paths(whole.after), paths(whole.busy)]).toEqual([
+      ['S/2'],
+      ['S/5'],
+      ['S/1', 'S/2.5', 'S/4'],
+    ]);
+    const just = seriesChoiceBooks(books, 'just');
+    expect([paths(just.before), paths(just.after), paths(just.busy)]).toEqual([[], [], []]);
+    // Busy books alone: nothing to choose, and none is ever queued.
+    const allBusy = [sb('2', { state: 'busy' }), cur(), sb('4', { state: 'busy' })];
+    expect(seriesChoices(allBusy)).toEqual([]);
+    expect(defaultSeriesChoice(allBusy)).toBe('just');
+    for (const choice of ['upTo', 'whole', 'just'] as const) {
+      const { before, after } = seriesChoiceBooks(allBusy, choice);
+      expect([...before, ...after]).toEqual([]);
+    }
+  });
+
   it('never takes a copy at its place, or a single book at a range start, as an earlier book', () => {
     // A copy of book 3 listed before it by path: not offered up to here, not built on.
     const copy = [sb('2', { state: 'done', recaps_from: 'generated' }), sb('3 copy'), cur()];
@@ -647,6 +681,12 @@ describe('the series in the generate dialog (server#638)', () => {
     expect(sentence([sb('2', { state: 'unknown' }), cur()])).toBe(
       "Book 2 couldn't be checked, so book 3 may start without it.",
     );
+    // A busy book never goes first, whatever the choice.
+    for (const choice of ['upTo', 'whole', 'just'] as const) {
+      expect(sentence([sb('1'), sb('2', { state: 'busy' }), cur(), sb('4')], choice)).toBe(
+        "Book 2 is busy with another job and isn't generated now, so book 3 may start without it.",
+      );
+    }
   });
 
   it('offers a description only for books done from recaps generated here, known to have none', () => {

@@ -3340,10 +3340,13 @@ export interface EarlierBook {
 /**
  * A book's state in the estimate's series block (api.seriesState): `done` (recaps
  * generated here or the community's: `recaps_from`), an open generate job
- * `queued`, `generating` or `waiting` (parked, needs attention), `missing`
- * (none), or `unknown` (the community couldn't be asked: never queued).
+ * `queued`, `generating` or `waiting` (parked, needs attention), `busy` (an open
+ * job of another kind refuses a generate job now, a chapter detection, say:
+ * never queued), `missing` (none), or `unknown` (the community couldn't be
+ * asked: never queued).
  */
-export type SeriesBookState = 'done' | 'queued' | 'generating' | 'waiting' | 'missing' | 'unknown';
+export type SeriesBookState =
+  'done' | 'queued' | 'generating' | 'waiting' | 'busy' | 'missing' | 'unknown';
 
 /** A book of the estimate's series block (api.seriesBook). */
 export interface SeriesBook extends EarlierBook {

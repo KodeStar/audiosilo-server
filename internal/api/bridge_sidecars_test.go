@@ -775,6 +775,94 @@ func earlierPaths(est bridgeEstimate) []string {
 	return out
 }
 
+// A series book with an open job that refuses a generate job (a queued
+// chapter detection, contribution or read-along: bridge.Service.Blocker's rule)
+// is busy, never earlier; one whose job gives way (a parked detection, which a
+// generate job cancels) is missing and earlier as before; a book with generated
+// recaps stays done while a read-along runs on it.
+func TestBridgeEstimateSeriesBusy(t *testing.T) {
+	t.Parallel()
+	b := newBridgeEnv(t)
+	ctx := context.Background()
+	setModule(t, b.testEnv, b.adminTok, true)
+	for i := 1; i <= 7; i++ {
+		bk := catalog.Book{LibraryID: b.lib.ID, RelPath: fmt.Sprintf("Arc/%d", i), Series: "Arc", SeriesIndex: float64(i),
+			Title: fmt.Sprintf("Arc %d", i), AddedAt: "2020-01-01"}
+		if _, err := b.cat.UpsertBook(ctx, &bk); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := b.cat.SetAttachments(ctx, b.lib.ID, map[string]catalog.AttachmentsReading{
+		"Arc/4": {Sig: metadata.AttachmentRecaps + ":1:1", Files: metadata.AttachmentFiles{Recaps: &model.Recaps{Recaps: []model.Recap{{Text: "So far."}}}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	b.beatKinds(t, `,"setup":`+setupBlock(true)+`,"estimates":`+sidecarsEstimates, bridge.KindVerify, bridge.KindSidecars,
+		bridge.KindDetectChapters, bridge.KindContribute, bridge.KindReadalong)
+	enqueue := func(kind, path string) {
+		t.Helper()
+		if _, _, err := b.api.bridge.Enqueue(ctx, bridge.NewJob{Kind: kind, LibraryID: &b.lib.ID, Path: &path, RequestedBy: b.adminID}); err != nil {
+			t.Fatalf("queue %s for %s: %v", kind, path, err)
+		}
+	}
+	// Arc/5's detection is claimed and parked first (the queue hands out the
+	// oldest), so it gives way.
+	enqueue(bridge.KindDetectChapters, "Arc/5")
+	parked := b.claim(t, bridge.KindDetectChapters)
+	if resp, out := b.do(t, "PATCH", fmt.Sprintf("/api/v1/bridge/jobs/%d", parked.ID), b.bridgeTok,
+		`{"attempt":1,"state":"needs_attention","error":"no headings heard","progress":{"park":{"code":"chapters_not_detected"}}}`); resp.StatusCode != http.StatusOK {
+		t.Fatalf("park: %d %s", resp.StatusCode, out)
+	}
+	enqueue(bridge.KindDetectChapters, "Arc/1")
+	enqueue(bridge.KindContribute, "Arc/2")
+	enqueue(bridge.KindReadalong, "Arc/3")
+	enqueue(bridge.KindReadalong, "Arc/4")
+
+	resp, est, body := b.estimate(t, b.adminTok, b.lib.ID, "Arc/7")
+	if resp.StatusCode != http.StatusOK || est.Series.block == nil {
+		t.Fatalf("estimate: %d %s", resp.StatusCode, body)
+	}
+	want := []string{"Arc/1=busy", "Arc/2=busy", "Arc/3=busy", "Arc/4=done:generated", "Arc/5=missing", "Arc/6=missing", "Arc/7=missing*"}
+	if got := seriesStates(est); !slices.Equal(got, want) {
+		t.Fatalf("series = %v, want %v (%s)", got, want, body)
+	}
+	for _, sb := range est.Series.block.Books[:3] {
+		if sb.JobID != 0 {
+			t.Fatalf("a busy book = %+v, want no job id (its job isn't a generate job)", sb)
+		}
+	}
+	if got := earlierPaths(est); !slices.Equal(got, []string{"Arc/5", "Arc/6"}) {
+		t.Fatalf("earlier = %v, want the missing books only, never a busy one", got)
+	}
+}
+
+// seriesState's order: an open generate job wins over a blocker, recaps
+// (generated or the community's) over a blocker, and a blocker over a
+// community that couldn't be asked.
+func TestSeriesStatePrecedence(t *testing.T) {
+	t.Parallel()
+	queued := &bridge.Job{State: bridge.StateQueued}
+	for _, c := range []struct {
+		job                                          *bridge.Job
+		blocked, recapList, communityRecaps, unknown bool
+		want                                         string
+	}{
+		{job: queued, blocked: true, want: seriesQueued},
+		{job: &bridge.Job{State: bridge.StateRunning}, blocked: true, want: seriesGenerating},
+		{job: &bridge.Job{State: bridge.StateNeedsAttention}, blocked: true, want: seriesWaiting},
+		{blocked: true, recapList: true, want: seriesDone},
+		{blocked: true, communityRecaps: true, want: seriesDone},
+		{blocked: true, unknown: true, want: seriesBusy},
+		{blocked: true, want: seriesBusy},
+		{unknown: true, want: seriesUnknown},
+		{want: seriesMissing},
+	} {
+		if got, _ := seriesState(c.job, c.blocked, c.recapList, c.communityRecaps, c.unknown); got != c.want {
+			t.Errorf("seriesState(%+v) = %s, want %s", c, got, c.want)
+		}
+	}
+}
+
 // The series block's bounds: the nearest books before and after, with more
 // beyond flagged.
 func TestBridgeEstimateSeriesBounds(t *testing.T) {

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"testing"
 
 	"github.com/kodestar/audiosilo-meta/pkg/model"
@@ -21,9 +22,10 @@ import (
 // newWireEstimateEnv: a paired Bridge with figures, mapping the library
 // writable, and a numbered series Saga around Saga/4: Saga/1 with the
 // community's recaps, Saga/1.5 with none (an earlier book still to generate),
-// Saga/2 with generated recaps, Saga/3 with a generate job queued, Saga/4 (a
-// folder holding an ebook) with a hand-placed summary-only recaps.json, and
-// Saga/5 after it. It returns the estimate's URL for Saga/4.
+// Saga/2 with generated recaps, Saga/3 with a generate job queued, Saga/3.5
+// busy with a chapter detection, Saga/4 (a folder holding an ebook) with a
+// hand-placed summary-only recaps.json, and Saga/5 after it. It returns the
+// estimate's URL for Saga/4.
 func newWireEstimateEnv(t *testing.T) (*bridgeEnv, string) {
 	t.Helper()
 	return newWireEstimateEnvOn(t, 0)
@@ -45,6 +47,7 @@ func newWireEstimateEnvOn(t *testing.T, lookupCode int) (*bridgeEnv, string) {
 		{RelPath: "Saga/1.5", SeriesIndex: 1.5},
 		{RelPath: "Saga/2", SeriesIndex: 2},
 		{RelPath: "Saga/3", SeriesIndex: 3},
+		{RelPath: "Saga/3.5", SeriesIndex: 3.5},
 		{RelPath: "Saga/4", SeriesIndex: 4, IsFolder: true},
 		{RelPath: "Saga/5", SeriesIndex: 5},
 	} {
@@ -62,6 +65,10 @@ func newWireEstimateEnvOn(t *testing.T, lookupCode int) (*bridgeEnv, string) {
 		"Saga/4": {Sig: sig, Files: metadata.AttachmentFiles{Recaps: &model.Recaps{InShort: "Short."}}},
 	}); err != nil {
 		t.Fatal(err)
+	}
+	b.beatDetect(t, true)
+	if resp, body := b.queueDetect(t, b.adminTok, "Saga/3.5", ""); resp.StatusCode != http.StatusCreated {
+		t.Fatalf("queue a detect for Saga/3.5: %d %s", resp.StatusCode, body)
 	}
 	b.beatWith(t, true, true, sidecarsEstimates)
 	if resp, body := b.queueSidecars(t, b.lib.ID, "Saga/3", `{}`); resp.StatusCode != http.StatusCreated {
@@ -89,8 +96,8 @@ func wireEstimateBody(b *bridgeEnv, u string) func(*testing.T) string {
 	}
 }
 
-// The env is what its golden says: the book's ebook is the source, and the one
-// missing book before it is earlier.
+// The env is what its golden says: the book's ebook is the source, the one
+// missing book before it is earlier, and the busy one isn't.
 func TestWireEstimateEnv(t *testing.T) {
 	t.Parallel()
 	b, u := newWireEstimateEnv(t)
@@ -98,5 +105,8 @@ func TestWireEstimateEnv(t *testing.T) {
 	decodeInto(t, wireEstimateBody(b, u)(t), &est)
 	if est.Source != bridge.SourceEbook || est.Series.block == nil || len(est.Earlier) != 1 || est.Earlier[0].Path != "Saga/1.5" {
 		t.Fatalf("estimate = %+v", est)
+	}
+	if got := seriesStates(est); !slices.Contains(got, "Saga/3.5=busy") {
+		t.Fatalf("series = %v, want Saga/3.5 busy", got)
 	}
 }

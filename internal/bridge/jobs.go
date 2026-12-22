@@ -2198,10 +2198,61 @@ func (s *Service) OpenJobsFor(ctx context.Context, kind string, libraryID int64,
 	if err := s.expireDue(ctx); err != nil {
 		return nil, err
 	}
-	keys := make([]string, len(paths))
-	for i := range paths {
-		keys[i] = DedupeKey(kind, &libraryID, &paths[i])
+	jobs, err := s.openJobsKeyed(ctx, bookKeys([]string{kind}, libraryID, paths))
+	if err != nil {
+		return nil, err
 	}
+	for _, j := range jobs {
+		out[*j.Path] = j
+	}
+	return out, nil
+}
+
+// BlockersFor is Blocker for many books of one library at once, by path: one
+// read of every refusing kind's dedupe keys for them, after expiring lapsed
+// leases, each book answered by Service.blocker's rule (the first refusing kind
+// by name whose open job doesn't give way). A book nothing refuses a new job of
+// kind for has no entry.
+func (s *Service) BlockersFor(ctx context.Context, kind string, libraryID int64, paths []string) (map[string]*Job, error) {
+	out := make(map[string]*Job, len(paths))
+	spec := kinds[kind]
+	refusing := slices.Sorted(maps.Keys(spec.refusedWhileOpen))
+	if len(paths) == 0 || len(refusing) == 0 {
+		return out, nil
+	}
+	if err := s.expireDue(ctx); err != nil {
+		return nil, err
+	}
+	jobs, err := s.openJobsKeyed(ctx, bookKeys(refusing, libraryID, paths))
+	if err != nil {
+		return nil, err
+	}
+	for _, j := range jobs {
+		if s.givesWay(spec, j) {
+			continue
+		}
+		if had := out[*j.Path]; had == nil || slices.Index(refusing, j.Kind) < slices.Index(refusing, had.Kind) {
+			out[*j.Path] = j
+		}
+	}
+	return out, nil
+}
+
+// bookKeys is the dedupe key of a job of each kind for each book of one
+// library at paths.
+func bookKeys(kinds []string, libraryID int64, paths []string) []string {
+	keys := make([]string, 0, len(kinds)*len(paths))
+	for _, k := range kinds {
+		for i := range paths {
+			keys = append(keys, DedupeKey(k, &libraryID, &paths[i]))
+		}
+	}
+	return keys
+}
+
+// openJobsKeyed is the open jobs with the dedupe keys keys, one read (migration
+// 0047's partial index), only those for a book (a path).
+func (s *Service) openJobsKeyed(ctx context.Context, keys []string) ([]*Job, error) {
 	list, err := json.Marshal(keys)
 	if err != nil {
 		return nil, err
@@ -2212,13 +2263,14 @@ func (s *Service) OpenJobsFor(ctx context.Context, kind string, libraryID int64,
 		return nil, err
 	}
 	defer rows.Close()
+	var out []*Job
 	for rows.Next() {
 		j, err := scanJob(rows)
 		if err != nil {
 			return nil, err
 		}
 		if j.Path != nil {
-			out[*j.Path] = j
+			out = append(out, j)
 		}
 	}
 	return out, rows.Err()

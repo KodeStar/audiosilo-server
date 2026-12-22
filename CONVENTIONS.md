@@ -4439,7 +4439,9 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   books before and after the book in its library, `catalog.SeriesAround`, the book itself `current`, `more_before`/
   `more_after`; each costed, with its `state` by `seriesState`, one rule for both clients: an open generate job not
   being cancelled is `queued`/`generating`/`waiting` with its `job_id` (`bridge.Service.OpenJobsFor`, one read), else
-  a recap list here or the community's recaps is `done` with `recaps_from`, else `unknown` when the community
+  a recap list here or the community's recaps is `done` with `recaps_from` (whatever else runs on it), else `busy`
+  when an open job of another kind refuses a generate job now (`bridge.Service.BlockersFor`, `Blocker`'s rule for
+  many books in one read: never queued, never `earlier`), else `unknown` when the community
   couldn't be asked (or their matches couldn't be read), else `missing`; the community asked, 10 books an ask, the
   asks at once, only about books with no open job
   whose recaps or description aren't generated here; `description` absent when not known; null for a book in no

@@ -353,8 +353,9 @@ function stateKey(b: SeriesBook): string {
 
 /**
  * The book's series around it (server#638): each book with its state, the
- * choice of what to queue when there is one, and the sentence on what the run
- * builds on (`carryover`: the Bridge builds on community recaps).
+ * choice of what to queue when there is one, how many busy books the choice
+ * passes over, and the sentence on what the run builds on (`carryover`: the
+ * Bridge builds on community recaps).
  */
 function SeriesSection({
   series,
@@ -374,6 +375,8 @@ function SeriesSection({
     const { before, after } = seriesChoiceBooks(series.books, c);
     return before.length + after.length;
   };
+  // Busy with another job: never queued, so counted apart.
+  const skipped = seriesChoiceBooks(series.books, choice).busy.length;
   const listRef = useRef<HTMLOListElement>(null);
   useEffect(() => {
     // Only the list scrolls, by the least that shows the row (the books
@@ -439,6 +442,14 @@ function SeriesSection({
             };
           })}
         />
+      ) : null}
+      {skipped ? (
+        <p className="text-[12.5px] text-muted-foreground">
+          {t('bridge.generate.series.skipped', {
+            count: skipped,
+            n: formatNumber(skipped, lang),
+          })}
+        </p>
       ) : null}
       <p className="text-[12.5px]">
         {say(t, seriesSentence(series.books, choice, carryover), lang)}
