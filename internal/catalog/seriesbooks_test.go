@@ -668,6 +668,11 @@ func TestSeriesAround(t *testing.T) {
 	if got, want := slices.Concat(list(near.Before), list(near.After)), []string{"cw2@2", "cw4@4"}; !slices.Equal(got, want) {
 		t.Fatalf("around cw3 in a scope = %v, want %v", got, want)
 	}
+	// A scope of another library grants none of this one's books (denied),
+	// even one that allows all of its own.
+	if near := around("cw3", Scope{LibraryID: other.ID, AllowAll: true}, 10); near != nil {
+		t.Fatalf("around cw3 in another library's scope = %+v, want nil", near)
+	}
 	if near := around("gg", all, 10); near == nil || near.Name != "Discworld" || len(near.Before)+len(near.After) != 0 {
 		// gg's first numbered series is its main one, Discworld, alone here.
 		t.Fatalf("around gg = %+v, want Discworld alone", near)

@@ -447,9 +447,13 @@ type SeriesNear struct {
 // one (its main series when that has a position, else the first of its others
 // that does), any spelling of it, and a member is any other book numbered in
 // it, through its main series or its list (numberedSeriesMembers), so a book
-// outside scope is never one. Nil when book has no numbered series. The
-// Bridge's confirmation dialog lists these with their state.
+// outside scope is never one. Nil when book has no numbered series, and for a
+// scope of another library than book's (it grants none of book's library).
+// The Bridge's confirmation dialog lists these with their state.
 func (c *Catalog) SeriesAround(ctx context.Context, book *Book, scope Scope, before, after int) (*SeriesNear, error) {
+	if scope.LibraryID != book.LibraryID {
+		return nil, nil
+	}
 	var series *SeriesRef
 	for _, s := range book.AllSeries() {
 		if s.Position > 0 {
