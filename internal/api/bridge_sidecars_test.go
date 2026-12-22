@@ -611,8 +611,193 @@ func TestBridgeEstimateCommunityUnknown(t *testing.T) {
 	if len(est.Earlier) != 1 || est.Earlier[0].Path != "S/2" || !strings.Contains(body, `"community_unknown":true`) {
 		t.Fatalf("estimate during an outage: %s", body)
 	}
+	// The series says which couldn't be checked; no description is known for them.
+	if got, want := seriesStates(est), []string{"S/1=unknown", "S/2=missing", "S/3=unknown*"}; !slices.Equal(got, want) {
+		t.Fatalf("series during an outage = %v, want %v", got, want)
+	}
+	if d := est.Series.block.Books[0].Description; d != nil {
+		t.Fatalf("S/1's description during an outage = %v, want not known", *d)
+	}
 	if brief := b.briefEstimate(t, lib.ID, "S/2"); brief.Has.CommunityUnknown {
 		t.Fatalf("a book with no identifier = %+v, want known", brief.Has)
+	}
+}
+
+// seriesStates is the estimate's series block as "path=state" (recaps_from
+// after a colon, "*" for the current book), in its order.
+func seriesStates(est bridgeEstimate) []string {
+	var out []string
+	for _, b := range est.Series.block.Books {
+		s := b.Path + "=" + b.State
+		if b.RecapsFrom != "" {
+			s += ":" + b.RecapsFrom
+		}
+		if b.Current {
+			s += "*"
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+// The full estimate lists the book's series around it with each book's state
+// (server#638): done from generated or community recaps, an open generate job
+// queued, generating or parked (waiting), missing for none, a job being
+// cancelled or one that failed included; earlier holds only the missing books
+// before it, never one with an open job; a book of the series in another
+// library is never listed; has.files counts a summary-only recaps.json
+// (server#616), which has.local doesn't; brief carries no series, a book in no
+// numbered series a null one.
+func TestBridgeEstimateSeries(t *testing.T) {
+	t.Parallel()
+	b := newBridgeEnvOn(t, newMetaEnv(t, true, 0))
+	ctx := context.Background()
+	other, err := b.cat.CreateLibrary(ctx, catalog.Library{Name: "Elsewhere", Root: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bk := range []catalog.Book{
+		{LibraryID: b.lib.ID, RelPath: "Saga/1", SeriesIndex: 1, ASIN: "B00FLIJJSY"}, // community recaps
+		{LibraryID: b.lib.ID, RelPath: "Saga/2", SeriesIndex: 2},
+		{LibraryID: b.lib.ID, RelPath: "Saga/3", SeriesIndex: 3},
+		{LibraryID: b.lib.ID, RelPath: "Saga/4", SeriesIndex: 4},
+		{LibraryID: b.lib.ID, RelPath: "Saga/5", SeriesIndex: 5},
+		{LibraryID: b.lib.ID, RelPath: "Saga/6", SeriesIndex: 6},
+		{LibraryID: b.lib.ID, RelPath: "Saga/7", SeriesIndex: 7},
+		{LibraryID: b.lib.ID, RelPath: "Saga/8", SeriesIndex: 8, Duration: 7200},
+		{LibraryID: b.lib.ID, RelPath: "Saga/9", SeriesIndex: 9, Duration: 3600},
+		{LibraryID: other.ID, RelPath: "Saga/7.5", SeriesIndex: 7.5}, // another library: never listed
+		{LibraryID: b.lib.ID, RelPath: "Loose"},
+	} {
+		if bk.SeriesIndex > 0 {
+			bk.Series = "Saga"
+		}
+		bk.Title, bk.AddedAt = "Book "+bk.RelPath, "2020-01-01"
+		if _, err := b.cat.UpsertBook(ctx, &bk); err != nil {
+			t.Fatal(err)
+		}
+	}
+	recapsSig := metadata.AttachmentRecaps + ":1:1"
+	if err := b.cat.SetAttachments(ctx, b.lib.ID, map[string]catalog.AttachmentsReading{
+		"Saga/2": {Sig: recapsSig, Files: metadata.AttachmentFiles{Recaps: &model.Recaps{Recaps: []model.Recap{{Text: "So far."}}}}},
+		// A hand-placed summary alone: no recap list, but a file a run rewrites.
+		"Saga/8": {Sig: recapsSig, Files: metadata.AttachmentFiles{Recaps: &model.Recaps{InShort: "Short."}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	b.beatWith(t, true, true, sidecarsEstimates)
+	queue := func(path string) bridge.Job {
+		t.Helper()
+		resp, body := b.queueSidecars(t, b.lib.ID, path, `{}`)
+		if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
+			t.Fatalf("queue %s: %d %s", path, resp.StatusCode, body)
+		}
+		var out bridge.Job
+		decodeInto(t, body, &out)
+		return out
+	}
+	report := func(j bridge.Job, body string) {
+		t.Helper()
+		if resp, out := b.do(t, "PATCH", fmt.Sprintf("/api/v1/bridge/jobs/%d", j.ID), b.bridgeTok, body); resp.StatusCode != http.StatusOK {
+			t.Fatalf("report %d: %d %s", j.ID, resp.StatusCode, out)
+		}
+	}
+	// Each claimed in turn (the queue hands out the oldest first).
+	queue("Saga/4")
+	report(b.claim(t, bridge.KindSidecars), `{"attempt":1,"state":"running"}`)
+	queue("Saga/5")
+	report(b.claim(t, bridge.KindSidecars), `{"attempt":1,"state":"needs_attention","error":"waiting"}`)
+	queue("Saga/6")
+	stopping := b.claim(t, bridge.KindSidecars)
+	if resp, body := b.do(t, "POST", fmt.Sprintf("/api/v1/admin/bridge/jobs/%d/cancel", stopping.ID), b.adminTok, ""); resp.StatusCode != http.StatusOK {
+		t.Fatalf("cancel: %d %s", resp.StatusCode, body)
+	}
+	queue("Saga/7")
+	b.finish(t, b.claim(t, bridge.KindSidecars), bridge.StateFailed, "{}", "broke")
+	queued := queue("Saga/3")
+
+	resp, est, body := b.estimate(t, b.adminTok, b.lib.ID, "Saga/8")
+	if resp.StatusCode != http.StatusOK || est.Series.block == nil {
+		t.Fatalf("estimate: %d %s", resp.StatusCode, body)
+	}
+	want := []string{"Saga/1=done:community", "Saga/2=done:generated", "Saga/3=queued", "Saga/4=generating",
+		"Saga/5=waiting", "Saga/6=missing", "Saga/7=missing", "Saga/8=missing*", "Saga/9=missing"}
+	if got := seriesStates(est); !slices.Equal(got, want) {
+		t.Fatalf("series = %v, want %v (%s)", got, want, body)
+	}
+	s := est.Series.block
+	if s.Name != "Saga" || s.MoreBefore || s.MoreAfter {
+		t.Fatalf("series block = %+v", s)
+	}
+	books := map[string]seriesBook{}
+	for _, sb := range s.Books {
+		books[sb.Path] = sb
+	}
+	if sb := books["Saga/3"]; sb.JobID != queued.ID || sb.Description != nil {
+		t.Fatalf("the queued book = %+v, want its job and no description known", sb)
+	}
+	if sb := books["Saga/6"]; sb.JobID != 0 || sb.Description == nil || *sb.Description {
+		t.Fatalf("the book being cancelled = %+v, want no job and no description", sb)
+	}
+	if sb := books["Saga/2"]; sb.Description == nil || *sb.Description {
+		// Asked about (no generated description), and the community has none for it.
+		t.Fatalf("the generated book = %+v, want description false", sb)
+	}
+	if sb := books["Saga/9"]; sb.ASRHours != 0.25 || sb.AgentCostUSD == nil || *sb.AgentCostUSD != 1.6 || sb.SeriesIndex != "9" {
+		t.Fatalf("a later book's cost = %+v", sb)
+	}
+	if sb := books["Saga/8"]; sb.ASRHours != est.ASRHours || sb.AgentCostUSD == nil || *sb.AgentCostUSD != *est.AgentCostUSD {
+		t.Fatalf("the current book's cost = %+v, want the estimate's", sb)
+	}
+	if got := earlierPaths(est); !slices.Equal(got, []string{"Saga/6", "Saga/7"}) {
+		t.Fatalf("earlier = %v, want the missing books before it only", got)
+	}
+	if !est.Has.Files.Recaps || est.Has.Local.Recaps || est.Has.Files.Characters {
+		t.Fatalf("has = %+v, want files.recaps (a summary alone) without local.recaps", est.Has)
+	}
+	// Brief: no series at all, the same has.
+	if _, _, body := b.estimateQuery(t, b.adminTok, b.lib.ID, "Saga/8", "&brief=1"); strings.Contains(body, `"series"`) {
+		t.Fatalf("brief carries a series: %s", body)
+	}
+	// No numbered series: null.
+	if _, est, body := b.estimate(t, b.adminTok, b.lib.ID, "Loose"); !est.Series.set || est.Series.block != nil ||
+		!strings.Contains(body, `"series":null`) || len(est.Earlier) != 0 {
+		t.Fatalf("a book in no series: %s", body)
+	}
+}
+
+// earlierPaths is the estimate's earlier books' paths.
+func earlierPaths(est bridgeEstimate) []string {
+	out := []string{}
+	for _, e := range est.Earlier {
+		out = append(out, e.Path)
+	}
+	return out
+}
+
+// The series block's bounds: the nearest books before and after, with more
+// beyond flagged.
+func TestBridgeEstimateSeriesBounds(t *testing.T) {
+	t.Parallel()
+	b := newBridgeEnv(t)
+	ctx := context.Background()
+	for i := 1; i <= 2*seriesAround+5; i++ {
+		bk := catalog.Book{LibraryID: b.lib.ID, RelPath: fmt.Sprintf("Long/%03d", i), Title: fmt.Sprintf("Book %d", i),
+			Series: "Long", SeriesIndex: float64(i), AddedAt: "2020-01-01"}
+		if _, err := b.cat.UpsertBook(ctx, &bk); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b.beatWith(t, true, true, sidecarsEstimates)
+	_, est, body := b.estimate(t, b.adminTok, b.lib.ID, "Long/033")
+	s := est.Series.block
+	if s == nil || !s.MoreBefore || !s.MoreAfter || len(s.Books) != 2*seriesAround+1 ||
+		s.Books[0].Path != "Long/003" || !s.Books[seriesAround].Current || s.Books[2*seriesAround].Path != "Long/063" {
+		t.Fatalf("series around 33: %s", body)
+	}
+	if _, est, _ := b.estimate(t, b.adminTok, b.lib.ID, "Long/002"); est.Series.block.MoreBefore || !est.Series.block.MoreAfter ||
+		len(est.Series.block.Books) != seriesAround+2 {
+		t.Fatalf("series around 2 = %+v", est.Series.block)
 	}
 }
 

@@ -40,7 +40,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   shape of each important player envelope (`/server`, the session and pairing envelopes, `/me`, the library
   lists, `/item`, `/chapters`, progress, `/me/listening/sync`, bookmarks, favourites, `/meta`, `/me/upcoming`,
   `/household/listening`, the e-reader tokens `/me/reader-tokens` and a member's as their owner sees them, `/admin/modules`,
-  which the player's Add shows page reads for an admin), produced by the real handlers against seeded envs: each field's JSON type, never a
+  which the player's Add shows page reads for an admin, and the Bridge estimate `/admin/bridge/estimate`, the player's admin Generate's), produced by the real handlers against seeded envs: each field's JSON type, never a
   value, so ids and times never churn it. `TestWireGolden` fails on any change: a field removed or retyped
   breaks shipped clients (CROSS-REPO.md §15), and an addition must show in the diff. After an intended change
   run `go test ./internal/api -run TestWireGolden -update`; the player keeps a copy (`src/api/__wire__/`,
@@ -606,7 +606,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   with a recap list (a summary alone is no recaps, on either side). One rule, read two ways: the
   console's `generateAction` from the estimate (`has.local[d] && !has.community[d]`: `local` is every
   generated file, masked ones included, recaps only with a list, `catalog.BookAttachmentParts` and
-  `recapListExpr`, which `EarlierInSeries` shares; `community` is what `fillable` leaves unfilled,
+  `recapListExpr`, which `SeriesAround` shares; `community` is what `fillable` leaves unfilled,
   `meta.Coverage`), the player's `generateOffer` from `/meta` (`generated.characters`, or
   `generated.recaps` with a non-empty `recaps`); `TestGeneratedShownAgrees` pins the two together.
   Out of scope for now: no cover remote-fallback, no tag-based ASIN extraction.
@@ -4428,13 +4428,22 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   `characters`, `recaps` (the recap LIST: `coverageOf` reads `fillable`, where a community
   summary alone is no recaps, so Generate is offered and the series batch queues it) and, since Phase 1c, `description`: the community work's `community_description`
   (`Coverage.Description`: its `community_description` or its core description, either shown before a generated one) or a stored generated one), `can_describe`
-  (the Bridge is online and advertises `sidecars.describe`; brief too), up to 10 earlier
-  books of its series in the library with no recaps (`catalog.EarlierInSeries`, each costed), and any
+  (the Bridge is online and advertises `sidecars.describe`; brief too), `has.files` (every generated file
+  by the book's attachments signature, `Book.GeneratedParts`: a summary-only `recaps.json` counts, so the console
+  warns a run rewrites it, server#616), the `series` block (server#638, `estimateSeriesOf`: the 30 nearest numbered
+  books before and after the book in its library, `catalog.SeriesAround`, the book itself `current`, `more_before`/
+  `more_after`; each costed, with its `state` by `seriesState`, one rule for both clients: an open generate job not
+  being cancelled is `queued`/`generating`/`waiting` with its `job_id` (`bridge.Service.OpenJobsFor`, one read), else
+  a recap list here or the community's recaps is `done` with `recaps_from`, else `unknown` when the community
+  couldn't be asked, else `missing`; the community asked, a chunk of 10 at a time, only about books with no open job
+  whose recaps or description aren't generated here; `description` absent when not known; null for a book in no
+  numbered series, absent under `brief`), `earlier` (the nearest 10 `missing` books before it, from the series
+  block, kept for older clients: a book with an open job is never in it), and any
   open job (`open_job`: the book's open generate job, else the job of another kind that refuses a generate
   job now, `Service.Blocker`, i.e. a queued or working `chapters.detect` or `sidecars.contribute` job, never
   a share held while `contributions` is off; its `kind` says which, additive: the player's Generate holds
   back for those two kinds);
-  `brief=1` skips the folder look and the series scan, for a card or a batch; `kind=readalong.align`
+  `brief=1` skips the folder look and the series scan (`earlier` empty, no `series`), for a card or a batch; `kind=readalong.align`
   answers its own shape, below; any other kind is a
   400); 409 `kind_unavailable`. With a `path`, `GET /bridge/libraries/{id}/book` also answers a `book` block
   (title, authors and narrators split by `names.Split`, series, `series_index`, asin, isbn, duration,

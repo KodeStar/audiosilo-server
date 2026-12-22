@@ -2187,6 +2187,43 @@ func (s *Service) OpenJob(ctx context.Context, kind string, libraryID int64, pat
 	return openJob(ctx, s.db, DedupeKey(kind, &libraryID, &path))
 }
 
+// OpenJobsFor is OpenJob for many books of one library at once, by path: one
+// read of their dedupe keys (migration 0047's partial index), after expiring
+// lapsed leases. A book with no open job of kind has no entry.
+func (s *Service) OpenJobsFor(ctx context.Context, kind string, libraryID int64, paths []string) (map[string]*Job, error) {
+	out := make(map[string]*Job, len(paths))
+	if len(paths) == 0 {
+		return out, nil
+	}
+	if err := s.expireDue(ctx); err != nil {
+		return nil, err
+	}
+	keys := make([]string, len(paths))
+	for i := range paths {
+		keys[i] = DedupeKey(kind, &libraryID, &paths[i])
+	}
+	list, err := json.Marshal(keys)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT `+jobColumns+jobFrom+`
+		 WHERE j.dedupe_key IN (SELECT value FROM json_each(?)) AND j.state IN `+OpenStatesSQL, string(list))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		j, err := scanJob(rows)
+		if err != nil {
+			return nil, err
+		}
+		if j.Path != nil {
+			out[*j.Path] = j
+		}
+	}
+	return out, rows.Err()
+}
+
 // ErrFinished is a cancel for a job that already ended (a 409).
 var ErrFinished = errors.New("the job has already finished")
 

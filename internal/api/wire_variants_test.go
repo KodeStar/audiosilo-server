@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strconv"
 	"testing"
@@ -38,6 +39,8 @@ func wireVariantCases(t *testing.T, m *wireMainEnv) []wireCase {
 	u := newWireUnmatchedEnv(t)
 	b := newWireBundleEnv(t)
 	n := newNarrationEnv(t)
+	be, estimateURL := newWireEstimateEnv(t)
+	bo, outageURL := newWireEstimateOutageEnv(t)
 	libRoute := "/api/v1/libraries/" + strconv.FormatInt(m.lib.ID, 10)
 	return []wireCase{
 		{name: "me-owner", route: "GET /api/v1/me (an account of its own, no household member)",
@@ -85,6 +88,12 @@ func wireVariantCases(t *testing.T, m *wireMainEnv) []wireCase {
 			},
 			keys:  wireServerKeys,
 			types: wireAt[bridgeInfo]("$.bridge")},
+		{name: "admin-bridge-estimate", route: "GET /api/v1/admin/bridge/estimate?library_id=&path=<a book of a numbered series>&kind=sidecars.generate (an admin)",
+			body:  wireEstimateBody(be, estimateURL),
+			types: map[string]reflect.Type{"$": reflect.TypeFor[bridgeEstimate](), "$.series": reflect.TypeFor[seriesBlock]()}},
+		{name: "admin-bridge-estimate-outage", route: "GET /api/v1/admin/bridge/estimate?library_id=&path=<a book of a numbered series, the community unreachable>&kind=sidecars.generate (an admin)",
+			body:  wireEstimateBody(bo, outageURL),
+			types: map[string]reflect.Type{"$": reflect.TypeFor[bridgeEstimate](), "$.series": reflect.TypeFor[seriesBlock]()}},
 		{name: "auth-redeem-invite", route: "POST /api/v1/auth/redeem (a listener's invite with an expiry and uses left, home and away addresses)",
 			body: func(t *testing.T) string {
 				return wireOK(t, v.testEnv, "POST", "/api/v1/auth/redeem", "", `{"code":"`+v.invite(t)+`"}`)

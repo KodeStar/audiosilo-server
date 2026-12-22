@@ -722,3 +722,51 @@ func TestUpdateHeldKeepsTheParkAcrossAResume(t *testing.T) {
 		t.Fatalf("heard = %v, want %v", *heard, want)
 	}
 }
+
+// OpenJobsFor reads many books' open jobs of a kind at once: a queued, a
+// running and a parked job each answer for their book; an ended job, another
+// kind's job and another library's book answer nothing.
+func TestOpenJobsFor(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	q := newTestQueue(t)
+	q.beatLibrary(t, true, true, KindVerify, KindSidecars, KindDetectChapters)
+	queued, _, err := q.sidecars("", ptr("S/1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	running, _, err := q.sidecars("", ptr("S/2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ended, _, err := q.sidecars("", ptr("S/3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.Cancel(ctx, ended.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := q.detect("", ptr("S/4")); err != nil {
+		t.Fatal(err)
+	}
+	// The queue claims by id: S/1 first, so S/2 is claimed and run second.
+	first := q.work(t, KindSidecars, "agent_unavailable")
+	second := q.work(t, KindSidecars, "")
+	if first.ID != queued.ID || second.ID != running.ID {
+		t.Fatalf("claimed %d then %d, want %d then %d", first.ID, second.ID, queued.ID, running.ID)
+	}
+	got, err := q.OpenJobsFor(ctx, KindSidecars, q.lib, []string{"S/1", "S/2", "S/3", "S/4", "S/5"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got["S/1"] == nil || got["S/1"].State != StateNeedsAttention ||
+		got["S/2"] == nil || got["S/2"].State != StateRunning {
+		t.Fatalf("OpenJobsFor = %+v", got)
+	}
+	if other, err := q.OpenJobsFor(ctx, KindSidecars, q.lib+1, []string{"S/1", "S/2"}); err != nil || len(other) != 0 {
+		t.Fatalf("another library = %+v, %v", other, err)
+	}
+	if none, err := q.OpenJobsFor(ctx, KindSidecars, q.lib, nil); err != nil || len(none) != 0 {
+		t.Fatalf("no books = %+v, %v", none, err)
+	}
+}

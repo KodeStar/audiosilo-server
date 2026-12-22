@@ -590,10 +590,11 @@ func queryPlan(t *testing.T, c *Catalog, q string, args []any) []string {
 	return storetest.QueryPlan(t, c.db, q, args...)
 }
 
-// TestEarlierInSeries: the books before a book in its series, in reading order,
+// TestSeriesAround: the books around a book in its series, in reading order,
 // whichever way they spell the series or name it (main or list), in its own
-// library only; none for a book without a numbered series.
-func TestEarlierInSeries(t *testing.T) {
+// library and scope only, each with whether it has a generated recap list; the
+// bounds and what lies beyond them; none for a book without a numbered series.
+func TestSeriesAround(t *testing.T) {
 	t.Parallel()
 	c, ctx := newTestCatalog(t)
 	lib, _ := c.CreateLibrary(ctx, Library{Name: "Disc", Root: "/tmp/d"})
@@ -605,6 +606,7 @@ func TestEarlierInSeries(t *testing.T) {
 		{LibraryID: lib.ID, RelPath: "gg", Series: "Discworld", SeriesIndex: 8}, // City Watch 1 (list)
 		{LibraryID: lib.ID, RelPath: "cw4", Series: "City Watch", SeriesIndex: 4},
 		{LibraryID: lib.ID, RelPath: "cw3 copy", Series: "City Watch", SeriesIndex: 3},
+		{LibraryID: lib.ID, RelPath: "hidden/cw5", Series: "City Watch", SeriesIndex: 5},
 		{LibraryID: lib.ID, RelPath: "unnumbered", Series: "City Watch"},
 		{LibraryID: other.ID, RelPath: "elsewhere", Series: "City Watch", SeriesIndex: 1},
 		{LibraryID: lib.ID, RelPath: "loose"},
@@ -617,37 +619,68 @@ func TestEarlierInSeries(t *testing.T) {
 	if err := c.EditBook(ctx, lib.ID, "gg", BookEdit{Set: map[string]string{FieldMoreSeries: `[{"name":"City Watch","position":1}]`}}); err != nil {
 		t.Fatal(err)
 	}
-	earlier := func(path string) []string {
+	all := Scope{LibraryID: lib.ID, AllowAll: true}
+	around := func(path string, scope Scope, n int) *SeriesNear {
 		t.Helper()
 		b, err := c.GetBookByPath(ctx, lib.ID, path)
 		if err != nil {
 			t.Fatal(err)
 		}
-		members, err := c.EarlierInSeries(ctx, lib.ID, b)
+		near, err := c.SeriesAround(ctx, b, scope, n, n)
 		if err != nil {
 			t.Fatal(err)
 		}
-		var out []string
+		return near
+	}
+	list := func(members []SeriesMember) []string {
+		out := []string{}
 		for _, m := range members {
-			out = append(out, m.RelPath+"@"+FormatSeriesRange(m.Position, m.PositionEnd))
+			s := m.RelPath + "@" + FormatSeriesRange(m.Position, m.PositionEnd)
+			if m.RecapList {
+				s += "+recaps"
+			}
+			out = append(out, s)
 		}
 		return out
 	}
-	if got, want := earlier("cw3"), []string{"gg@1", "omnibus@1-2", "cw2@2"}; !slices.Equal(got, want) {
+	near := around("cw3", all, 10)
+	if near == nil || near.Name != "City Watch" || near.Position != 3 || near.MoreBefore || near.MoreAfter {
+		t.Fatalf("around cw3 = %+v", near)
+	}
+	// "cw3 copy" sits at cw3's place, after it by path.
+	if got, want := list(near.Before), []string{"gg@1", "omnibus@1-2", "cw2@2"}; !slices.Equal(got, want) {
 		t.Fatalf("before cw3 = %v, want %v", got, want)
 	}
-	if got := earlier("gg"); got != nil {
+	if got, want := list(near.After), []string{"cw3 copy@3", "cw4@4", "hidden/cw5@5"}; !slices.Equal(got, want) {
+		t.Fatalf("after cw3 = %v, want %v", got, want)
+	}
+	// The bounds keep the nearest, still in reading order, and say more lie beyond.
+	near = around("cw3", all, 2)
+	if got, want := list(near.Before), []string{"omnibus@1-2", "cw2@2"}; !slices.Equal(got, want) || !near.MoreBefore {
+		t.Fatalf("before cw3, bounded = %v (more %t), want %v", got, near.MoreBefore, want)
+	}
+	if got, want := list(near.After), []string{"cw3 copy@3", "cw4@4"}; !slices.Equal(got, want) || !near.MoreAfter {
+		t.Fatalf("after cw3, bounded = %v (more %t), want %v", got, near.MoreAfter, want)
+	}
+	// A book outside the scope is never a member (denied); the scope's own are (allowed).
+	scoped := Scope{LibraryID: lib.ID, Paths: []string{"cw2", "cw3", "cw4"}}
+	near = around("cw3", scoped, 10)
+	if got, want := slices.Concat(list(near.Before), list(near.After)), []string{"cw2@2", "cw4@4"}; !slices.Equal(got, want) {
+		t.Fatalf("around cw3 in a scope = %v, want %v", got, want)
+	}
+	if near := around("gg", all, 10); near == nil || near.Name != "Discworld" || len(near.Before)+len(near.After) != 0 {
 		// gg's first numbered series is its main one, Discworld, alone here.
-		t.Fatalf("before gg = %v, want none", got)
+		t.Fatalf("around gg = %+v, want Discworld alone", near)
 	}
-	if got := earlier("loose"); got != nil {
-		t.Fatalf("a book with no series = %v", got)
+	if near := around("loose", all, 10); near != nil {
+		t.Fatalf("a book with no series = %+v", near)
 	}
-	if got := earlier("omnibus"); got != nil {
-		t.Fatalf("before the first = %v, want none", got)
+	if near := around("omnibus", all, 10); len(near.Before) != 1 || near.Before[0].RelPath != "gg" {
+		// gg (1) comes before the omnibus (1-2): a single place before a range.
+		t.Fatalf("before the omnibus = %v", list(near.Before))
 	}
-	// A book with generated recaps is left out; generated characters alone
-	// don't count, and neither does a whole-book summary with no recap list.
+	// A book with generated recaps says so; generated characters alone don't
+	// count, and neither does a whole-book summary with no recap list.
 	if err := c.SetAttachments(ctx, lib.ID, map[string]AttachmentsReading{
 		"omnibus": {Sig: "r", Files: metadata.AttachmentFiles{Recaps: &model.Recaps{Recaps: []model.Recap{{Text: "So far."}}}}},
 		"cw2":     {Sig: "c", Files: metadata.AttachmentFiles{Characters: &model.Characters{Characters: []model.Character{{ID: "v", Name: "Vimes"}}}}},
@@ -655,7 +688,7 @@ func TestEarlierInSeries(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := earlier("cw3"), []string{"gg@1", "cw2@2"}; !slices.Equal(got, want) {
+	if got, want := list(around("cw3", all, 10).Before), []string{"gg@1", "omnibus@1-2+recaps", "cw2@2"}; !slices.Equal(got, want) {
 		t.Fatalf("before cw3, with generated recaps = %v, want %v", got, want)
 	}
 }
