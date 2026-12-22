@@ -1079,14 +1079,12 @@ export function seriesChoiceBooks(
   choice: SeriesChoice,
 ): { before: SeriesBook[]; after: SeriesBook[]; busy: SeriesBook[] } {
   const { before, earlier, after } = aroundCurrent(books);
-  const range =
-    choice === 'just'
-      ? { before: [], after: [] }
-      : { before: choice === 'upTo' ? earlier : before, after: choice === 'whole' ? after : [] };
+  const inBefore = choice === 'just' ? [] : choice === 'upTo' ? earlier : before;
+  const inAfter = choice === 'whole' ? after : [];
   return {
-    before: range.before.filter(missing),
-    after: range.after.filter(missing),
-    busy: [...range.before, ...range.after].filter((b) => b.state === 'busy'),
+    before: inBefore.filter(missing),
+    after: inAfter.filter(missing),
+    busy: [...inBefore, ...inAfter].filter((b) => b.state === 'busy'),
   };
 }
 

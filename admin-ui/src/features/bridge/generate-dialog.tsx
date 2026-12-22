@@ -187,6 +187,7 @@ function GenerateForm({
                   choice={seriesChoice}
                   onChoice={setChoice}
                   carryover={e.can_carryover}
+                  skipped={chosen.busy.length}
                 />
               ) : null
             }
@@ -362,11 +363,14 @@ function SeriesSection({
   choice,
   onChoice,
   carryover,
+  skipped,
 }: {
   series: BridgeEstimateSeries;
   choice: SeriesChoice;
   onChoice: (c: SeriesChoice) => void;
   carryover: boolean;
+  /** The busy books the choice passes over (seriesChoiceBooks), counted apart. */
+  skipped: number;
 }) {
   const { t, i18n } = useTranslation();
   const lang = i18n.resolvedLanguage ?? 'en';
@@ -375,8 +379,6 @@ function SeriesSection({
     const { before, after } = seriesChoiceBooks(series.books, c);
     return before.length + after.length;
   };
-  // Busy with another job: never queued, so counted apart.
-  const skipped = seriesChoiceBooks(series.books, choice).busy.length;
   const listRef = useRef<HTMLOListElement>(null);
   useEffect(() => {
     // Only the list scrolls, by the least that shows the row (the books
