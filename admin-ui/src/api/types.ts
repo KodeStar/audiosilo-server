@@ -3393,6 +3393,12 @@ export interface BridgeEstimate {
   writable: boolean;
   /** The Bridge is online and runs sidecars.describe (a description from the notes it kept). */
   can_describe: boolean;
+  /**
+   * The Bridge builds a book's run on an earlier book's community recaps when
+   * it has no notes of its own of that book; without it that book's successor
+   * runs as a series opener, which the dialog says.
+   */
+  can_carryover: boolean;
   has: {
     community: SidecarsCoverage;
     /**

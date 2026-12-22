@@ -4270,7 +4270,7 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   block of their own, read leniently (`flagList`: what isn't a list is none, entries that aren't strings dropped)
   and only the known ones kept (`knownFlags`), so a later flag needs no negotiation of its own; `carryover_community`
   (Bridge 21c: a run builds on an earlier book's community recaps) is the feature `FeatureCarryoverCommunity`
-  while the Bridge also runs `sidecars.generate`, which the console's Generate reads. The Bridge sends an optional heartbeat field only after a reply lists it,
+  while the Bridge also runs `sidecars.generate`, which the generate estimate carries as `can_carryover`. The Bridge sends an optional heartbeat field only after a reply lists it,
   then drops the optional fields and retries once if the server answers 400). **Setup** (Phase 2b,
   `bridge/setup.go`): `setup {items[{id, done, required, detail?, library_ids?, needs_worker?}],
   can_contribute, github_login?, github_state?, agent_credential?}` (`needs_worker`: the step waits for an ASR
@@ -4432,7 +4432,8 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   `characters`, `recaps` (the recap LIST: `coverageOf` reads `fillable`, where a community
   summary alone is no recaps, so Generate is offered and the series batch queues it) and, since Phase 1c, `description`: the community work's `community_description`
   (`Coverage.Description`: its `community_description` or its core description, either shown before a generated one) or a stored generated one), `can_describe`
-  (the Bridge is online and advertises `sidecars.describe`; brief too), `has.files` (every generated file
+  (the Bridge is online and advertises `sidecars.describe`; brief too), `can_carryover` (the Bridge has the
+  `carryover_community` feature, so a book after a community-only one builds on it; the dialog's sentence reads it), `has.files` (every generated file
   by the book's attachments signature, `Book.GeneratedParts`: a summary-only `recaps.json` counts, so the console
   warns a run rewrites it, server#616), the `series` block (server#638, `estimateSeriesOf`: the 30 nearest numbered
   books before and after the book in its library, `catalog.SeriesAround`, the book itself `current`, `more_before`/

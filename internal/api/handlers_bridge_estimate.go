@@ -46,8 +46,14 @@ type bridgeEstimate struct {
 	Writable bool `json:"writable"`
 	// CanDescribe: the Bridge is online and runs sidecars.describe (a
 	// description from the notes it kept, Phase 1c); an older Bridge doesn't.
-	CanDescribe bool        `json:"can_describe"`
-	Has         estimateHas `json:"has"`
+	CanDescribe bool `json:"can_describe"`
+	// CanCarryover: the Bridge builds a book's run on an earlier book's
+	// community recaps when it has no notes of its own of that book
+	// (bridge.FeatureCarryoverCommunity), so the dialog's sentence for a book
+	// after a community-only one says it builds on it, not that it runs as a
+	// series opener.
+	CanCarryover bool        `json:"can_carryover"`
+	Has          estimateHas `json:"has"`
 	// Earlier is the nearest maxEarlier books before this one in its series
 	// whose state is missing (the series block's), in reading order: what an
 	// older dialog queues first. Empty under brief.
@@ -248,7 +254,8 @@ func (a *API) handleAdminBridgeEstimate(w http.ResponseWriter, r *http.Request) 
 	}
 
 	out := bridgeEstimate{Kind: kind, LibraryID: lib.ID, Path: book.RelPath, DurationSeconds: book.Duration,
-		Writable: h.Writable(lib.ID), CanDescribe: h.Online(time.Now()) && h.Offers(bridge.KindDescribe), Earlier: []earlierBook{}}
+		Writable: h.Writable(lib.ID), CanDescribe: h.Online(time.Now()) && h.Offers(bridge.KindDescribe),
+		CanCarryover: slices.Contains(h.Features(), bridge.FeatureCarryoverCommunity), Earlier: []earlierBook{}}
 	if !brief {
 		out.Ebook = a.estimateEbook(ctx, lib, book)
 	}

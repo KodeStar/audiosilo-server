@@ -70,13 +70,6 @@ export const FEATURE_READALONG = 'readalong';
  * (Bridge Phase 3d: it writes an EPUB from the transcript too).
  */
 export const FEATURE_READALONG_NARRATION = 'readalong_narration';
-/**
- * The Bridge builds a book's run on an earlier book's community recaps when it
- * has no notes of its own of that book (Bridge 21c; its heartbeat flag of the
- * same name). Without it the next book runs as a series opener, which the
- * generate dialog says (seriesSentence).
- */
-export const FEATURE_CARRYOVER_COMMUNITY = 'carryover_community';
 
 /**
  * A read-along's coverage (0 to 1) rounded down to a whole percent, as the
@@ -1077,7 +1070,7 @@ export function seriesChoiceBooks(
  * and builds on it; a missing one goes first when the choice queues it, else
  * the book starts without it; a done one is built on, unless its recaps are
  * only the community's and the Bridge can't build on those
- * (FEATURE_CARRYOVER_COMMUNITY, `carryover`): then the book runs as a series
+ * (the estimate's `can_carryover`, `carryover`): then the book runs as a series
  * opener; one that couldn't be checked may be missed. No book before it: it
  * opens the series.
  */

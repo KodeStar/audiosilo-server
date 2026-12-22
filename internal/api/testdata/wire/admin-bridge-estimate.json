@@ -4,6 +4,7 @@
     "agent_cost_usd": "number",
     "agent_ready": "boolean",
     "asr_hours": "number",
+    "can_carryover": "boolean",
     "can_contribute": "boolean",
     "can_describe": "boolean",
     "duration_seconds": "number",

@@ -43,6 +43,7 @@ function estimate(over: Partial<BridgeEstimate> = {}): BridgeEstimate {
     figures: true,
     writable: true,
     can_describe: false,
+    can_carryover: false,
     has: {
       community: { characters: false, recaps: false, description: false },
       local: { characters: false, recaps: false, description: false },
@@ -389,14 +390,9 @@ describe('generate characters and recaps', () => {
     const user = userEvent.setup();
     mockFetch(
       routes({
-        'GET /server': {
-          body: {
-            ...bridgeOn,
-            bridge: { version: '0.9.0', features: ['bridge', 'carryover_community', 'sidecars'] },
-          },
-        },
         'GET /admin/bridge/estimate': {
           body: estimate({
+            can_carryover: true,
             series: {
               name: 'Stormlight',
               more_before: false,

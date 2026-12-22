@@ -23,7 +23,6 @@ import {
   describePlan,
   destinationKey,
   estimateView,
-  FEATURE_CARRYOVER_COMMUNITY,
   generatePlan,
   planEstimate,
   replaceWarning,
@@ -187,9 +186,7 @@ function GenerateForm({
                   series={series}
                   choice={seriesChoice}
                   onChoice={setChoice}
-                  carryover={
-                    server?.bridge?.features.includes(FEATURE_CARRYOVER_COMMUNITY) ?? false
-                  }
+                  carryover={e.can_carryover}
                 />
               ) : null
             }

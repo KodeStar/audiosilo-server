@@ -105,6 +105,7 @@ function estimate(over: Partial<BridgeEstimate> = {}): BridgeEstimate {
     figures: true,
     writable: true,
     can_describe: false,
+    can_carryover: false,
     has: {
       community: { characters: false, recaps: false, description: false },
       local: { characters: false, recaps: false, description: false },
