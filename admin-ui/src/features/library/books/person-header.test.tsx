@@ -145,6 +145,37 @@ describe('person header', () => {
     await waitFor(() => expect(header('Martha Wells')).toBeNull());
   });
 
+  it('follows a quick change of person, whichever answer comes first', async () => {
+    const asked = { author: later(), narrator: later() };
+    const calls = mockFetch(
+      routes((req) => asked[req.query.get('role') as 'author' | 'narrator'].route()),
+    );
+    const { router } = renderApp(WELLS);
+    const askedFor = (n: number) =>
+      waitFor(() => expect(calls.filter((c) => c.path === '/people/profile')).toHaveLength(n));
+    const filter = (search: object) =>
+      act(() => router.navigate({ to: '/library', search } as never));
+    await askedFor(1);
+    await filter({ narrator: 'Kevin R. Free' });
+    await askedFor(2);
+    // The answer for the person left behind shows nothing over the next one's books.
+    await act(async () => asked.author.answer({ body: wells }));
+    expect(screen.queryByText(/Murderbot/)).toBeNull();
+    expect(header('Martha Wells')).toBeNull();
+    expect(header('Kevin R. Free')).toBeNull();
+    await act(async () => asked.narrator.answer({ body: free }));
+    let region = await screen.findByRole('region', { name: 'Kevin R. Free' });
+    expect(within(region).getByText('Kevin R. Free is an actor.')).toBeInTheDocument();
+    expect(within(region).queryByRole('presentation')).toBeNull();
+    // Back again: theirs is held, and nothing of the narrator's stays.
+    await filter({ author: 'Martha Wells' });
+    region = await screen.findByRole('region', { name: 'Martha Wells' });
+    expect(within(region).getByText(/Murderbot/)).toBeInTheDocument();
+    expect(await within(region).findByRole('presentation')).toHaveAttribute('src', PORTRAIT);
+    expect(screen.queryByText('Kevin R. Free is an actor.')).toBeNull();
+    await askedFor(2);
+  });
+
   it('asks for nothing while the server offers no descriptions', async () => {
     const calls = mockFetch(
       routes({ body: wells }, { 'GET /server': { body: withCapabilities({}) } }),
