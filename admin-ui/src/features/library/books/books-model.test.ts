@@ -11,9 +11,11 @@ import {
   defaultOrder,
   defaultSort,
   facetOptions,
+  filteredPerson,
   gridLayout,
   isBrowsing,
   listParams,
+  personAbout,
   sheetFilterCount,
   shouldLoadMore,
   tileFlags,
@@ -306,5 +308,53 @@ describe('shouldLoadMore', () => {
     expect(shouldLoadMore(9, 10, false, false)).toBe(false);
     expect(shouldLoadMore(9, 10, true, true)).toBe(false);
     expect(shouldLoadMore(undefined, 10, true, false)).toBe(false);
+  });
+});
+
+describe('filteredPerson', () => {
+  it('is the one author or narrator, whatever else filters the list', () => {
+    expect(filteredPerson({ author: 'Martha Wells' })).toEqual({
+      name: 'Martha Wells',
+      role: 'author',
+    });
+    expect(filteredPerson({ narrator: 'Kevin R. Free', q: 'red', library: 1 })).toEqual({
+      name: 'Kevin R. Free',
+      role: 'narrator',
+    });
+  });
+
+  it('is nobody without one, or with an author and a narrator', () => {
+    expect(filteredPerson({})).toBeUndefined();
+    expect(filteredPerson({ series: 'Discworld' })).toBeUndefined();
+    expect(filteredPerson({ author: 'Martha Wells', narrator: 'Martha Wells' })).toBeUndefined();
+  });
+});
+
+describe('personAbout', () => {
+  const who = { person_id: 'p1', name: 'Martha Wells', role: 'author' } as const;
+  const known = { person_id: 'p1', portraits: { flat: 'old' } };
+  const portraits = { painted: 'new' };
+
+  it('shows what the profile has, trimmed', () => {
+    expect(personAbout({ ...who, portraits, description: ' Writes. \n' }, known)).toEqual({
+      portrait: { person_id: 'p1', portraits },
+      description: 'Writes.',
+    });
+    expect(personAbout({ ...who, portraits }, known)?.description).toBeUndefined();
+    // The answer's word on portraits wins over the one listed earlier.
+    expect(personAbout({ ...who, description: 'Writes.' }, known)).toEqual({
+      portrait: undefined,
+      description: 'Writes.',
+    });
+  });
+
+  it('shows the portrait already listed while the profile is not known', () => {
+    expect(personAbout(undefined, known)).toEqual({ portrait: known, description: undefined });
+    expect(personAbout(undefined, undefined)).toBeUndefined();
+  });
+
+  it('is nothing for a person with neither', () => {
+    expect(personAbout(null, known)).toBeUndefined();
+    expect(personAbout({ ...who, portraits: {}, description: '  ' }, undefined)).toBeUndefined();
   });
 });

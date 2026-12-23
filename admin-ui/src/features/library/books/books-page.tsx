@@ -18,12 +18,14 @@ import { AddToShareDialog } from '../add-to-share-dialog';
 import { LibraryFilter } from '../library-filter';
 import { useLibrarySearch, useUpdateSearch } from '../library-param';
 import { BookGrid, GridSkeleton } from './book-grid';
-import { bookFilter, isBrowsing, listParams, withoutFilters } from './books-model';
+import { bookFilter, filteredPerson, isBrowsing, listParams, withoutFilters } from './books-model';
 import { ActiveChips, BooksToolbar } from './books-toolbar';
 import { BulkEditDialog } from './bulk-edit-dialog';
 import { FilterSheet } from './filter-sheet';
+import { PersonHeader } from './person-header';
 import { Shelves } from './shelves';
 import { useKeepListInView } from './use-keep-list-in-view';
+import { usePersonAbout } from './use-person-about';
 import { useSelection, type Selection } from './use-selection';
 
 const NO_BOOKS: AdminBook[] = [];
@@ -38,7 +40,8 @@ const BooksTable = lazy(() => import('./books-table').then((m) => ({ default: m.
  * facets (all in the URL, so every view deep-links), sorts, switches between
  * the cover grid and a table, and selects books for bulk edits and shares.
  * A change to the list made while scrolled past its toolbar brings the
- * toolbar back to the top (useKeepListInView). Podcast libraries aren't here:
+ * toolbar back to the top (useKeepListInView). Filtered to one author or
+ * narrator, it opens with who they are (PersonHeader). Podcast libraries aren't here:
  * their episodes aren't books.
  */
 export function BooksPage() {
@@ -56,6 +59,8 @@ export function BooksPage() {
   const list = useAdminBooks(params);
   const facets = useBookFacets(filter);
   const browsing = isBrowsing(search);
+  const person = filteredPerson(search);
+  const { about, pending: aboutPending, holdList } = usePersonAbout(person);
 
   const books = useMemo(
     () => list.data?.pages.flatMap((p) => p.books ?? []) ?? NO_BOOKS,
@@ -91,7 +96,7 @@ export function BooksPage() {
     content = (
       <QueryError title={t('books.error')} error={list.error} onRetry={() => void list.refetch()} />
     );
-  } else if (!list.data) {
+  } else if (!list.data || (holdList && !list.isPlaceholderData)) {
     content = <GridSkeleton />;
   } else if (books.length === 0) {
     content = (
@@ -131,6 +136,9 @@ export function BooksPage() {
         <EmptyLibrary hasLibraries={libs.length > 0} />
       ) : (
         <div className={cn(selection.selecting && 'selecting')}>
+          {person && about ? (
+            <PersonHeader person={person} about={about} pending={aboutPending} className="mb-7" />
+          ) : null}
           {/* Browsing, the books not matched and the way to match them all at once. */}
           {browsing ? <UnmatchedPrompt className="mb-6" /> : null}
           <LibraryFilter counts={facets.data?.libraries} className="mb-6" />

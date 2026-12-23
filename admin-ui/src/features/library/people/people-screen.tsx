@@ -10,7 +10,7 @@ import { Monogram } from '@/components/monogram';
 import { Page } from '@/components/page';
 import { PageHead } from '@/components/page-head';
 import { Pager } from '@/components/pager';
-import { PersonPortrait } from '@/components/person-portrait';
+import { MicCircle, PersonPortrait } from '@/components/person-portrait';
 import { QueryError } from '@/components/query-error';
 import { SearchBox } from '@/components/search-box';
 import { buttonVariants } from '@/components/ui/button';
@@ -181,12 +181,7 @@ function NarratorCard({ person: p }: { person: PersonCount }) {
         className="flex h-full items-center gap-3.5 rounded-xl border bg-card p-4 text-left transition-colors duration-(--dur-1) hover:border-border-strong md:px-5"
       >
         <PersonPortrait name={p.name} role="narrator" size={46}>
-          <span
-            className="grid size-[46px] place-items-center rounded-full bg-muted text-muted-foreground"
-            aria-hidden="true"
-          >
-            <Mic className="size-5" />
-          </span>
+          <MicCircle size={46} />
         </PersonPortrait>
         <span className="flex min-w-0 flex-col gap-0.5">
           <b className="truncate font-semibold" title={p.name}>

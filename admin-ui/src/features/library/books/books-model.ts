@@ -6,9 +6,12 @@ import {
   type BookEditRequest,
   type FacetCount,
   type LabelField,
+  type PersonProfile,
 } from '@/api/types';
+import type { CreditedPerson } from '@/api/hooks';
 import { refKey } from '@/lib/book-route';
 import { cleanLabels, labelKey } from '@/lib/labels';
+import { portraitChoices, type PortraitSet } from '@/lib/portrait-model';
 import { compact } from '@/lib/utils';
 import type { Length, LibrarySearch, YesNo } from '../library-search';
 
@@ -136,6 +139,41 @@ export function sheetFilterCount(s: LibrarySearch): number {
 /** No search and no filter: the shelves show above the list. */
 export function isBrowsing(s: LibrarySearch): boolean {
   return !s.q?.trim() && activeFilters(s).length === 0;
+}
+
+/**
+ * The one person the list is filtered to, whatever else filters it: undefined
+ * without an author or narrator filter, or with both (two people).
+ */
+export function filteredPerson(s: LibrarySearch): CreditedPerson | undefined {
+  if (s.author && s.narrator) return undefined;
+  if (s.author) return { name: s.author, role: 'author' };
+  return s.narrator ? { name: s.narrator, role: 'narrator' } : undefined;
+}
+
+/** What the header over one person's books shows of them; at least one of the two. */
+export interface PersonAbout {
+  portrait?: PortraitSet;
+  description?: string;
+}
+
+/**
+ * What there is to show of a person, or undefined for no header. `profile` is
+ * the server's answer (null: neither a portrait nor a description); while it
+ * isn't known (undefined: still asked for, or failed) the portrait the Authors
+ * and Narrators screens already loaded for them stands in.
+ */
+export function personAbout(
+  profile: PersonProfile | null | undefined,
+  known: PortraitSet | undefined,
+): PersonAbout | undefined {
+  const listed =
+    profile === undefined
+      ? known
+      : profile?.portraits && { person_id: profile.person_id, portraits: profile.portraits };
+  const portrait = listed && portraitChoices(listed).length ? listed : undefined;
+  const description = profile?.description?.trim() || undefined;
+  return portrait || description ? { portrait, description } : undefined;
 }
 
 /** The search params without one chip's filter. */
