@@ -1,5 +1,5 @@
 import type { BridgeSetup, BridgeSetupItem, BridgeStatus } from '@/api/types';
-import { bridgeTabLink, mappingState } from './bridge-model';
+import { bridgeTabLink, knownKey, mappingState } from './bridge-model';
 import { titleCase } from './generate-model';
 
 // The Bridge's setup checklist (BRIDGE-PLAN.md Phase 2b, FIRST-RUN-PLAN.md F2)
@@ -106,17 +106,6 @@ export function setupProgress(setup: Pick<BridgeSetup, 'items'>): { done: number
 export function setupComplete(setup: Pick<BridgeSetup, 'items'>): boolean {
   const { done, total } = setupProgress(setup);
   return done === total;
-}
-
-/**
- * `value` when it is one of `known`'s own keys (so a later value, or one like
- * `constructor`, is none), else undefined.
- */
-function knownKey<K extends string>(
-  known: Readonly<Record<K, string>>,
-  value: string | undefined,
-): K | undefined {
-  return value !== undefined && Object.hasOwn(known, value) ? (value as K) : undefined;
 }
 
 /**

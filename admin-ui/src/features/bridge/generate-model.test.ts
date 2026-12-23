@@ -58,6 +58,7 @@ import {
   seriesChoiceBooks,
   seriesChoices,
   seriesSentence,
+  seriesStateKey,
   seriesBatchOrder,
   settleLimited,
   shareDimensions,
@@ -692,6 +693,23 @@ describe('the series in the generate dialog (server#638)', () => {
     for (const choice of ['upTo', 'whole', 'just'] as const) {
       expect(sentence([sb('1'), sb('2', { state: 'busy' }), cur(), sb('4')], choice)).toBe(
         "Book 2 is busy with another job and isn't generated now, so book 3 may start without it.",
+      );
+    }
+  });
+
+  it('labels each state, a state from a newer server as one that could not be checked', () => {
+    expect(seriesStateKey(sb('1', { state: 'done', recaps_from: 'generated' }))).toBe(
+      'bridge.generate.series.state.done',
+    );
+    expect(seriesStateKey(sb('1', { state: 'done', recaps_from: 'community' }))).toBe(
+      'bridge.generate.series.state.doneCommunity',
+    );
+    expect(seriesStateKey(sb('1', { state: 'missing' }))).toBe(
+      'bridge.generate.series.state.missing',
+    );
+    for (const state of ['archived', 'constructor']) {
+      expect(seriesStateKey(sb('1', { state: state as SeriesBook['state'] }))).toBe(
+        'bridge.generate.series.state.unknown',
       );
     }
   });

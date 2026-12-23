@@ -29,6 +29,7 @@ import {
   seriesChoiceBooks,
   seriesChoices,
   seriesSentence,
+  seriesStateKey,
   type Contribute,
   type SeriesChoice,
 } from './generate-model';
@@ -345,27 +346,6 @@ function EstimateBody({
   );
 }
 
-const SERIES_STATES: ReadonlySet<string> = new Set<SeriesBook['state']>([
-  'done',
-  'queued',
-  'generating',
-  'waiting',
-  'busy',
-  'missing',
-  'unknown',
-]);
-
-/**
- * Each state's label in the series list (a done book's by where its recaps come
- * from); a state from a newer server reads as one that couldn't be checked.
- */
-function stateKey(b: SeriesBook): string {
-  if (b.state === 'done' && b.recaps_from === 'community')
-    return 'bridge.generate.series.state.doneCommunity';
-  const state = SERIES_STATES.has(b.state) ? b.state : 'unknown';
-  return `bridge.generate.series.state.${state}`;
-}
-
 /**
  * The book's series around it (server#638): each book with its state, the
  * choice of what to queue when there is one, how many busy books the choice
@@ -439,7 +419,7 @@ function SeriesSection({
                 </span>
               ) : null}
             </span>
-            <span className="shrink-0 text-muted-foreground">{t(stateKey(b))}</span>
+            <span className="shrink-0 text-muted-foreground">{t(seriesStateKey(b))}</span>
           </li>
         ))}
         {series.more_after ? more('bridge.generate.series.moreAfter') : null}
