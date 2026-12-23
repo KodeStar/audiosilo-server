@@ -274,7 +274,7 @@ func TestRunKeepsDescriptions(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
 	e.md.persons["ray-porter"] = meta.PersonFacts{Description: "An American narrator."}
-	run := func(wantDescription string, wantMoved bool) {
+	run := func(wantDescription string, wantMoved bool) { // "": no profile at all
 		t.Helper()
 		gen, _ := e.cat.ContentGeneration()
 		if err := e.r.RunOnce(ctx); err != nil {
@@ -284,7 +284,8 @@ func TestRunKeepsDescriptions(t *testing.T) {
 			t.Fatalf("the run moved the content generation: %v, want %v", g != gen, wantMoved)
 		}
 		p, err := e.cat.ScopedPersonProfile(ctx, e.scopes(t), "Ray Porter", catalog.RoleNarrator)
-		if err != nil || p.PersonID != "ray-porter" || p.Description != wantDescription {
+		if p.Description != wantDescription || (wantDescription == "" && !errors.Is(err, catalog.ErrNotFound)) ||
+			(wantDescription != "" && (err != nil || p.PersonID != "ray-porter")) {
 			t.Fatalf("profile = %+v, %v; want ray-porter, %q", p, err, wantDescription)
 		}
 		if got := e.listed(t); len(got) != 1 || got["Andy Weir/author"].Flat == "" {

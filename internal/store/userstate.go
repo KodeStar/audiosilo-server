@@ -165,8 +165,9 @@ var userStateTables = map[string]tableRule{
 	// person's portraits and description are GET /people/portraits' and
 	// /people/profile's (in the list cache), so a person added or removed, or a
 	// URL or description changed, moves the generation; a weekly read that finds
-	// the same ones (fetched_at) does not. A name's link is theirs too: a name linked, unlinked or re-linked moves it, but
-	// its book count (books), which no answer reads, does not.
+	// the same ones (fetched_at) does not. A name's link is theirs too: a name
+	// linked, unlinked or re-linked moves it, but its book count (books), which no
+	// answer reads, does not.
 	"meta_work_people":      {rows: true},
 	"meta_person_portraits": {free: []string{"fetched_at"}},
 	"person_links":          {free: []string{"books"}},

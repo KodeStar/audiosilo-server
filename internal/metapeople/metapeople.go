@@ -2,7 +2,8 @@
 // community person each name in the books' Author and Narrator credits is, and
 // keeps the fanart.tv portraits and the description the community catalogue has
 // for those people, for GET /people/portraits, GET /people/profile and GET
-// /meta/portrait. Everything it stores is derived (catalog/personportraits.go) and rebuilt by the next run.
+// /meta/portrait. Everything it stores is derived (catalog/personportraits.go)
+// and rebuilt by the next run.
 //
 // A run, daily and after book changes (a scan, a match applied) at most hourly:
 //  1. each work the books are (catalog.workIDExpr: a recorded match, else the
@@ -19,9 +20,9 @@
 //  4. each linked person's portraits and description are read
 //     (people/{id}?limit=1), again weekly (meta_person_portraits).
 //
-// Writes that change a link, a portrait or a description move the content generation, so the
-// player's list (and its ETag) follows; a run that finds what it already held
-// leaves the caches warm. The community metadata is asked through a Pacer, so a
+// Writes that change a link, a portrait or a description move the content
+// generation, so the player's list (and its ETag) follows; a run that finds what
+// it already held leaves the caches warm. The community metadata is asked through a Pacer, so a
 // run never bursts at the remote service (in mirror mode the local copy answers
 // and the pacer takes no slot). Metadata off makes no call at all.
 package metapeople

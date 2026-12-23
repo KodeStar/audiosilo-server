@@ -169,9 +169,8 @@ func compareLinkKeys(a, b LinkKey) int {
 // (store's userStateTables): a name linked, unlinked or linked to another person
 // moves the content generation (GET /people/portraits and /people/profile read
 // them), while a change to a link's book count alone, which no answer reads, does
-// not. The job
-// is the table's one writer, so the read the difference is taken against is
-// still the table's when it is written.
+// not. The job is the table's one writer, so the read the difference is taken
+// against is still the table's when it is written.
 func (c *Catalog) SetPersonLinks(ctx context.Context, links map[LinkKey]PersonLink) (bool, error) {
 	old, err := c.PersonLinks(ctx)
 	if err != nil {
@@ -295,6 +294,20 @@ type NamedPortraits struct {
 	model.PersonPortraits
 }
 
+// scopedCredits is the distinct credits (whole, not yet split into names) role
+// names in the books scopes grant: the one rule for whose names a caller sees, in
+// the portraits' list and in a profile alike. ErrNotFound for any other role.
+func scopedCredits(ctx context.Context, tx *sql.Tx, scopes []Scope, role string) ([]string, error) {
+	if role != RoleAuthor && role != RoleNarrator { // role is its credit's column below
+		return nil, ErrNotFound
+	}
+	filter, args := scopesFilterSQL("library_id", "rel_path", scopes)
+	// The > '' term (no empty credit names anyone) lets it read the column's
+	// covering index (idx_books_author; idx_books_narrator, a partial one).
+	return queryRows(ctx, tx, func(r *sql.Rows, credit *string) error { return r.Scan(credit) },
+		`SELECT DISTINCT `+role+` FROM books WHERE `+role+` > '' AND `+bookLibraryIDs+` AND `+filter, args...)
+}
+
 // ScopedPersonPortraits lists the names in the Author and Narrator credits of
 // the books scopes grant (names.Split: each name of a co-credit) that link, in
 // that credit's role, to a person with at least one portrait: each spelling once
@@ -308,7 +321,6 @@ func (c *Catalog) ScopedPersonPortraits(ctx context.Context, scopes []Scope) ([]
 		key LinkKey
 		NamedPortraits
 	}
-	type credit struct{ role, names string }
 	var out []NamedPortraits
 	err := c.db.WithReadTx(ctx, func(tx *sql.Tx) error {
 		links, err := queryRows(ctx, tx, func(r *sql.Rows, l *linked) error {
@@ -324,26 +336,22 @@ func (c *Catalog) ScopedPersonPortraits(ctx context.Context, scopes []Scope) ([]
 			l.Role = l.key.Role
 			byKey[l.key] = l.NamedPortraits
 		}
-		filter, args := scopesFilterSQL("library_id", "rel_path", scopes)
-		where := bookLibraryIDs + ` AND ` + filter
-		// The > '' terms (no empty credit names anyone) let each arm read its
-		// covering index (idx_books_author; idx_books_narrator, a partial one).
-		credits, err := queryRows(ctx, tx, func(r *sql.Rows, c *credit) error { return r.Scan(&c.role, &c.names) },
-			`SELECT '`+RoleAuthor+`', author FROM books WHERE author > '' AND `+where+
-				` UNION SELECT '`+RoleNarrator+`', narrator FROM books WHERE narrator > '' AND `+where, slices.Concat(args, args)...)
-		if err != nil {
-			return err
-		}
-		seen := map[[2]string]bool{}
-		for _, cr := range credits {
-			for _, name := range creditNames(cr.names) {
-				if seen[[2]string{name, cr.role}] {
-					continue
-				}
-				seen[[2]string{name, cr.role}] = true
-				if n, ok := byKey[LinkKey{Name: nameMatchKey(name), Role: cr.role}]; ok {
-					n.Name = name
-					out = append(out, n)
+		for _, role := range []string{RoleAuthor, RoleNarrator} {
+			credits, err := scopedCredits(ctx, tx, scopes, role)
+			if err != nil {
+				return err
+			}
+			seen := map[string]bool{}
+			for _, credit := range credits {
+				for _, name := range creditNames(credit) {
+					if seen[name] {
+						continue
+					}
+					seen[name] = true
+					if n, ok := byKey[LinkKey{Name: nameMatchKey(name), Role: role}]; ok {
+						n.Name = name
+						out = append(out, n)
+					}
 				}
 			}
 		}
@@ -372,11 +380,9 @@ type PersonProfile struct {
 // the first of theirs with its key. ErrNotFound when the name links to nobody in
 // the role, and equally when no book scopes grant credits it in that role: a
 // caller can't tell a name only a book outside their access carries from one the
-// catalogue doesn't know. The facts may be empty (a person with neither).
+// catalogue doesn't know. So too for a person with neither a portrait nor a
+// description.
 func (c *Catalog) ScopedPersonProfile(ctx context.Context, scopes []Scope, name, role string) (PersonProfile, error) {
-	if role != RoleAuthor && role != RoleNarrator {
-		return PersonProfile{}, ErrNotFound
-	}
 	// Not nameMatchKey: its memo is for the library's credits, never a request's text.
 	key := names.MatchKey(name)
 	if key == "" {
@@ -395,11 +401,10 @@ func (c *Catalog) ScopedPersonProfile(ctx context.Context, scopes []Scope, name,
 		if err != nil {
 			return err
 		}
-		filter, args := scopesFilterSQL("library_id", "rel_path", scopes)
-		// The role is its credit's column (checked above), read as
-		// ScopedPersonPortraits' arm is: > '' for its covering index.
-		credits, err := queryRows(ctx, tx, func(r *sql.Rows, s *string) error { return r.Scan(s) },
-			`SELECT DISTINCT `+role+` FROM books WHERE `+role+` > '' AND `+bookLibraryIDs+` AND `+filter, args...)
+		if p.Empty() && out.Description == "" {
+			return ErrNotFound // whoever sees them, so the credits needn't be read
+		}
+		credits, err := scopedCredits(ctx, tx, scopes, role)
 		if err != nil {
 			return err
 		}
