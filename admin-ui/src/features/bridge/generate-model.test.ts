@@ -681,6 +681,13 @@ describe('the series in the generate dialog (server#638)', () => {
     expect(sentence([sb('2', { state: 'unknown' }), cur()])).toBe(
       "Book 2 couldn't be checked, so book 3 may start without it.",
     );
+    // A state from a newer server reads as unchecked, never as done (as in the player).
+    expect(
+      sentence([
+        sb('2', { state: 'archived' as SeriesBook['state'], recaps_from: 'generated' }),
+        cur(),
+      ]),
+    ).toBe("Book 2 couldn't be checked, so book 3 may start without it.");
     // A busy book never goes first, whatever the choice.
     for (const choice of ['upTo', 'whole', 'just'] as const) {
       expect(sentence([sb('1'), sb('2', { state: 'busy' }), cur(), sb('4')], choice)).toBe(

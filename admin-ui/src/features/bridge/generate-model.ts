@@ -1120,9 +1120,7 @@ export function seriesSentence(
       };
     case 'busy':
       return { key: 'bridge.generate.series.busy', values };
-    case 'unknown':
-      return { key: 'bridge.generate.series.unchecked', values };
-    default:
+    case 'done':
       return {
         key:
           prev.recaps_from === 'community' && !carryover
@@ -1130,6 +1128,9 @@ export function seriesSentence(
             : 'bridge.generate.series.builds',
         values,
       };
+    default:
+      // 'unknown', or a state from a newer server: never read as done.
+      return { key: 'bridge.generate.series.unchecked', values };
   }
 }
 

@@ -345,11 +345,25 @@ function EstimateBody({
   );
 }
 
-/** Each state's label in the series list (a done book's by where its recaps come from). */
+const SERIES_STATES: ReadonlySet<string> = new Set<SeriesBook['state']>([
+  'done',
+  'queued',
+  'generating',
+  'waiting',
+  'busy',
+  'missing',
+  'unknown',
+]);
+
+/**
+ * Each state's label in the series list (a done book's by where its recaps come
+ * from); a state from a newer server reads as one that couldn't be checked.
+ */
 function stateKey(b: SeriesBook): string {
   if (b.state === 'done' && b.recaps_from === 'community')
     return 'bridge.generate.series.state.doneCommunity';
-  return `bridge.generate.series.state.${b.state}`;
+  const state = SERIES_STATES.has(b.state) ? b.state : 'unknown';
+  return `bridge.generate.series.state.${state}`;
 }
 
 /**
