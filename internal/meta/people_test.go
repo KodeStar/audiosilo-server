@@ -23,7 +23,7 @@ const andyFlat = "https://assets.fanart.tv/people/flat/andy-weir.webp?v=0123abcd
 
 // portraitArtifact is querytest's artifact at schema version schema with andy-weir
 // holding andyFlat, a painted URL that is another style's image, and an engraved
-// one off the host.
+// one off the host, and a description.
 func portraitArtifact(t *testing.T, schema int) string {
 	t.Helper()
 	return mirrortest.Artifact(t,
@@ -31,12 +31,13 @@ func portraitArtifact(t *testing.T, schema int) string {
 		  ('andy-weir', 'flat', '`+andyFlat+`'),
 		  ('andy-weir', 'painted', 'https://assets.fanart.tv/people/flat/andy-weir.webp?v=0123abcd'),
 		  ('andy-weir', 'engraved', 'https://evil.example/people/engraved/andy-weir.webp?v=0123abcd')`,
+		`UPDATE people SET description='An American novelist.' WHERE id='andy-weir'`,
 		`UPDATE meta SET value='`+strconv.Itoa(schema)+`' WHERE key='schema_version'`)
 }
 
-// The local copy answers a work's people and a person's portraits, keeping only
-// a URL that is a portrait of its own style on the portrait host; an artifact
-// older than schema 15 states none.
+// The local copy answers a work's people, and a person's description and
+// portraits, keeping only a URL that is a portrait of its own style on the
+// portrait host; an artifact older than schema 15 states no portrait.
 func TestPersonPortraitsFromTheCopy(t *testing.T) {
 	t.Parallel()
 	remote, remoteHits := mirrortest.Remote(t)
@@ -57,8 +58,8 @@ func TestPersonPortraitsFromTheCopy(t *testing.T) {
 	}
 
 	got, err := s.Person(ctx, "andy-weir")
-	if err != nil || got.Portraits != (model.PersonPortraits{Flat: andyFlat}) {
-		t.Fatalf("Person = %+v, %v; want the flat URL alone", got, err)
+	if want := (PersonFacts{Portraits: model.PersonPortraits{Flat: andyFlat}, Description: "An American novelist."}); err != nil || got != want {
+		t.Fatalf("Person = %+v, %v; want %+v (the flat URL alone)", got, err, want)
 	}
 	if got, err := s.Person(ctx, "ray-porter"); err != nil || got != (PersonFacts{}) {
 		t.Fatalf("a person with no portrait = %+v, %v", got, err)
