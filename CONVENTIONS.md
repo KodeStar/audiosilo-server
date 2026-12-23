@@ -4927,9 +4927,11 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   ParseChapterList, a `from` of `id3_chap` (CHAP frames), `podcast_chapters` (the feed's
   `<podcast:chapters>` JSON) or `show_notes` (timestamps in the show notes; bridge#186,
   `catalog.PodcastChapterSource`), and the committed single basename/size/duration/fetch timestamp.
-  Another `from` (a newer Bridge's) is not read. Times are used directly, without generated-book
-  chapter heuristics or alignment. Valid lists expose `chapters_source` as their `from`, never
-  `generated`; no usable list yields one whole-file chapter.
+  Another `from` (a newer Bridge's) is not read; a show folder's signature folds in
+  `podcastIndexRev`, bumped with each new source, so an upgrade re-reads a sidecar skipped
+  before. Times are used directly, without generated-book chapter heuristics or alignment.
+  Valid lists expose `chapters_source` as their `from`, never `generated`; no usable list
+  yields one whole-file chapter.
   Missing audio clears files and chapters while retaining the indexed episode and user state.
   Media marks streams before opening, checks current feed identity, stats, journal absence and
   os.SameFile, then keeps that descriptor for the entire direct/download/transcode response.

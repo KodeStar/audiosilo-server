@@ -144,6 +144,45 @@ func TestPodcastChapterSources(t *testing.T) {
 	}
 }
 
+// TestPodcastChapterSourceAfterUpgrade: a sidecar an older server skipped (a
+// source it did not know, written by a newer Bridge) is read once the server
+// knows it, though the show folder has not changed since: the older server's
+// recorded signature (no podcastIndexRev) is not this one's.
+func TestPodcastChapterSourceAfterUpgrade(t *testing.T) {
+	ctx, cat, lib, s, f, dir := podcastDiskFixture(t)
+	ep, _, sidecar, list := commitPodcastCHAP(t, lib, f, dir, "chap-v24-reverse")
+	rev := podcastIndexRev
+	t.Cleanup(func() { podcastIndexRev = rev })
+	scan := func(want int) {
+		t.Helper()
+		if _, err := s.Scan(ctx, *lib); err != nil {
+			t.Fatal(err)
+		}
+		b, err := cat.GetBookByPath(ctx, lib.ID, ep.Path)
+		if err != nil || len(b.Chapters) != want {
+			t.Fatalf("podcastIndexRev %q: %+v %v, want %d chapters", podcastIndexRev, b, err, want)
+		}
+	}
+	// The older server: no revision, and "show_notes" unknown, played here by
+	// a source as long that this one does not know either.
+	podcastIndexRev = ""
+	write := func(from string) {
+		t.Helper()
+		if err := os.WriteFile(sidecar, bytes.Replace(list, []byte(`"from": "id3_chap"`), []byte(`"from": "`+from+`"`), 1), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(sidecar, time.Unix(1_700_000_000, 0), time.Unix(1_700_000_000, 0)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("notes_v900")
+	scan(1)
+	write("show_notes") // the same size and time: the folder's signature does not move
+	scan(1)
+	podcastIndexRev = rev
+	scan(3)
+}
+
 func TestPodcastCommittedCHAPAndEviction(t *testing.T) {
 	for _, golden := range []string{"chap-v23", "chap-v24-reverse"} {
 		t.Run(golden, func(t *testing.T) {

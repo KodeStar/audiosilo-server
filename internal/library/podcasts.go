@@ -928,11 +928,20 @@ func ReadLibraryMarker(root string, id int64) (string, error) {
 	return marker.Nonce, nil
 }
 
+// podcastIndexRev is folded into every show folder's signature, so a server
+// that reads more of a folder than its predecessor re-indexes each show once
+// on upgrade: an episode's chapters.json naming a source an older server did
+// not know (catalog.PodcastChapterSource) was skipped then, with the folder's
+// signature recorded. Bump it when PodcastChapterSource gains a source.
+// Rev 2: podcast_chapters and show_notes (bridge#186). A var only so a test
+// can stand in for an older server.
+var podcastIndexRev = "rev2;"
+
 // podcastShowSignature notices content and attachment changes even if feed.json
 // kept its size and mtime. Hidden staging files are not content.
 func podcastShowSignature(l podcastLooks, dir string, info os.FileInfo) (string, error) {
 	h := sha256.New()
-	_, _ = fmt.Fprint(h, feedSignature(info))
+	_, _ = fmt.Fprint(h, podcastIndexRev, feedSignature(info))
 	for _, sub := range []string{"", metadata.AttachmentsDir} {
 		at := filepath.Join(dir, sub)
 		if sub != "" {
