@@ -1123,8 +1123,8 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   people answer to gets no portrait, an unmatched name no fallback search, and a name matched only as a narrator
   has no author portrait (nor the other way round): a narrator's face never shows on an author of the same name. Each linked person's
   `people/{id}?limit=1` is read weekly through the run's `Pacer` (`meta.Service.Person`, each URL kept only when
-  `meta.PortraitVersion` holds it to its style, the description cleaned onto one line and cut at 1,000 characters,
-  `personDescription`; `meta_person_portraits`, a person with only a description kept like any other, an all-empty
+  `meta.PortraitVersion` holds it to its style, the description cleaned onto one line and cut at 4,000 bytes,
+  `textclean.Line`; `meta_person_portraits`, a person with only a description kept like any other, an all-empty
   row for a person with neither or an artifact older than 15, for its clock); unlinked people's rows are pruned. Ten failed reads in a row end a run.
   Content generation: `person_links` is written only when a link changed, through the user-state path with `books`
   free (no answer reads a link's book count), `meta_person_portraits` through the user-state path with `fetched_at`

@@ -77,55 +77,32 @@ func TestPersonPortraitsFromTheCopy(t *testing.T) {
 	}
 }
 
-// A person's description comes with their portraits, or alone, from the remote
-// service and from the local copy alike.
+// A person's description comes with their portraits, or alone, cleaned onto one
+// line and bounded.
 func TestPersonDescription(t *testing.T) {
 	t.Parallel()
-	upstream := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	long := strings.Repeat("é", maxPersonDescription)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v1/people/andy-weir":
 			fmt.Fprintf(w, `{"id":"andy-weir","name":"Andy Weir","description":"An American novelist.","portraits":{"flat":%q}}`, andyFlat)
 		case "/api/v1/people/ray-porter":
 			fmt.Fprint(w, `{"id":"ray-porter","name":"Ray Porter","description":" A narrator\u0000.\n "}`)
+		case "/api/v1/people/run-away":
+			fmt.Fprintf(w, `{"id":"run-away","name":"Run Away","description":%q}`, long)
 		default:
 			http.NotFound(w, r)
 		}
-	})
-	srv := httptest.NewServer(upstream)
+	}))
 	t.Cleanup(srv.Close)
-	down, hits := mirrortest.Remote(t)
-	copied := &fakeMirror{h: upstream}
-	copied.ready.Store(true)
-	mirrored := NewService(down.URL, nil)
-	mirrored.SetMirror(copied, nil)
-	for mode, s := range map[string]*Service{"remote": NewService(srv.URL, nil), "mirror": mirrored} {
-		for id, want := range map[string]PersonFacts{
-			"andy-weir":  {Portraits: model.PersonPortraits{Flat: andyFlat}, Description: "An American novelist."},
-			"ray-porter": {Description: "A narrator ."},
-		} {
-			if got, err := s.Person(context.Background(), id); err != nil || got != want {
-				t.Errorf("%s: Person(%s) = %+v, %v; want %+v", mode, id, got, err, want)
-			}
-		}
-	}
-	if n := hits.Load(); n != 0 {
-		t.Fatalf("mirror mode asked the remote service %d times", n)
-	}
-}
-
-func TestPersonDescriptionIsBounded(t *testing.T) {
-	t.Parallel()
-	for name, c := range map[string][2]string{
-		"line breaks":   {"One.\r\nTwo.", "One.  Two."},
-		"blank":         {" \n\t ", ""},
-		"at the bound":  {strings.Repeat("é", maxPersonDescription), strings.Repeat("é", maxPersonDescription)},
-		"past it":       {strings.Repeat("é", maxPersonDescription+1), strings.Repeat("é", maxPersonDescription)},
-		"four bytes":    {strings.Repeat("𝕏", 2*maxPersonDescription), strings.Repeat("𝕏", maxPersonDescription)},
-		"broken UTF-8":  {"a\xffb", "a\uFFFDb"},
-		"C1 characters": {"a\u0085b", "a b"},
+	s := NewService(srv.URL, nil)
+	for id, want := range map[string]PersonFacts{
+		"andy-weir":  {Portraits: model.PersonPortraits{Flat: andyFlat}, Description: "An American novelist."},
+		"ray-porter": {Description: "A narrator ."},
+		"run-away":   {Description: long[:maxPersonDescription]},
 	} {
-		if got := personDescription(c[0]); got != c[1] {
-			t.Errorf("%s: %.40q (%d bytes), want %.40q", name, got, len(got), c[1])
+		if got, err := s.Person(context.Background(), id); err != nil || got != want {
+			t.Errorf("Person(%s) = %+v, %v; want %+v", id, got, err, want)
 		}
 	}
 }

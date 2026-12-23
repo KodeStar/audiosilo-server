@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/url"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/kodestar/audiosilo-meta/pkg/model"
 
@@ -87,26 +86,16 @@ type PersonFacts struct {
 	Description string
 }
 
-// maxPersonDescription bounds a person's description, in characters: well past
-// the catalogue's own limit, so only a runaway text is ever cut.
-const maxPersonDescription = 1000
-
-// personDescription is v as the server keeps it: text it did not write, so
-// cleaned onto one line (textclean.Line: the catalogue's are one paragraph) and at
-// most maxPersonDescription characters.
-func personDescription(v string) string {
-	v = textclean.Line(v, maxPersonDescription*utf8.UTFMax)
-	if r := []rune(v); len(r) > maxPersonDescription {
-		v = strings.TrimSpace(string(r[:maxPersonDescription]))
-	}
-	return v
-}
+// maxPersonDescription bounds a person's description, in bytes: well past the
+// catalogue's own limit (a few hundred characters), so only a runaway text is cut.
+const maxPersonDescription = 4000
 
 // Person is person id's facts (people/{id}?limit=1: the record with one credit
 // of each list, which nothing here reads): each portrait URL kept only when it is
 // a portrait of its own style (PortraitVersion), none for a person the catalogue
-// lists none for, or an artifact older than schema 15; the description cleaned and
-// bounded (personDescription). ErrNotFound for an unknown person. A Pacer in ctx
+// lists none for, or an artifact older than schema 15; the description, text the
+// server did not write, cleaned onto one line (the catalogue's are one paragraph)
+// and bounded (textclean.Line, maxPersonDescription). ErrNotFound for an unknown person. A Pacer in ctx
 // paces it.
 func (s *Service) Person(ctx context.Context, id string) (PersonFacts, error) {
 	id = strings.TrimSpace(id)
@@ -120,7 +109,7 @@ func (s *Service) Person(ctx context.Context, id string) (PersonFacts, error) {
 	if p.ID == "" { // a wrong-shaped 200, as workDetail's
 		return PersonFacts{}, ErrNotFound
 	}
-	out := PersonFacts{Description: personDescription(p.Description)}
+	out := PersonFacts{Description: textclean.Line(p.Description, maxPersonDescription)}
 	for style, u := range p.Portraits.All() {
 		if _, ok := PortraitVersion(u, style); ok {
 			out.Portraits.Set(style, u)
