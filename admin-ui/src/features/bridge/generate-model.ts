@@ -6,6 +6,7 @@ import type {
   BridgeStatus,
   EarlierBook,
   SeriesBook,
+  SeriesBookState,
   ServerInfo,
   SidecarsContributeParams,
   SidecarsCoverage,
@@ -18,6 +19,7 @@ import { spanIn } from '@/features/library/series/series-model';
 import {
   bridgeTabLink,
   isOpen,
+  knownKey,
   mappingState,
   num,
   progressOf,
@@ -1088,6 +1090,27 @@ export function seriesChoiceBooks(
   };
 }
 
+/** Each series state's label; the one list of the states this console knows. */
+const SERIES_STATE_KEY = {
+  done: 'bridge.generate.series.state.done',
+  queued: 'bridge.generate.series.state.queued',
+  generating: 'bridge.generate.series.state.generating',
+  waiting: 'bridge.generate.series.state.waiting',
+  busy: 'bridge.generate.series.state.busy',
+  missing: 'bridge.generate.series.state.missing',
+  unknown: 'bridge.generate.series.state.unknown',
+} as const satisfies Record<SeriesBookState, string>;
+
+/**
+ * A listed book's state label (a done book's by where its recaps come from); a
+ * state from a newer server reads as one that couldn't be checked, never as done.
+ */
+export function seriesStateKey(b: Pick<SeriesBook, 'state' | 'recaps_from'>): string {
+  if (b.state === 'done' && b.recaps_from === 'community')
+    return 'bridge.generate.series.state.doneCommunity';
+  return SERIES_STATE_KEY[knownKey(SERIES_STATE_KEY, b.state) ?? 'unknown'];
+}
+
 /**
  * The one sentence saying what the run builds on, from the nearest earlier book
  * (aroundCurrent): an open generate job there means it waits for that book
@@ -1120,9 +1143,7 @@ export function seriesSentence(
       };
     case 'busy':
       return { key: 'bridge.generate.series.busy', values };
-    case 'unknown':
-      return { key: 'bridge.generate.series.unchecked', values };
-    default:
+    case 'done':
       return {
         key:
           prev.recaps_from === 'community' && !carryover
@@ -1130,6 +1151,9 @@ export function seriesSentence(
             : 'bridge.generate.series.builds',
         values,
       };
+    default:
+      // 'unknown', or a state from a newer server: never read as done.
+      return { key: 'bridge.generate.series.unchecked', values };
   }
 }
 

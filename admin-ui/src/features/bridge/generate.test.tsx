@@ -328,6 +328,8 @@ describe('generate characters and recaps', () => {
     const user = userEvent.setup();
     const books = [
       seriesBook('0.5', { state: 'unknown' }),
+      // A state from a newer server is labelled as unchecked and never queued.
+      seriesBook('0.6', { state: 'archived' as SeriesBook['state'] }),
       seriesBook('0.7', { state: 'done', recaps_from: 'generated', description: false }),
       seriesBook('0.8', { state: 'queued', job_id: 7 }),
       seriesBook('0.9', { state: 'done', recaps_from: 'community' }),
@@ -356,7 +358,8 @@ describe('generate characters and recaps', () => {
     await user.click(await screen.findByRole('button', { name: 'Generate characters and recaps' }));
     const dialog = await screen.findByRole('dialog');
     const series = await within(dialog).findByRole('region', { name: 'Series: Stormlight' });
-    for (const label of ["Couldn't check", 'Done', 'Queued', 'Done (community)', 'Not yet']) {
+    expect(within(series).getAllByText("Couldn't check")).toHaveLength(2);
+    for (const label of ['Done', 'Queued', 'Done (community)', 'Not yet']) {
       expect(within(series).getByText(label)).toBeInTheDocument();
     }
     // Nothing else is missing: no choice to make.

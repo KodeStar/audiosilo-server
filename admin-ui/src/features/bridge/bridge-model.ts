@@ -12,6 +12,17 @@ import type { Phrase } from '@/lib/phrase';
 // (internal/bridge, handlers_bridge.go). Pure: no React, no i18n instance; the
 // page passes the keys these return to t(), or passes t in.
 
+/**
+ * `value` when it is one of `known`'s own keys (so a later value, or one like
+ * `constructor`, is none), else undefined.
+ */
+export function knownKey<K extends string>(
+  known: Readonly<Record<K, string>>,
+  value: string | undefined,
+): K | undefined {
+  return value !== undefined && Object.hasOwn(known, value) ? (value as K) : undefined;
+}
+
 /** i18next's t as far as these rules use it. */
 
 /** Every job state, in the order the filter lists them. */
