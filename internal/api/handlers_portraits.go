@@ -79,10 +79,11 @@ func versionsOf(p model.PersonPortraits) (v portraitVersions, ok bool) {
 var peopleETagEpoch = strconv.FormatInt(time.Now().UnixNano(), 36)
 
 // peopleETag is GET /people/portraits' or /people/profile's ETag at content
-// generation gen for the caller's list cache key: this process's, and the gzip answer's its own ("-gz",
-// as readalongETag's), so a cache never pairs one coding's ETag with the
-// other's bytes. The three are hashed rather than spelled out, so the ETag
-// doesn't hand every signed-in caller the server-wide count of content writes.
+// generation gen for the caller's list cache key: this process's, and the gzip
+// answer's its own ("-gz", as readalongETag's), so a cache never pairs one
+// coding's ETag with the other's bytes. The three are hashed rather than spelled
+// out, so the ETag doesn't hand every signed-in caller the server-wide count of
+// content writes.
 func peopleETag(gen uint64, key [32]byte, gzip bool) string {
 	sum := sha256.Sum256([]byte(peopleETagEpoch + "-" + strconv.FormatUint(gen, 10) + "-" + hex.EncodeToString(key[:])))
 	etag := `"people-` + hex.EncodeToString(sum[:12])
@@ -113,7 +114,6 @@ func (a *API) handlePersonPortraits(w http.ResponseWriter, r *http.Request) {
 	}
 	rows, err := a.cat.ScopedPersonPortraits(r.Context(), scopes)
 	if err != nil {
-		w.Header().Del("ETag") // a failure is no answer to revalidate
 		a.writeCatalogError(w, err, "person portraits failed", failed)
 		return
 	}
@@ -129,8 +129,9 @@ func (a *API) handlePersonPortraits(w http.ResponseWriter, r *http.Request) {
 // peopleRead starts a read of the caller's people: their scopes and the func that
 // writes its answer, through the list cache and under an ETag of its own
 // (peopleETag; private, no-cache). write is nil when the request has been answered
-// already: a 304, a cached answer, or the scopes' failure (with failed). A handler
-// that then answers an error drops the ETag first: it is no answer to revalidate.
+// already: a 304, a cached answer, or the scopes' failure (with failed). The ETag is
+// write's to set, so an error a handler answers instead carries none: it is no
+// answer to revalidate.
 func (a *API) peopleRead(w http.ResponseWriter, r *http.Request, failed string) (scopes []catalog.Scope, write func(v any)) {
 	gen, cacheable := a.cat.ContentGeneration() // before any read (listcache.go)
 	scopes, ok := a.callerScopes(w, r, failed)
@@ -146,7 +147,15 @@ func (a *API) peopleRead(w http.ResponseWriter, r *http.Request, failed string) 
 		return nil, nil
 	}
 	cond.setHeaders(w)
-	return scopes, a.cachedListAt(w, r, gen, key)
+	cached := a.cachedListAt(w, r, gen, key)
+	if cached == nil {
+		return nil, nil
+	}
+	w.Header().Del("ETag")
+	return scopes, func(v any) {
+		w.Header().Set("ETag", cond.etag)
+		cached(v)
+	}
 }
 
 // personProfile is GET /people/profile's answer: one name in one role.
@@ -198,15 +207,13 @@ func (a *API) handlePersonProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p, err := a.cat.ScopedPersonProfile(r.Context(), scopes, name, role)
-	if err != nil && !errors.Is(err, catalog.ErrNotFound) {
-		w.Header().Del("ETag") // a failure is no answer to revalidate
-		a.writeCatalogError(w, err, "person profile failed", failed)
-		return
-	}
 	versions, hasPortrait := versionsOf(p.Portraits)
-	if err != nil || (p.Description == "" && !hasPortrait) {
-		w.Header().Del("ETag")
+	switch {
+	case errors.Is(err, catalog.ErrNotFound), err == nil && p.Description == "" && !hasPortrait:
 		writeError(w, http.StatusNotFound, "no such person")
+		return
+	case err != nil:
+		a.writeCatalogError(w, err, "person profile failed", failed)
 		return
 	}
 	write(personProfile{PersonID: p.PersonID, Name: p.Name, Role: role, Description: p.Description, Portraits: versions})
