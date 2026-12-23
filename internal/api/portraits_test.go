@@ -378,6 +378,9 @@ func TestPersonProfileETag(t *testing.T) {
 	if resp, _ := e.doHeaders(t, "GET", profilePath("Secret Person", "author"), e.adminTok, "", match); resp.StatusCode != http.StatusOK {
 		t.Fatalf("another name with this one's ETag = %d, want 200", resp.StatusCode)
 	}
+	if resp, _ := e.doHeaders(t, "GET", profilePath("Not Here", "author"), e.adminTok, "", map[string]string{"If-None-Match": "*"}); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("no such person with If-None-Match: * = %d, want 404", resp.StatusCode)
+	}
 	if err := e.cat.PutPeople(context.Background(), map[string]catalog.PersonFacts{"andy-weir": {Description: "Rewritten."}}, time.Now()); err != nil {
 		t.Fatal(err)
 	}

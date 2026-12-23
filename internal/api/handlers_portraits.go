@@ -143,7 +143,9 @@ func (a *API) peopleRead(w http.ResponseWriter, r *http.Request, failed string) 
 	}
 	key := listCacheKey(r, scopes) // the ETag's and the list cache's, hashed once
 	cond := conditional{etag: peopleETag(gen, key, gzipAccepted(r)), cacheControl: "private, no-cache"}
-	if cond.notModified(w, r) {
+	// "*" names whatever answer there is, and before the read there may be none (a
+	// profile's 404), so it is answered in full.
+	if r.Header.Get("If-None-Match") != "*" && cond.notModified(w, r) {
 		return nil, nil
 	}
 	cond.setHeaders(w)
