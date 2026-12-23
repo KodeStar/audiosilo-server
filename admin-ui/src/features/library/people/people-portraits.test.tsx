@@ -2,9 +2,9 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { keys } from '@/api/hooks';
 import { setToken } from '@/api/token';
 import type { PersonPortraits } from '@/api/types';
-import { mockFetch, type MockRequest, type MockRoute } from '@/test/fetch-mock';
+import { mockFetch, type MockRoute } from '@/test/fetch-mock';
 import { serverInfo } from '@/test/fixtures';
-import { authors, narrators } from '@/test/library-fixtures';
+import { authors, narrators, portraitImage, portraitSrc } from '@/test/library-fixtures';
 import { renderApp } from '@/test/render-app';
 import { signedInRoutes } from '@/test/routes';
 
@@ -29,22 +29,13 @@ const portraitsOn = {
   body: { ...serverInfo, capabilities: { ...serverInfo.capabilities, person_portraits: true } },
 };
 
-/** An image whose bytes name its style, so the data: URL says which one showed. */
-function image(req: MockRequest) {
-  return {
-    raw: new TextEncoder().encode(req.query.get('style') ?? ''),
-    headers: { 'Content-Type': 'image/jpeg' },
-  };
-}
-const shown = (style: string) => `data:image/jpeg;base64,${btoa(style)}`;
-
 function routes(over: Record<string, MockRoute> = {}) {
   return signedInRoutes({
     'GET /server': portraitsOn,
     'GET /admin/authors': { body: authors },
     'GET /admin/narrators': { body: narrators },
     'GET /people/portraits': { body: { people } },
-    'GET /meta/portrait': image,
+    'GET /meta/portrait': portraitImage,
     ...over,
   });
 }
@@ -60,7 +51,7 @@ describe('person portraits', () => {
     renderApp('/library/authors');
     const grid = await screen.findByRole('list', { name: 'Authors' });
     const wells = tile(grid, /^Martha Wells/);
-    await waitFor(() => expect(portraitOf(wells)).toHaveAttribute('src', shown('painted')));
+    await waitFor(() => expect(portraitOf(wells)).toHaveAttribute('src', portraitSrc('painted')));
     const req = calls.find((c) => c.path === '/meta/portrait');
     expect(Object.fromEntries(req?.query ?? [])).toEqual({
       person: 'p-wells',
@@ -80,7 +71,7 @@ describe('person portraits', () => {
     renderApp('/library/narrators');
     const grid = await screen.findByRole('list', { name: 'Narrators' });
     const free = tile(grid, /^Kevin R\. Free/);
-    await waitFor(() => expect(portraitOf(free)).toHaveAttribute('src', shown('flat')));
+    await waitFor(() => expect(portraitOf(free)).toHaveAttribute('src', portraitSrc('flat')));
     expect(portraitOf(tile(grid, /^Mel Hudson/))).toBeNull();
   });
 
@@ -90,12 +81,12 @@ describe('person portraits', () => {
         'GET /meta/portrait': (req) =>
           req.query.get('style') === 'painted'
             ? { status: 502, body: { code: 'cover_unavailable', error: 'unavailable' } }
-            : image(req),
+            : portraitImage(req),
       }),
     );
     renderApp('/library/authors');
     const wells = tile(await screen.findByRole('list', { name: 'Authors' }), /^Martha Wells/);
-    await waitFor(() => expect(portraitOf(wells)).toHaveAttribute('src', shown('engraved')));
+    await waitFor(() => expect(portraitOf(wells)).toHaveAttribute('src', portraitSrc('engraved')));
     expect(
       calls.filter((c) => c.path === '/meta/portrait').map((c) => c.query.get('style')),
     ).toEqual(['painted', 'engraved']);
@@ -106,7 +97,7 @@ describe('person portraits', () => {
     renderApp('/library/authors');
     const wells = tile(await screen.findByRole('list', { name: 'Authors' }), /^Martha Wells/);
     for (const style of ['painted', 'engraved', 'flat']) {
-      await waitFor(() => expect(portraitOf(wells)).toHaveAttribute('src', shown(style)));
+      await waitFor(() => expect(portraitOf(wells)).toHaveAttribute('src', portraitSrc(style)));
       fireEvent.error(portraitOf(wells)!);
     }
     await waitFor(() => expect(portraitOf(wells)).toBeNull());
@@ -117,7 +108,7 @@ describe('person portraits', () => {
     const calls = mockFetch(routes());
     const { queryClient } = renderApp('/library/authors');
     const wells = tile(await screen.findByRole('list', { name: 'Authors' }), /^Martha Wells/);
-    await waitFor(() => expect(portraitOf(wells)).toHaveAttribute('src', shown('painted')));
+    await waitFor(() => expect(portraitOf(wells)).toHaveAttribute('src', portraitSrc('painted')));
     const asked = calls.filter((c) => c.path === '/meta/portrait').length;
     // Metadata switched off: the index already held must not be used.
     act(() => queryClient.setQueryData(keys.server, serverInfo));

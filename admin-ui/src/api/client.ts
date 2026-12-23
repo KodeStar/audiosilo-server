@@ -71,6 +71,7 @@ import type {
   NarratorsResponse,
   PeopleResponse,
   PersonPortraitsResponse,
+  PersonProfile,
   PortraitStyle,
   MergedBook,
   MergeField,
@@ -999,6 +1000,12 @@ export const api = {
     request<{ covers: string[] }>('POST', '/admin/meta/covers', { urls, size }),
   /** The people in the admin's books with a community portrait (capability person_portraits). */
   personPortraits: () => request<PersonPortraitsResponse>('GET', '/people/portraits'),
+  /** A credited name's description and portraits in a role (capability person_descriptions); a 404 when it has neither. */
+  personProfile: (name: string, role: PersonField) =>
+    request<PersonProfile>(
+      'GET',
+      `/people/profile?${new URLSearchParams({ name, role }).toString()}`,
+    ),
   /**
    * A person's portrait thumbnail (GET /meta/portrait) as a data: URL. It is
    * fetched with the session header rather than set as an <img> URL: the token

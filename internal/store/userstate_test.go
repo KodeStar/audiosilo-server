@@ -166,6 +166,10 @@ func TestUserStateWritesLeaveTheContentGeneration(t *testing.T) {
 	moved("person's portraits read", exec(portraitSave, "u1", 1))
 	still("person's portraits read again", exec(portraitSave, "u1", 2))
 	moved("person's portrait changed", exec(portraitSave, "u2", 3))
+	describe := `UPDATE meta_person_portraits SET description = ? WHERE person_id = 'p1'`
+	moved("person described", exec(describe, "d1"))
+	still("person's description read again", exec(describe, "d1"))
+	moved("person's description changed", exec(describe, "d2"))
 	moved("person's portraits dropped", exec(`DELETE FROM meta_person_portraits WHERE person_id = 'p1'`))
 	// A name's link is GET /people/portraits' too, but not its book count.
 	linkSave := `INSERT INTO person_links(name_key, role, person_id, books) VALUES('annlee', 'author', ?, ?)

@@ -3,11 +3,15 @@ package meta
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
+	"github.com/kodestar/audiosilo-meta/pkg/model"
 	"github.com/kodestar/audiosilo-meta/pkg/query/querytest"
 
 	"github.com/kodestar/audiosilo-server/internal/media"
@@ -19,7 +23,7 @@ const andyFlat = "https://assets.fanart.tv/people/flat/andy-weir.webp?v=0123abcd
 
 // portraitArtifact is querytest's artifact at schema version schema with andy-weir
 // holding andyFlat, a painted URL that is another style's image, and an engraved
-// one off the host.
+// one off the host, and a description.
 func portraitArtifact(t *testing.T, schema int) string {
 	t.Helper()
 	return mirrortest.Artifact(t,
@@ -27,12 +31,13 @@ func portraitArtifact(t *testing.T, schema int) string {
 		  ('andy-weir', 'flat', '`+andyFlat+`'),
 		  ('andy-weir', 'painted', 'https://assets.fanart.tv/people/flat/andy-weir.webp?v=0123abcd'),
 		  ('andy-weir', 'engraved', 'https://evil.example/people/engraved/andy-weir.webp?v=0123abcd')`,
+		`UPDATE people SET description='An American novelist.' WHERE id='andy-weir'`,
 		`UPDATE meta SET value='`+strconv.Itoa(schema)+`' WHERE key='schema_version'`)
 }
 
-// The local copy answers a work's people and a person's portraits, keeping only
-// a URL that is a portrait of its own style on the portrait host; an artifact
-// older than schema 15 states none.
+// The local copy answers a work's people, and a person's description and
+// portraits, keeping only a URL that is a portrait of its own style on the
+// portrait host; an artifact older than schema 15 states no portrait.
 func TestPersonPortraitsFromTheCopy(t *testing.T) {
 	t.Parallel()
 	remote, remoteHits := mirrortest.Remote(t)
@@ -53,10 +58,10 @@ func TestPersonPortraitsFromTheCopy(t *testing.T) {
 	}
 
 	got, err := s.Person(ctx, "andy-weir")
-	if err != nil || got.Flat != andyFlat || got.Painted != "" || got.Engraved != "" {
-		t.Fatalf("Person = %+v, %v; want the flat URL alone", got, err)
+	if want := (PersonFacts{Portraits: model.PersonPortraits{Flat: andyFlat}, Description: "An American novelist."}); err != nil || got != want {
+		t.Fatalf("Person = %+v, %v; want %+v (the flat URL alone)", got, err, want)
 	}
-	if got, err := s.Person(ctx, "ray-porter"); err != nil || !got.Empty() {
+	if got, err := s.Person(ctx, "ray-porter"); err != nil || got != (PersonFacts{}) {
 		t.Fatalf("a person with no portrait = %+v, %v", got, err)
 	}
 	if _, err := s.Person(ctx, "no-such-person"); !errors.Is(err, ErrNotFound) {
@@ -68,8 +73,38 @@ func TestPersonPortraitsFromTheCopy(t *testing.T) {
 
 	old := NewService(remote.URL, nil)
 	old.SetMirror(newFakeMirrorAt(t, portraitArtifact(t, 14)), nil)
-	if got, err := old.Person(ctx, "andy-weir"); err != nil || !got.Empty() {
+	if got, err := old.Person(ctx, "andy-weir"); err != nil || !got.Portraits.Empty() {
 		t.Fatalf("Person on a schema 14 artifact = %+v, %v; want none", got, err)
+	}
+}
+
+// A person's description comes with their portraits, or alone, cleaned onto one
+// line and bounded.
+func TestPersonDescription(t *testing.T) {
+	t.Parallel()
+	long := strings.Repeat("é", maxPersonDescription)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/people/andy-weir":
+			fmt.Fprintf(w, `{"id":"andy-weir","name":"Andy Weir","description":"An American novelist.","portraits":{"flat":%q}}`, andyFlat)
+		case "/api/v1/people/ray-porter":
+			fmt.Fprint(w, `{"id":"ray-porter","name":"Ray Porter","description":" A narrator\u0000.\n "}`)
+		case "/api/v1/people/run-away":
+			fmt.Fprintf(w, `{"id":"run-away","name":"Run Away","description":%q}`, long)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	s := NewService(srv.URL, nil)
+	for id, want := range map[string]PersonFacts{
+		"andy-weir":  {Portraits: model.PersonPortraits{Flat: andyFlat}, Description: "An American novelist."},
+		"ray-porter": {Description: "A narrator ."},
+		"run-away":   {Description: long[:maxPersonDescription]},
+	} {
+		if got, err := s.Person(context.Background(), id); err != nil || got != want {
+			t.Errorf("Person(%s) = %+v, %v; want %+v", id, got, err, want)
+		}
 	}
 }
 

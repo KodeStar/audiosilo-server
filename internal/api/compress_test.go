@@ -219,6 +219,7 @@ func TestCompressExclusions(t *testing.T) {
 		{"GET", "/api/v1/libraries/1/meta", nil, true},
 		{"GET", "/api/v1/me/upcoming", nil, true},
 		{"GET", "/api/v1/people/portraits", nil, true},
+		{"GET", "/api/v1/people/profile?name=a&role=author", nil, true},
 		// The console's big reads compressed before the opt-in, and hold no credential.
 		{"GET", "/api/v1/admin/libraries/1/export", nil, true},
 		{"GET", "/api/v1/admin/logs", nil, true},

@@ -1107,9 +1107,10 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   thumbnail cache, 502 `cover_unavailable`, 404 `no cover`). **Flags**: `upcoming_calendar` and
   `upcoming_covers` are exactly `upcoming` (false, never absent, while off); kids and demo accounts are
   refused by the routes, not the flags.
-- **Person portraits (`internal/metapeople`, `catalog/personportraits.go`, `meta/people.go`, `0107`, capability
-  `person_portraits`, Preview)**: the fanart.tv illustrations the community catalogue lists for a person
-  (audiosilo-meta schema 15, `model.PersonPortraits`), shown over an author's or narrator's monogram. **The job**
+- **Person portraits and descriptions (`internal/metapeople`, `catalog/personportraits.go`, `meta/people.go`,
+  `0107`, `0108`, capabilities `person_portraits` and `person_descriptions`, Preview)**: the fanart.tv illustrations
+  the community catalogue lists for a person (audiosilo-meta schema 15, `model.PersonPortraits`), shown over an
+  author's or narrator's monogram, and the short description it has of them, shown on their page. **The job**
   (`metapeople.Runner`, a `pool.PassRunner` on an hourly tick: daily, and after `OnBookChange` kicks at most hourly
   (`minGap`); a failed run is due again at the next tick; its first run waits for a mirror's copy; it runs under the
   server's lifetime and the launcher joins it before the database closes, so `flushLeft` at a stop is written): each work the
@@ -1122,13 +1123,14 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   people answer to gets no portrait, an unmatched name no fallback search, and a name matched only as a narrator
   has no author portrait (nor the other way round): a narrator's face never shows on an author of the same name. Each linked person's
   `people/{id}?limit=1` is read weekly through the run's `Pacer` (`meta.Service.Person`, each URL kept only when
-  `meta.PortraitVersion` holds it to its style; `meta_person_portraits`, an all-empty row for a person with none or
-  an artifact older than 15, for its clock); unlinked people's rows are pruned. Ten failed reads in a row end a run.
+  `meta.PortraitVersion` holds it to its style, the description cleaned onto one line and cut at 4,000 bytes,
+  `textclean.Line`; `meta_person_portraits`, a person with only a description kept like any other, an all-empty
+  row for a person with neither or an artifact older than 15, for its clock); unlinked people's rows are pruned. Ten failed reads in a row end a run.
   Content generation: `person_links` is written only when a link changed, through the user-state path with `books`
   free (no answer reads a link's book count), `meta_person_portraits` through the user-state path with `fetched_at`
   free, `meta_work_people` user state, both in transactions of up to `flushEvery` (250) reads (a run cut short,
   metadata switched off or the server stopping, still writes the batch it held: `flushLeft`), so an unchanged run
-  leaves the caches warm, a changed link or URL moves the generation, and a first run over a large library moves it
+  leaves the caches warm, a changed link, URL or description moves the generation, and a first run over a large library moves it
   once a batch rather than once a person. **`GET /people/portraits`** (session auth, 404 while
   metadata is off): `{"people":[{name, role, person_id, portraits:{flat?,painted?,engraved?}}]}`, the names in the
   Author and Narrator credits of the books the caller's scopes grant (`catalog.ScopedPersonPortraits`, each
@@ -1138,7 +1140,16 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   version, never the URL (the player only ever asks the server). Answered through the list cache, with an ETag
   hashed from this process (the generation starts again at every start), the content generation and the caller's
   scopes (`listCacheKey`; hashed, so no caller reads the server-wide write count off it), the gzip answer's its own
-  `-gz` one (`peopleETag`), `private, no-cache`. **`GET
+  `-gz` one (`peopleETag`), `private, no-cache`. A person with only a description is never listed there. **`GET
+  /people/profile?name=&role=author|narrator`** (`person_descriptions`; session auth, 404 while metadata is off):
+  `{person_id, name, role, description?, portraits?{...}}`, the person one credited name links to in that role
+  (`catalog.ScopedPersonProfile`), a route of its own so the list, which a player reads whole, carries no text.
+  The name is matched by `names.MatchKey` and answered as the caller's books spell it; 400 without a name or with
+  another role; one `no such person` 404, with no ETag, when the name links to nobody in the role, when no book the
+  caller can see credits it in that role (so it never tells a hidden name from an unknown one, nor by the time it
+  takes: the caller's credits are read before the link), or when the person has neither. Cached and revalidated
+  as the list is (`peopleRead`). In mirror mode a description comes from the
+  pinned audiosilo-meta's `pkg/query`, so one whose `people/{id}` leaves it out gives none. **`GET
   /meta/portrait?person=&style=&size=96|160|320|640[&v=]`** (media auth: `?token=` works; `v` is the player's
   cache key, not read): serves only the URL `meta_person_portraits` holds for a *linked* person and that style,
   and only while `meta.PortraitVersion` passes it (`model.ParsePortraitURL`: https, host exactly
@@ -1160,7 +1171,10 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   the session header, into a data: URL (the console puts no token in a URL and its CSP has no `blob:`), the
   smallest size at least the circle times `devicePixelRatio`, abandoned on unmount; a failed style moves to the
   next, and when none loads but one failed only for now (offline, a 5xx or 429, not a 4xx) the look is an error,
-  asked again on the next mount or focus, never kept as "no portrait" for its hour.
+  asked again on the next mount or focus, never kept as "no portrait" for its hour. The Books list filtered to
+  exactly one author or narrator opens with that person's portrait, name, role and description (`PersonHeader`,
+  `usePersonAbout`: `/people/profile`, asked only while `person_descriptions` is on; the books wait for it at most
+  `HOLD_LIST_MS`, a second; no header for a person with neither).
 - **Unknown ASIN report (LibraForge C3, `internal/coverage`, `catalog/coverage.go`, `meta/report.go`, `0068`)**:
   an opt-in daily job sends the metadata service the Audible ASINs of this server's books the community
   database doesn't know, so its lane can import them. **Setting** `metadata.report_unknown` (default false,
@@ -1325,8 +1339,8 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   level (BestSpeed per request, the default for a file), nil when gzip saves nothing.
 - **List cache** (`api/listcache.go`, server#243): `GET /libraries/{id}/books` (a
   books library), `/books/recent`, `/search` and a books library's browse lists
-  (`/libraries/{id}/authors`, `/narrators`, `/series`), and `GET /people/portraits` (across
-  libraries, under its own ETag: see Person portraits), keep their encoded answer
+  (`/libraries/{id}/authors`, `/narrators`, `/series`), and `GET /people/portraits` and `/people/profile`
+  (across libraries, under their own ETag: see Person portraits), keep their encoded answer
   (8 MiB LRU counting each answer's buffers, its JSON and its gzip, and entry, 1 MiB an
   answer) keyed on the path,
   raw query string and the caller's scopes (spelled with `%q`/`%#v`: JSON would

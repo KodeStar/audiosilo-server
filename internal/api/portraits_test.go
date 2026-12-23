@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -22,12 +23,17 @@ func portraitURL(style, slug, v string) string {
 	return "https://" + meta.PortraitHost + "/people/" + style + "/" + slug + ".webp?v=" + v
 }
 
+// flatOnly is a person with the flat portrait url alone.
+func flatOnly(url string) catalog.PersonFacts {
+	return catalog.PersonFacts{Portraits: model.PersonPortraits{Flat: url}}
+}
+
 // portraitEnv is a metadata-on env with three books in one library, "Andy
 // Weir/Project Hail Mary" (Andy Weir, read by Ray Porter), "Hidden/Secret"
 // (Secret Person) and "Ray Porter/Memoir" (by another Ray Porter, an author, read
 // by nobody), each name linked in its role to its person with a flat portrait
-// (Andy Weir's painted too; Ray Porter as a narrator alone), and a user granted
-// the Andy Weir folder alone.
+// (Andy Weir's painted too, and a description; Ray Porter as a narrator alone),
+// and a user granted the Andy Weir folder alone.
 // fetches counts the portrait fetches (served locally as a small JPEG).
 type portraitEnv struct {
 	*testEnv
@@ -58,18 +64,19 @@ func newPortraitEnv(t *testing.T, enabled bool) *portraitEnv {
 		}
 	}
 	links := map[catalog.LinkKey]catalog.PersonLink{}
-	portraits := map[string]model.PersonPortraits{}
+	people := map[string]catalog.PersonFacts{}
 	for _, l := range []struct{ name, role, id string }{
 		{"Andy Weir", catalog.RoleAuthor, "andy-weir"},
 		{"Ray Porter", catalog.RoleNarrator, "ray-porter"},
 		{"Secret Person", catalog.RoleAuthor, "secret-person"},
 	} {
 		links[catalog.LinkKey{Name: names.MatchKey(l.name), Role: l.role}] = catalog.PersonLink{PersonID: l.id, Books: 1}
-		portraits[l.id] = model.PersonPortraits{Flat: portraitURL("flat", l.id, "0000000a")}
+		people[l.id] = flatOnly(portraitURL("flat", l.id, "0000000a"))
 	}
-	portraits["andy-weir"] = model.PersonPortraits{Flat: portraitURL("flat", "andy-weir", "0000000a"),
-		Painted: portraitURL("painted", "andy-weir", "0000000b")}
-	if err := e.cat.PutPersonPortraits(ctx, portraits, time.Now()); err != nil {
+	people["andy-weir"] = catalog.PersonFacts{Description: "An American novelist.",
+		Portraits: model.PersonPortraits{Flat: portraitURL("flat", "andy-weir", "0000000a"),
+			Painted: portraitURL("painted", "andy-weir", "0000000b")}}
+	if err := e.cat.PutPeople(ctx, people, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.cat.SetPersonLinks(ctx, links); err != nil {
@@ -156,8 +163,8 @@ func TestPersonPortraitsETag(t *testing.T) {
 		t.Fatalf("another caller with the admin's ETag = %d, want 200", resp.StatusCode)
 	}
 	// A changed portrait moves it.
-	if err := e.cat.PutPersonPortraits(context.Background(), map[string]model.PersonPortraits{
-		"ray-porter": {Flat: portraitURL("flat", "ray-porter", "0000000c")}}, time.Now()); err != nil {
+	if err := e.cat.PutPeople(context.Background(), map[string]catalog.PersonFacts{
+		"ray-porter": flatOnly(portraitURL("flat", "ray-porter", "0000000c"))}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	resp, body := e.doHeaders(t, "GET", "/api/v1/people/portraits", e.adminTok, "", match)
@@ -175,9 +182,14 @@ func TestPersonPortraitsMetadataOff(t *testing.T) {
 	if resp, _ := e.do(t, "GET", "/api/v1/meta/portrait?person=andy-weir&style=flat", e.adminTok, ""); resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("a portrait with metadata off = %d, want 404", resp.StatusCode)
 	}
+	if resp, _ := e.do(t, "GET", profilePath("Andy Weir", "author"), e.adminTok, ""); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("a profile with metadata off = %d, want 404", resp.StatusCode)
+	}
 	_, si := e.do(t, "GET", "/api/v1/server", e.adminTok, "")
-	if !strings.Contains(si, `"person_portraits":false`) {
-		t.Fatalf("person_portraits must be false (not absent) with metadata off: %s", si)
+	for _, flag := range []string{"person_portraits", "person_descriptions"} {
+		if !strings.Contains(si, `"`+flag+`":false`) {
+			t.Fatalf("%s must be false (not absent) with metadata off: %s", flag, si)
+		}
 	}
 	if e.fetches.Load() != 0 {
 		t.Fatal("a portrait was fetched with metadata off")
@@ -226,11 +238,11 @@ func TestMetaPortraitRefusesWithoutFetching(t *testing.T) {
 	// A stored row the job would never write: off the host, another style's
 	// URL under flat, a URL that isn't a portrait's shape; and a person whose
 	// row no name links to.
-	if err := e.cat.PutPersonPortraits(ctx, map[string]model.PersonPortraits{
-		"off-host":    {Flat: "https://evil.example/people/flat/off-host.webp?v=0000000a"},
-		"other-style": {Flat: portraitURL("painted", "other-style", "0000000a")},
-		"no-version":  {Flat: "https://assets.fanart.tv/people/flat/no-version.webp"},
-		"unlinked":    {Flat: portraitURL("flat", "unlinked", "0000000a")},
+	if err := e.cat.PutPeople(ctx, map[string]catalog.PersonFacts{
+		"off-host":    flatOnly("https://evil.example/people/flat/off-host.webp?v=0000000a"),
+		"other-style": flatOnly(portraitURL("painted", "other-style", "0000000a")),
+		"no-version":  flatOnly("https://assets.fanart.tv/people/flat/no-version.webp"),
+		"unlinked":    flatOnly(portraitURL("flat", "unlinked", "0000000a")),
 	}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
@@ -262,5 +274,117 @@ func TestMetaPortraitRefusesWithoutFetching(t *testing.T) {
 	}
 	if n := e.fetches.Load(); n != 0 {
 		t.Fatalf("%d portraits were fetched for refused requests (last %v)", n, e.fetched.Load())
+	}
+}
+
+// profilePath is GET /people/profile for name in role.
+func profilePath(name, role string) string {
+	return "/api/v1/people/profile?" + url.Values{"name": {name}, "role": {role}}.Encode()
+}
+
+func TestPersonProfile(t *testing.T) {
+	t.Parallel()
+	e := newPortraitEnv(t, true)
+	ctx := context.Background()
+	// Ray Porter with only a description, Nobody Known (a book of the admin's)
+	// linked to a person with neither.
+	if _, err := e.cat.UpsertBook(ctx, &catalog.Book{LibraryID: e.lib, RelPath: "Nobody/Book", Title: "Book",
+		Author: "Nobody Known & Zoë Doe", AddedAt: "2020-01-01"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.cat.PutPeople(ctx, map[string]catalog.PersonFacts{"ray-porter": {Description: "An American narrator."},
+		"nobody": {}, "zoe-doe": flatOnly(portraitURL("flat", "zoe-doe", "0000000d"))}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	links, err := e.cat.PersonLinks(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	links[catalog.LinkKey{Name: names.MatchKey("Nobody Known"), Role: catalog.RoleAuthor}] = catalog.PersonLink{PersonID: "nobody", Books: 1}
+	links[catalog.LinkKey{Name: names.MatchKey("Zoe Doe"), Role: catalog.RoleAuthor}] = catalog.PersonLink{PersonID: "zoe-doe", Books: 1}
+	if _, err := e.cat.SetPersonLinks(ctx, links); err != nil {
+		t.Fatal(err)
+	}
+
+	const (
+		andy = `{"person_id":"andy-weir","name":"Andy Weir","role":"author","description":"An American novelist.","portraits":{"flat":"0000000a","painted":"0000000b"}}`
+		ray  = `{"person_id":"ray-porter","name":"Ray Porter","role":"narrator","description":"An American narrator."}`
+	)
+	for _, c := range []struct {
+		who, tok, name, role string
+		code                 int
+		want                 string // the whole body of a 200
+	}{
+		{"admin", e.adminTok, "Andy Weir", "author", 200, andy},
+		{"admin", e.adminTok, "Ray Porter", "narrator", 200, ray},
+		{"admin", e.adminTok, "Secret Person", "author", 200, `{"person_id":"secret-person","name":"Secret Person","role":"author","portraits":{"flat":"0000000a"}}`},
+		// Another spelling, and one name of a co-credit, as the books spell it.
+		{"admin", e.adminTok, " ANDY  weir", "author", 200, andy},
+		{"admin", e.adminTok, "zoe doe", "author", 200, `{"person_id":"zoe-doe","name":"Zoë Doe","role":"author","portraits":{"flat":"0000000d"}}`},
+		// Allowed within a grant, denied outside it.
+		{"scoped", e.kidTok, "Andy Weir", "author", 200, andy},
+		{"scoped", e.kidTok, "Ray Porter", "narrator", 200, ray},
+		{"scoped", e.kidTok, "Secret Person", "author", 404, ""},
+		// A role the name isn't linked in, or isn't credited in.
+		{"admin", e.adminTok, "Ray Porter", "author", 404, ""},
+		{"admin", e.adminTok, "Andy Weir", "narrator", 404, ""},
+		{"admin", e.adminTok, "Nobody Known", "author", 404, ""}, // neither text nor portrait
+		{"admin", e.adminTok, "Not Here", "author", 404, ""},
+		{"admin", e.adminTok, "!?", "author", 404, ""},
+		{"admin", e.adminTok, "  ", "author", 400, ""},
+		{"admin", e.adminTok, "Andy Weir", "", 400, ""},
+		{"admin", e.adminTok, "Andy Weir", "editor", 400, ""},
+		{"nobody", "", "Andy Weir", "author", 401, ""},
+	} {
+		resp, body := e.do(t, "GET", profilePath(c.name, c.role), c.tok, "")
+		if resp.StatusCode != c.code || (c.code == 200 && strings.TrimSpace(body) != c.want) {
+			t.Errorf("%s: %q as %q = %d %s, want %d %s", c.who, c.name, c.role, resp.StatusCode, body, c.code, c.want)
+		}
+		if etag := resp.Header.Get("ETag"); (etag != "") != (c.code == 200) {
+			t.Errorf("%s: %q as %q = %d with ETag %q", c.who, c.name, c.role, resp.StatusCode, etag)
+		}
+	}
+
+	// Outside the grant and unknown to the catalogue read the same.
+	_, hidden := e.do(t, "GET", profilePath("Secret Person", "author"), e.kidTok, "")
+	if _, unknown := e.do(t, "GET", profilePath("Not Here", "author"), e.kidTok, ""); hidden != unknown {
+		t.Fatalf("a hidden name answers %s, an unknown one %s", hidden, unknown)
+	}
+
+	// A person with only a description is no portrait to list.
+	if _, body := e.do(t, "GET", "/api/v1/people/portraits", e.adminTok, ""); strings.Contains(body, "Ray Porter") ||
+		strings.Contains(body, "description") || !strings.Contains(body, "Andy Weir") {
+		t.Fatalf("portraits = %s, want no Ray Porter and no text", body)
+	}
+}
+
+// The profile revalidates as the portraits' list does: a changed description is a
+// new answer, and one caller's or name's ETag says nothing of another's.
+func TestPersonProfileETag(t *testing.T) {
+	t.Parallel()
+	e := newPortraitEnv(t, true)
+	path := profilePath("Andy Weir", "author")
+	resp, _ := e.do(t, "GET", path, e.adminTok, "")
+	match := map[string]string{"If-None-Match": resp.Header.Get("ETag")}
+	if cc := resp.Header.Get("Cache-Control"); cc != "private, no-cache" {
+		t.Fatalf("Cache-Control = %q", cc)
+	}
+	if resp, _ := e.doHeaders(t, "GET", path, e.adminTok, "", match); resp.StatusCode != http.StatusNotModified {
+		t.Fatalf("a matching ETag = %d, want 304", resp.StatusCode)
+	}
+	if resp, _ := e.doHeaders(t, "GET", path, e.kidTok, "", match); resp.StatusCode != http.StatusOK {
+		t.Fatalf("another caller with the admin's ETag = %d, want 200", resp.StatusCode)
+	}
+	if resp, _ := e.doHeaders(t, "GET", profilePath("Secret Person", "author"), e.adminTok, "", match); resp.StatusCode != http.StatusOK {
+		t.Fatalf("another name with this one's ETag = %d, want 200", resp.StatusCode)
+	}
+	if resp, _ := e.doHeaders(t, "GET", profilePath("Not Here", "author"), e.adminTok, "", map[string]string{"If-None-Match": "*"}); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("no such person with If-None-Match: * = %d, want 404", resp.StatusCode)
+	}
+	if err := e.cat.PutPeople(context.Background(), map[string]catalog.PersonFacts{"andy-weir": {Description: "Rewritten."}}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if resp, body := e.doHeaders(t, "GET", path, e.adminTok, "", match); resp.StatusCode != http.StatusOK || !strings.Contains(body, "Rewritten.") {
+		t.Fatalf("after the description changed = %d %s, want the new one", resp.StatusCode, body)
 	}
 }

@@ -74,7 +74,10 @@ for a cover only once it nears the viewport (`BookCover load`, `src/lib/use-in-v
 an image on another host, so the server fetches it too: `useCommunityCover(url)` batches them into
 `POST /api/v1/admin/meta/covers` the same way (`loadCommunityCover`, up to 12). An author's or narrator's community portrait
 (capability `person_portraits`) is fetched from `GET /api/v1/meta/portrait`, one request per image once its circle nears the
-viewport, with the session header, and shown as a data: URL over their monogram (`src/components/person-portrait.tsx`). A book without art gets a generated cover (`src/components/generated-cover.tsx`, React SVG, palette from
+viewport, with the session header, and shown as a data: URL over their monogram (`src/components/person-portrait.tsx`). The Books list filtered to exactly
+one author or narrator opens with that portrait, their name and their description (`src/features/library/books/person-header.tsx`),
+read from `GET /api/v1/people/profile` while `person_descriptions` is on; it shows nothing for a person with neither, and the
+description, contributed text, only ever as plain text. A book without art gets a generated cover (`src/components/generated-cover.tsx`, React SVG, palette from
 `src/lib/cover-model.ts`). Book pages are addressed by identity, `/admin/library/book?library=&path=`
 (`src/lib/book-route.ts`), never by an internal id.
 

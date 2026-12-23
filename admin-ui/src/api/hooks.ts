@@ -19,6 +19,7 @@ import {
   portraitChoices,
   portraitVersions,
   type PortraitIndex,
+  type PortraitSet,
 } from '@/lib/portrait-model';
 import { compact } from '@/lib/utils';
 import {
@@ -48,7 +49,7 @@ import type {
   MatchRunList,
   MetaMirrorStatus,
   PersonField,
-  PersonPortraits,
+  PersonProfile,
   SetupEnvelope,
   SetupPatch,
   ServerEventKind,
@@ -148,6 +149,9 @@ export const keys = {
   series: (libraryId?: number) => ['admin', 'books', 'series', libraryId ?? 0] as const,
   /** GET /people/portraits (under `books`: an edit or a merge changes the names). */
   personPortraits: ['admin', 'books', 'portraits'] as const,
+  /** GET /people/profile of a credited name in a role (under `books`, like the portraits). */
+  personProfile: (role: PersonField, name: string) =>
+    ['admin', 'books', 'profile', role, name] as const,
   /** A person's first loadable portrait from choice `from` on, at a size and their versions. */
   portrait: (person: string, size: ThumbSize, versions: string, from: number) =>
     ['portrait', person, size, versions, from] as const,
@@ -959,17 +963,61 @@ export function usePeople(
  * request at all while it doesn't. Fresh for an hour, and revalidated (an ETag)
  * after a book edit or merge. An index already held is not used once the
  * capability goes false (metadata switched off): no portrait shows then, and
- * none is asked for.
+ * none is asked for. With `ask` false it only reads an index another screen
+ * has loaded.
  */
-export function usePortraitIndex(): PortraitIndex | undefined {
+export function usePortraitIndex(ask = true): PortraitIndex | undefined {
   const on = useServerInfo().data?.capabilities.person_portraits === true;
   const index = useQuery({
     queryKey: keys.personPortraits,
     queryFn: async () => indexPortraits(await api.personPortraits()),
-    enabled: on,
+    enabled: on && ask,
     staleTime: 60 * 60_000,
   }).data;
   return on ? index : undefined;
+}
+
+/** A credited name in one role: who a profile or a portrait is looked up for. */
+export interface CreditedPerson {
+  name: string;
+  role: PersonField;
+}
+
+/**
+ * A credited person's description and portraits, while the server offers them
+ * (capability person_descriptions): `profile` is null when the community has
+ * neither, undefined while not known (`pending`, or the look failed). `pending`
+ * is the wait for the first answer alone: a look that failed is asked again on a
+ * focus or after a book edit, and what already shows doesn't wait for that. Fresh
+ * for an hour and asked again after a book edit, like the portraits; a failure is
+ * not retried in place, as nothing on the page depends on it. A profile already
+ * held is not used once the capability goes false.
+ */
+export function usePersonProfile(person: CreditedPerson | undefined): {
+  on: boolean;
+  profile: PersonProfile | null | undefined;
+  pending: boolean;
+} {
+  const server = useServerInfo();
+  const on = server.data?.capabilities.person_descriptions === true;
+  const { name, role } = person ?? { name: '', role: 'author' };
+  const q = useQuery({
+    queryKey: keys.personProfile(role, name),
+    queryFn: () =>
+      api.personProfile(name, role).catch((err: unknown) => {
+        if (err instanceof ApiError && err.status === 404) return null;
+        throw err;
+      }),
+    enabled: on && !!person,
+    retry: false,
+    staleTime: 60 * 60_000,
+  });
+  return {
+    on,
+    profile: on && person ? q.data : undefined,
+    // Not isPending: a failed look asked again is pending a second time.
+    pending: !!person && !(on ? q.isFetched : server.isFetched),
+  };
 }
 
 /**
@@ -981,7 +1029,7 @@ export function usePortraitIndex(): PortraitIndex | undefined {
  * asking unmounts, and out of memory five minutes after; the browser's cache
  * keeps the image itself.
  */
-export function usePortrait(p: PersonPortraits, size: ThumbSize, from: number, enabled: boolean) {
+export function usePortrait(p: PortraitSet, size: ThumbSize, from: number, enabled: boolean) {
   return useQuery({
     queryKey: keys.portrait(p.person_id, size, portraitVersions(p), from),
     queryFn: ({ signal }) =>

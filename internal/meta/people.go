@@ -9,14 +9,16 @@ import (
 
 	"github.com/kodestar/audiosilo-server/internal/media"
 	"github.com/kodestar/audiosilo-server/internal/netguard"
+	"github.com/kodestar/audiosilo-server/internal/textclean"
 )
 
 // The community facts the person portraits job (internal/metapeople) reads: a
 // work's people (its authors and the narrators of its recordings) and a person's
-// fanart.tv portraits. Neither is cached here: the job keeps what it read in its
-// own tables and asks again weekly. In mirror mode they go through the same
-// client, so the local copy answers them (fallbackTransport), as every other
-// question; an artifact older than schema 15 states no portraits.
+// fanart.tv portraits and description. Neither is cached here: the job keeps what
+// it read in its own tables and asks again weekly. In mirror mode they go through
+// the same client, so the local copy answers them (fallbackTransport), as every
+// other question; an artifact older than schema 15 states no portraits, and an
+// audiosilo-meta whose people/{id} leaves the description out states none.
 //
 // The portraits themselves are fanart.tv's images, which the server fetches
 // (FetchPortrait) so a listener's device never contacts a third party. That
@@ -72,31 +74,45 @@ func personRefs(in []upstreamPersonRef) []MetaPersonRef {
 
 // upstreamPerson is the part of people/{id} the portraits job reads.
 type upstreamPerson struct {
-	ID        string                 `json:"id"`
-	Portraits *model.PersonPortraits `json:"portraits"`
+	ID          string                 `json:"id"`
+	Description string                 `json:"description"`
+	Portraits   *model.PersonPortraits `json:"portraits"`
 }
 
-// Person is person id's portraits (people/{id}?limit=1: the record with one
-// credit of each list, which nothing here reads), each URL kept only when it is
-// a portrait of its own style (PortraitVersion); none for a person the catalogue
-// lists none for, or an artifact older than schema 15. ErrNotFound for an unknown
+// PersonFacts is what the catalogue says of a person that the job keeps: their
+// portraits and their description, plain text, either of them possibly empty.
+type PersonFacts struct {
+	Portraits   model.PersonPortraits
+	Description string
+}
+
+// maxPersonDescription bounds a person's description, in bytes: well past the
+// catalogue's own limit (a few hundred characters), so only a runaway text is cut.
+const maxPersonDescription = 4000
+
+// Person is person id's facts (people/{id}?limit=1: the record with one credit
+// of each list, which nothing here reads): each portrait URL kept only when it is
+// a portrait of its own style (PortraitVersion), none for a person the catalogue
+// lists none for, or an artifact older than schema 15; the description, text the
+// server did not write, cleaned onto one line (the catalogue's are one paragraph)
+// and bounded (textclean.Line, maxPersonDescription). ErrNotFound for an unknown
 // person. A Pacer in ctx paces it.
-func (s *Service) Person(ctx context.Context, id string) (model.PersonPortraits, error) {
+func (s *Service) Person(ctx context.Context, id string) (PersonFacts, error) {
 	id = strings.TrimSpace(id)
 	if id == "" {
-		return model.PersonPortraits{}, ErrNotFound
+		return PersonFacts{}, ErrNotFound
 	}
 	var p upstreamPerson
 	if err := s.client.getJSON(ctx, "/api/v1/people/"+url.PathEscape(id)+"?limit=1", &p); err != nil {
-		return model.PersonPortraits{}, err
+		return PersonFacts{}, err
 	}
 	if p.ID == "" { // a wrong-shaped 200, as workDetail's
-		return model.PersonPortraits{}, ErrNotFound
+		return PersonFacts{}, ErrNotFound
 	}
-	var out model.PersonPortraits
+	out := PersonFacts{Description: textclean.Line(p.Description, maxPersonDescription)}
 	for style, u := range p.Portraits.All() {
 		if _, ok := PortraitVersion(u, style); ok {
-			out.Set(style, u)
+			out.Portraits.Set(style, u)
 		}
 	}
 	return out, nil

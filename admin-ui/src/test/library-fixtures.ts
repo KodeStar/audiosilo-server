@@ -8,6 +8,7 @@ import type {
   OverrideField,
   SeriesCount,
 } from '@/api/types';
+import type { MockRequest } from './fetch-mock';
 
 // Admin catalog fixtures for the Library and Book screens' tests. Library 1 is
 // "Fiction" and 2 "Kids", as in fixtures.ts.
@@ -274,3 +275,10 @@ export function bookDetail(over: Partial<AdminBookDetail> = {}): AdminBookDetail
     ...over,
   };
 }
+
+/** GET /meta/portrait: an image whose bytes name its style, so portraitSrc says which one showed. */
+export const portraitImage = (req: MockRequest) => ({
+  raw: new TextEncoder().encode(req.query.get('style') ?? ''),
+  headers: { 'Content-Type': 'image/jpeg' },
+});
+export const portraitSrc = (style: string) => `data:image/jpeg;base64,${btoa(style)}`;
