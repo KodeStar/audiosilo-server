@@ -48,6 +48,11 @@ export interface ServerInfo {
      * metadata lookup is on; absent before server#754.
      */
     person_portraits?: boolean;
+    /**
+     * Community people's descriptions (GET /people/profile): metadata lookup is
+     * on; absent before the route.
+     */
+    person_descriptions?: boolean;
   };
   /**
    * The online Bridge's version and features, only while capabilities.bridge
@@ -1954,6 +1959,16 @@ export interface PersonPortraits {
 /** GET /people/portraits. */
 export interface PersonPortraitsResponse {
   people: PersonPortraits[];
+}
+
+/**
+ * GET /people/profile: one credited name in one role. It has a description, a
+ * portrait or both (each omitted when there is none; neither is a 404). The
+ * description is a community contributor's plain text, in English.
+ */
+export interface PersonProfile extends Omit<PersonPortraits, 'portraits'> {
+  description?: string;
+  portraits?: PersonPortraits['portraits'];
 }
 
 /** catalog.SeriesCount (GET /admin/series). */

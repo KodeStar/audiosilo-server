@@ -1,27 +1,37 @@
 import { useState, type ReactNode } from 'react';
-import { usePortrait, usePortraitIndex } from '@/api/hooks';
-import type { PersonField, PersonPortraits } from '@/api/types';
-import { findPortraits, portraitSize, portraitVersions } from '@/lib/portrait-model';
+import { Mic } from 'lucide-react';
+import { usePortrait, usePortraitIndex, type CreditedPerson } from '@/api/hooks';
+import {
+  findPortraits,
+  portraitSize,
+  portraitVersions,
+  type PortraitSet,
+} from '@/lib/portrait-model';
 import { useInView } from '@/lib/use-in-view';
 
-export interface PersonPortraitProps {
-  /** The name exactly as the people aggregate spells it. */
-  name: string;
-  role: PersonField;
+interface CircleProps {
   /** The circle's rendered width in CSS pixels: the thumbnail size is picked from it. */
   size: number;
   /** The round monogram or icon: under the portrait until it loads, and alone without one. */
   children: ReactNode;
 }
 
+/** An author's or narrator's circle, their portrait looked up by the name the people aggregate spells. */
+export function PersonPortrait({ name, role, ...circle }: CreditedPerson & CircleProps) {
+  return <PortraitCircle person={findPortraits(usePortraitIndex(), name, role)} {...circle} />;
+}
+
 /**
- * An author's or narrator's circle: their community portrait (painted, else
- * engraved, else flat) over `children` when the server has one, else just
- * `children`. The portrait is asked for once the circle nears the viewport, and
- * is decorative (alt=""): the name is shown as text.
+ * A person's circle: their community portrait (painted, else engraved, else
+ * flat) over `children` when there is one, else just `children`. The portrait
+ * is asked for once the circle nears the viewport, and is decorative (alt=""):
+ * the name is shown as text.
  */
-export function PersonPortrait({ name, role, size, children }: PersonPortraitProps) {
-  const person = findPortraits(usePortraitIndex(), name, role);
+export function PortraitCircle({
+  person,
+  size,
+  children,
+}: CircleProps & { person: PortraitSet | undefined }) {
   const [ref, seen] = useInView<HTMLSpanElement>();
   return (
     <span ref={person ? ref : undefined} className="relative block shrink-0 rounded-full">
@@ -38,12 +48,25 @@ export function PersonPortrait({ name, role, size, children }: PersonPortraitPro
   );
 }
 
+/** A narrator's circle without a portrait: the mic. */
+export function MicCircle({ size }: { size: number }) {
+  return (
+    <span
+      className="grid shrink-0 place-items-center rounded-full bg-muted text-muted-foreground"
+      style={{ width: size, height: size }}
+      aria-hidden="true"
+    >
+      <Mic className="size-[43%]" />
+    </span>
+  );
+}
+
 function PortraitImage({
   person,
   size,
   seen,
 }: {
-  person: PersonPortraits;
+  person: PortraitSet;
   size: number;
   seen: boolean;
 }) {
