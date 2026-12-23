@@ -110,6 +110,30 @@ type PodcastFile struct {
 	FeedSig  string
 }
 
+// Where the Bridge found an episode's chapters: its chapters.json's "from",
+// stored as is in books.chapters_source beside the ChaptersFrom* of books
+// (communitychapters.go) and answered as chapters_source (bridge#186;
+// CONVENTIONS.md Podcasts).
+const (
+	// ChaptersFromID3Chap is the episode file's own ID3 CHAP frames.
+	ChaptersFromID3Chap = "id3_chap"
+	// ChaptersFromPodcastChapters is the feed's <podcast:chapters> JSON.
+	ChaptersFromPodcastChapters = "podcast_chapters"
+	// ChaptersFromShowNotes is the timestamps in the episode's show notes.
+	ChaptersFromShowNotes = "show_notes"
+)
+
+// PodcastChapterSource reports whether from is a source an episode's chapter
+// attachment may name. Another (a newer Bridge's) leaves the file unread, so
+// the episode keeps its one whole-file chapter.
+func PodcastChapterSource(from string) bool {
+	switch from {
+	case ChaptersFromID3Chap, ChaptersFromPodcastChapters, ChaptersFromShowNotes:
+		return true
+	}
+	return false
+}
+
 func stringOrNil(s string) any {
 	if s == "" {
 		return nil
@@ -280,7 +304,7 @@ func (c *Catalog) IndexPodcastShow(ctx context.Context, lib int64, show, sig, co
 			}
 			chapterSource := ""
 			if exists && info.Chapters != nil {
-				chapterSource = "id3_chap"
+				chapterSource = info.Chapters.From
 			}
 			var id int64
 			indexedAt := c.ts() // the books row's, and its episode row's stamp of it

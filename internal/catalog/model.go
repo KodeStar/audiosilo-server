@@ -279,8 +279,10 @@ type Book struct {
 	// fitted onto the audio, "generated" when they are the chapters the Bridge
 	// found in the narration (its chapters.json), "edited" when they are an
 	// admin's own list made in the console (chapter_edits), rather than the
-	// files' own (books.chapters_source); omitted otherwise. Set by GetBook
-	// (single-book reads).
+	// files' own (books.chapters_source); for a podcast episode, where the
+	// Bridge found its chapters (ChaptersFromID3Chap and the others,
+	// PodcastChapterSource); omitted otherwise. Set by GetBook (single-book
+	// reads).
 	ChaptersSource string `json:"chapters_source,omitempty"`
 
 	// DirectPlayable, when set, reports whether the audio plays natively in

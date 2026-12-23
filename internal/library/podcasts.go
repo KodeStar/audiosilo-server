@@ -928,11 +928,20 @@ func ReadLibraryMarker(root string, id int64) (string, error) {
 	return marker.Nonce, nil
 }
 
+// podcastIndexRev is folded into every show folder's signature, so a server
+// that reads more of a folder than its predecessor re-indexes each show once
+// on upgrade: an episode's chapters.json naming a source an older server did
+// not know (catalog.PodcastChapterSource) was skipped then, with the folder's
+// signature recorded. Bump it when PodcastChapterSource gains a source.
+// Rev 2: podcast_chapters and show_notes (bridge#186). A var only so a test
+// can stand in for an older server.
+var podcastIndexRev = "rev2;"
+
 // podcastShowSignature notices content and attachment changes even if feed.json
 // kept its size and mtime. Hidden staging files are not content.
 func podcastShowSignature(l podcastLooks, dir string, info os.FileInfo) (string, error) {
 	h := sha256.New()
-	_, _ = fmt.Fprint(h, feedSignature(info))
+	_, _ = fmt.Fprint(h, podcastIndexRev, feedSignature(info))
 	for _, sub := range []string{"", metadata.AttachmentsDir} {
 		at := filepath.Join(dir, sub)
 		if sub != "" {
@@ -1005,7 +1014,8 @@ func podcastBarrier(lstat func(string) (os.FileInfo, error), dir, base string) e
 // on when its read failed as a share does that a retry may get past. It is
 // read through the library's root (metadata.ReadChapterList's), dir the
 // show's folder under it, so a link swapped in for that folder or for its
-// .audiosilo folder is never followed out of the library.
+// .audiosilo folder is never followed out of the library. A "from" that
+// catalog.PodcastChapterSource does not know is unusable too.
 func podcastChapters(root, dir, base string, f *feed.Fetch) (*metadata.ChapterList, error) {
 	if !feed.ValidFetch(f) || f.DeletedAt != "" {
 		return nil, nil
@@ -1017,7 +1027,7 @@ func podcastChapters(root, dir, base string, f *feed.Fetch) (*metadata.ChapterLi
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
-	if err != nil || l.From != "id3_chap" || len(l.Files) != 1 || l.Files[0].Path != base || l.Files[0].Size != f.Bytes || l.Files[0].DurationMS != f.DurationMS || l.GeneratedAt != f.FetchedAt {
+	if err != nil || !catalog.PodcastChapterSource(l.From) || len(l.Files) != 1 || l.Files[0].Path != base || l.Files[0].Size != f.Bytes || l.Files[0].DurationMS != f.DurationMS || l.GeneratedAt != f.FetchedAt {
 		return nil, ErrNotIndexable
 	}
 	for _, ch := range l.Chapters {

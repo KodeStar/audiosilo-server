@@ -65,39 +65,130 @@ func writePodcastFixture(t testing.TB, dest, name string) {
 		t.Fatal(err)
 	}
 }
+
+// commitPodcastCHAP commits golden's episode as the Bridge would: f's first
+// episode's fetch given the golden's exact bytes and fetch time (the feed
+// duration is misleading), feed.json rewritten, the audio and its chapters.json
+// written. It returns the episode, the audio's and the sidecar's paths, and
+// the sidecar's bytes.
+func commitPodcastCHAP(t *testing.T, lib *catalog.Library, f *feed.File, dir, golden string) (ep *feed.Episode, audio, sidecar string, list []byte) {
+	t.Helper()
+	ep = &f.Episodes[0]
+	list, err := os.ReadFile("../podcast/testdata/phase2c2/" + golden + ".chapters.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var chapters struct {
+		GeneratedAt string `json:"generated_at"`
+		Files       []struct {
+			Size int64 `json:"size"`
+		}
+	}
+	if err = json.Unmarshal(list, &chapters); err != nil {
+		t.Fatal(err)
+	}
+	ep.Fetch.Bytes = chapters.Files[0].Size
+	ep.Fetch.FetchedAt = chapters.GeneratedAt
+	if golden == "chap-v23" {
+		ep.Fetch.SHA256 = "b9e2206c3fd1f9a9e9c78e9b467d888926e0396ec49760736f78705920ba8dda"
+	}
+	raw, _ := json.Marshal(f)
+	if err = os.WriteFile(filepath.Join(dir, "feed.json"), raw, 0644); err != nil {
+		t.Fatal(err)
+	}
+	audio = filepath.Join(lib.Root, filepath.FromSlash(ep.Path))
+	writePodcastFixture(t, audio, golden+".mp3")
+	sidecar = filepath.Join(dir, ".audiosilo", stem(path.Base(ep.Path))+".chapters.json")
+	if err = os.WriteFile(sidecar, list, 0644); err != nil {
+		t.Fatal(err)
+	}
+	return ep, audio, sidecar, list
+}
+
+// TestPodcastChapterSources: an episode's chapter attachment from any of the
+// Bridge's three sources (CHAP frames, the feed's <podcast:chapters>, the show
+// notes; bridge#186) is indexed and answered with that source, and a Bridge
+// rewriting it with another source is noticed with feed.json untouched; one
+// naming a source this server does not know (a newer Bridge's) is not read, so
+// the episode keeps its one whole-file chapter.
+func TestPodcastChapterSources(t *testing.T) {
+	ctx, cat, lib, s, f, dir := podcastDiskFixture(t)
+	ep, _, sidecar, list := commitPodcastCHAP(t, lib, f, dir, "chap-v24-reverse")
+	stamp := time.Now()
+	for _, from := range []string{"id3_chap", "podcast_chapters", "show_notes", "chapters_v9", "podcast_chapters"} {
+		raw := bytes.Replace(list, []byte(`"from": "id3_chap"`), []byte(`"from": "`+from+`"`), 1)
+		if err := os.WriteFile(sidecar, raw, 0644); err != nil {
+			t.Fatal(err)
+		}
+		stamp = stamp.Add(time.Second) // a rewrite the folder's signature sees, whatever the file system's clock
+		if err := os.Chtimes(sidecar, stamp, stamp); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Scan(ctx, *lib); err != nil {
+			t.Fatal(err)
+		}
+		b, err := cat.GetBookByPath(ctx, lib.ID, ep.Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		source, want := from, 3
+		if from == "chapters_v9" {
+			source, want = "", 1
+		}
+		if b.ChaptersSource != source || len(b.Chapters) != want || b.Generated {
+			t.Fatalf("from %q: source %q, %d chapters (generated %v), want %q and %d", from, b.ChaptersSource, len(b.Chapters), b.Generated, source, want)
+		}
+		if want == 3 && (b.Chapters[1].Title != "Chapter 2" || b.Chapters[1].Start != 1) {
+			t.Fatalf("from %q: chapters %+v", from, b.Chapters)
+		}
+	}
+}
+
+// TestPodcastChapterSourceAfterUpgrade: a sidecar an older server skipped (a
+// source it did not know, written by a newer Bridge) is read once the server
+// knows it, though the show folder has not changed since: the older server's
+// recorded signature (no podcastIndexRev) is not this one's.
+func TestPodcastChapterSourceAfterUpgrade(t *testing.T) {
+	ctx, cat, lib, s, f, dir := podcastDiskFixture(t)
+	ep, _, sidecar, list := commitPodcastCHAP(t, lib, f, dir, "chap-v24-reverse")
+	rev := podcastIndexRev
+	t.Cleanup(func() { podcastIndexRev = rev })
+	scan := func(want int) {
+		t.Helper()
+		if _, err := s.Scan(ctx, *lib); err != nil {
+			t.Fatal(err)
+		}
+		b, err := cat.GetBookByPath(ctx, lib.ID, ep.Path)
+		if err != nil || len(b.Chapters) != want {
+			t.Fatalf("podcastIndexRev %q: %+v %v, want %d chapters", podcastIndexRev, b, err, want)
+		}
+	}
+	// The older server: no revision, and "show_notes" unknown, played here by
+	// a source as long that this one does not know either.
+	podcastIndexRev = ""
+	write := func(from string) {
+		t.Helper()
+		if err := os.WriteFile(sidecar, bytes.Replace(list, []byte(`"from": "id3_chap"`), []byte(`"from": "`+from+`"`), 1), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(sidecar, time.Unix(1_700_000_000, 0), time.Unix(1_700_000_000, 0)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("notes_v900")
+	scan(1)
+	write("show_notes") // the same size and time: the folder's signature does not move
+	scan(1)
+	podcastIndexRev = rev
+	scan(3)
+}
+
 func TestPodcastCommittedCHAPAndEviction(t *testing.T) {
 	for _, golden := range []string{"chap-v23", "chap-v24-reverse"} {
 		t.Run(golden, func(t *testing.T) {
 			ctx, cat, lib, s, f, dir := podcastDiskFixture(t)
-			ep := &f.Episodes[0]
-			// The goldens give exact bytes and timing, while feed duration is misleading.
-			var chapters struct {
-				GeneratedAt string `json:"generated_at"`
-				Files       []struct {
-					Size int64 `json:"size"`
-				}
-			}
-			raw, err := os.ReadFile("../podcast/testdata/phase2c2/" + golden + ".chapters.json")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err = json.Unmarshal(raw, &chapters); err != nil {
-				t.Fatal(err)
-			}
-			ep.Fetch.Bytes = chapters.Files[0].Size
-			ep.Fetch.FetchedAt = chapters.GeneratedAt
-			if golden == "chap-v23" {
-				ep.Fetch.SHA256 = "b9e2206c3fd1f9a9e9c78e9b467d888926e0396ec49760736f78705920ba8dda"
-			}
-			raw, _ = json.Marshal(f)
-			if err = os.WriteFile(filepath.Join(dir, "feed.json"), raw, 0644); err != nil {
-				t.Fatal(err)
-			}
-			audio := filepath.Join(lib.Root, filepath.FromSlash(ep.Path))
-			writePodcastFixture(t, audio, golden+".mp3")
-			sidecar := filepath.Join(dir, ".audiosilo", stem(path.Base(ep.Path))+".chapters.json")
-			writePodcastFixture(t, sidecar, golden+".chapters.json")
-			if _, err = s.Scan(ctx, *lib); err != nil {
+			ep, audio, sidecar, _ := commitPodcastCHAP(t, lib, f, dir, golden)
+			if _, err := s.Scan(ctx, *lib); err != nil {
 				t.Fatal(err)
 			}
 			b, err := cat.GetBookByPath(ctx, lib.ID, ep.Path)
