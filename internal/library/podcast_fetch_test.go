@@ -65,6 +65,64 @@ func writePodcastFixture(t testing.TB, dest, name string) {
 		t.Fatal(err)
 	}
 }
+
+// TestPodcastChapterSources: an episode's chapter attachment from any of the
+// Bridge's three sources (CHAP frames, the feed's <podcast:chapters>, the show
+// notes; bridge#186) is indexed and answered with that source; one naming
+// another source (a newer Bridge's) is not read, so the episode keeps its one
+// whole-file chapter.
+func TestPodcastChapterSources(t *testing.T) {
+	for _, tc := range []struct{ from, source string }{
+		{"id3_chap", "id3_chap"},
+		{"podcast_chapters", "podcast_chapters"},
+		{"show_notes", "show_notes"},
+		{"chapters_v9", ""},
+	} {
+		t.Run(tc.from, func(t *testing.T) {
+			ctx, cat, lib, s, f, dir := podcastDiskFixture(t)
+			ep := &f.Episodes[0]
+			raw, err := os.ReadFile("../podcast/testdata/phase2c2/chap-v24-reverse.chapters.json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var list map[string]any
+			if err = json.Unmarshal(raw, &list); err != nil {
+				t.Fatal(err)
+			}
+			list["from"] = tc.from
+			files := list["files"].([]any)[0].(map[string]any)
+			ep.Fetch.Bytes = int64(files["size"].(float64))
+			ep.Fetch.FetchedAt = list["generated_at"].(string)
+			raw, _ = json.Marshal(f)
+			if err = os.WriteFile(filepath.Join(dir, "feed.json"), raw, 0644); err != nil {
+				t.Fatal(err)
+			}
+			writePodcastFixture(t, filepath.Join(lib.Root, filepath.FromSlash(ep.Path)), "chap-v24-reverse.mp3")
+			raw, _ = json.Marshal(list)
+			if err = os.WriteFile(filepath.Join(dir, ".audiosilo", stem(path.Base(ep.Path))+".chapters.json"), raw, 0644); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = s.Scan(ctx, *lib); err != nil {
+				t.Fatal(err)
+			}
+			b, err := cat.GetBookByPath(ctx, lib.ID, ep.Path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := 3
+			if tc.source == "" {
+				want = 1
+			}
+			if b.ChaptersSource != tc.source || len(b.Chapters) != want || b.Generated {
+				t.Fatalf("from %q: source %q, %d chapters (generated %v), want %q and %d", tc.from, b.ChaptersSource, len(b.Chapters), b.Generated, tc.source, want)
+			}
+			if want == 3 && (b.Chapters[1].Title != "Chapter 2" || b.Chapters[1].Start != 1) {
+				t.Fatalf("from %q: chapters %+v", tc.from, b.Chapters)
+			}
+		})
+	}
+}
+
 func TestPodcastCommittedCHAPAndEviction(t *testing.T) {
 	for _, golden := range []string{"chap-v23", "chap-v24-reverse"} {
 		t.Run(golden, func(t *testing.T) {

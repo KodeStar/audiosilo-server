@@ -103,11 +103,36 @@ type PodcastEpisodePage struct {
 }
 
 // PodcastFile is a presence observation from one directory listing, never a probe.
+// Chapters is the episode's chapter attachment, its From one of
+// PodcastChapterSource's (the library reads no other).
 type PodcastFile struct {
 	Size     int64
 	MTime    int64
 	Chapters *metadata.ChapterList
 	FeedSig  string
+}
+
+// Where the Bridge found an episode's chapters: its chapters.json's "from",
+// stored as is in books.chapters_source and answered as chapters_source
+// (bridge#186; CONVENTIONS.md Podcasts).
+const (
+	// PodcastChaptersID3 is the file's own ID3 CHAP frames.
+	PodcastChaptersID3 = "id3_chap"
+	// PodcastChaptersFeed is the feed's <podcast:chapters> JSON.
+	PodcastChaptersFeed = "podcast_chapters"
+	// PodcastChaptersShowNotes is the timestamps in the episode's show notes.
+	PodcastChaptersShowNotes = "show_notes"
+)
+
+// PodcastChapterSource reports whether from is a source an episode's chapter
+// attachment may name. Another (a newer Bridge's) leaves the file unread, so
+// the episode keeps its one whole-file chapter.
+func PodcastChapterSource(from string) bool {
+	switch from {
+	case PodcastChaptersID3, PodcastChaptersFeed, PodcastChaptersShowNotes:
+		return true
+	}
+	return false
 }
 
 func stringOrNil(s string) any {
@@ -280,7 +305,7 @@ func (c *Catalog) IndexPodcastShow(ctx context.Context, lib int64, show, sig, co
 			}
 			chapterSource := ""
 			if exists && info.Chapters != nil {
-				chapterSource = "id3_chap"
+				chapterSource = info.Chapters.From
 			}
 			var id int64
 			indexedAt := c.ts() // the books row's, and its episode row's stamp of it

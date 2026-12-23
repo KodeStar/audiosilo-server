@@ -1005,7 +1005,9 @@ func podcastBarrier(lstat func(string) (os.FileInfo, error), dir, base string) e
 // on when its read failed as a share does that a retry may get past. It is
 // read through the library's root (metadata.ReadChapterList's), dir the
 // show's folder under it, so a link swapped in for that folder or for its
-// .audiosilo folder is never followed out of the library.
+// .audiosilo folder is never followed out of the library. Its "from" is one
+// of catalog.PodcastChapterSource's; a list from another source (a newer
+// Bridge's) is not one this server can label, so it is not used.
 func podcastChapters(root, dir, base string, f *feed.Fetch) (*metadata.ChapterList, error) {
 	if !feed.ValidFetch(f) || f.DeletedAt != "" {
 		return nil, nil
@@ -1017,7 +1019,7 @@ func podcastChapters(root, dir, base string, f *feed.Fetch) (*metadata.ChapterLi
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
-	if err != nil || l.From != "id3_chap" || len(l.Files) != 1 || l.Files[0].Path != base || l.Files[0].Size != f.Bytes || l.Files[0].DurationMS != f.DurationMS || l.GeneratedAt != f.FetchedAt {
+	if err != nil || !catalog.PodcastChapterSource(l.From) || len(l.Files) != 1 || l.Files[0].Path != base || l.Files[0].Size != f.Bytes || l.Files[0].DurationMS != f.DurationMS || l.GeneratedAt != f.FetchedAt {
 		return nil, ErrNotIndexable
 	}
 	for _, ch := range l.Chapters {

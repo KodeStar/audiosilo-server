@@ -4923,10 +4923,13 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   max(last follower finish, last fetch), plus policy days. Keep deletes only outside its window;
   Archive never deletes. Keep N is a soft download window: unfinished, starred or queued episodes
   can exceed it indefinitely, including when one follower never listens.
-  CHAP attachments are `<show>/.audiosilo/<stem>.chapters.json`, validated by ParseChapterList,
-  `from=id3_chap`, and the committed single basename/size/duration/fetch timestamp. Times are used
-  directly, without generated-book chapter heuristics or alignment. Valid lists expose
-  `chapters_source:id3_chap`, never `generated`; no usable CHAP yields one whole-file chapter.
+  Episode chapter attachments are `<show>/.audiosilo/<stem>.chapters.json`, validated by
+  ParseChapterList, a `from` of `id3_chap` (CHAP frames), `podcast_chapters` (the feed's
+  `<podcast:chapters>` JSON) or `show_notes` (timestamps in the show notes; bridge#186,
+  `catalog.PodcastChapterSource`), and the committed single basename/size/duration/fetch timestamp.
+  Another `from` (a newer Bridge's) is not read. Times are used directly, without generated-book
+  chapter heuristics or alignment. Valid lists expose `chapters_source` as their `from`, never
+  `generated`; no usable list yields one whole-file chapter.
   Missing audio clears files and chapters while retaining the indexed episode and user state.
   Media marks streams before opening, checks current feed identity, stats, journal absence and
   os.SameFile, then keeps that descriptor for the entire direct/download/transcode response.
