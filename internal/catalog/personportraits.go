@@ -10,17 +10,19 @@ import (
 	"time"
 
 	"github.com/kodestar/audiosilo-meta/pkg/model"
+
+	"github.com/kodestar/audiosilo-server/internal/names"
 )
 
-// Person portraits (internal/metapeople, migration 0107): which community person
-// each name in the books' credits is in the role it is credited in
-// (person_links), the fanart.tv portraits the
-// community catalogue lists for those people (meta_person_portraits), and the
+// Person portraits and descriptions (internal/metapeople, migrations 0107 and
+// 0108): which community person each name in the books' credits is in the role it
+// is credited in (person_links), the fanart.tv portraits and the description the
+// community catalogue has for those people (meta_person_portraits), and the
 // people of each community work the books are, as the job last read them
 // (meta_work_people). All derived: the job rebuilds them from the books and the
 // community metadata. The catalog keeps the rows and answers the player's reads
-// (GET /people/portraits, GET /meta/portrait); which name is which person is the
-// job's business.
+// (GET /people/portraits, GET /people/profile, GET /meta/portrait); which name is
+// which person is the job's business.
 
 // PersonCredit is one distinct credit pair of the books in book libraries whose
 // community work is known (workIDExpr): the work, the book's whole Author and
@@ -165,8 +167,9 @@ func compareLinkKeys(a, b LinkKey) int {
 // whether any changed. Nothing is written when none did, so an unchanged run
 // leaves the content caches warm. The write goes through the user-state path
 // (store's userStateTables): a name linked, unlinked or linked to another person
-// moves the content generation (GET /people/portraits reads them), while a
-// change to a link's book count alone, which no answer reads, does not. The job
+// moves the content generation (GET /people/portraits and /people/profile read
+// them), while a change to a link's book count alone, which no answer reads, does
+// not. The job
 // is the table's one writer, so the read the difference is taken against is
 // still the table's when it is written.
 func (c *Catalog) SetPersonLinks(ctx context.Context, links map[LinkKey]PersonLink) (bool, error) {
@@ -209,9 +212,15 @@ func (c *Catalog) SetPersonLinks(ctx context.Context, links map[LinkKey]PersonLi
 	})
 }
 
-// PortraitsFetched is when each stored person's portraits were last read, by
-// person id.
-func (c *Catalog) PortraitsFetched(ctx context.Context) (map[string]time.Time, error) {
+// PersonFacts is what the job keeps of a person: their portrait URLs by style and
+// their description, plain text ("" for none).
+type PersonFacts struct {
+	Portraits   model.PersonPortraits
+	Description string
+}
+
+// PeopleFetched is when each stored person's facts were last read, by person id.
+func (c *Catalog) PeopleFetched(ctx context.Context) (map[string]time.Time, error) {
 	rows, err := c.db.QueryContext(ctx, `SELECT person_id, fetched_at FROM meta_person_portraits`)
 	if err != nil {
 		return nil, err
@@ -231,19 +240,19 @@ func (c *Catalog) PortraitsFetched(ctx context.Context) (map[string]time.Time, e
 	return out, rows.Err()
 }
 
-// PutPersonPortraits stores people's portraits (by person id) as read at at, in
-// one transaction. Through the user-state path: a read that finds the URLs it
-// already held moves only fetched_at and leaves the content caches warm, while a
-// new person or a changed URL moves the content generation (store's
+// PutPeople stores people's facts (by person id) as read at at, in one
+// transaction. Through the user-state path: a read that finds what it already
+// held moves only fetched_at and leaves the content caches warm, while a new
+// person, or a changed URL or description, moves the content generation (store's
 // userStateTables), once for the whole transaction.
-func (c *Catalog) PutPersonPortraits(ctx context.Context, portraits map[string]model.PersonPortraits, at time.Time) error {
-	return c.db.WithUserStateTx(ctx, "PutPersonPortraits", func(tx *sql.Tx) error {
-		for _, id := range slices.Sorted(maps.Keys(portraits)) {
-			p := portraits[id]
-			if _, err := tx.ExecContext(ctx, `INSERT INTO meta_person_portraits(person_id, flat, painted, engraved, fetched_at)
-				VALUES(?,?,?,?,?) ON CONFLICT(person_id) DO UPDATE SET flat = excluded.flat, painted = excluded.painted,
-				engraved = excluded.engraved, fetched_at = excluded.fetched_at`,
-				id, p.Flat, p.Painted, p.Engraved, at.UnixMilli()); err != nil {
+func (c *Catalog) PutPeople(ctx context.Context, people map[string]PersonFacts, at time.Time) error {
+	return c.db.WithUserStateTx(ctx, "PutPeople", func(tx *sql.Tx) error {
+		for _, id := range slices.Sorted(maps.Keys(people)) {
+			p := people[id]
+			if _, err := tx.ExecContext(ctx, `INSERT INTO meta_person_portraits(person_id, flat, painted, engraved, description, fetched_at)
+				VALUES(?,?,?,?,?,?) ON CONFLICT(person_id) DO UPDATE SET flat = excluded.flat, painted = excluded.painted,
+				engraved = excluded.engraved, description = excluded.description, fetched_at = excluded.fetched_at`,
+				id, p.Portraits.Flat, p.Portraits.Painted, p.Portraits.Engraved, p.Description, at.UnixMilli()); err != nil {
 				return err
 			}
 		}
@@ -251,9 +260,10 @@ func (c *Catalog) PutPersonPortraits(ctx context.Context, portraits map[string]m
 	})
 }
 
-// PruneUnlinkedPortraits removes the portraits of people no name links to any
-// more (a removal moves the content generation, none leaves it).
-func (c *Catalog) PruneUnlinkedPortraits(ctx context.Context) error {
+// PruneUnlinkedPeople removes the facts of people no name links to any more (a
+// removal moves the content generation, none leaves it). A linked person stays,
+// whatever is stored of them.
+func (c *Catalog) PruneUnlinkedPeople(ctx context.Context) error {
 	_, err := c.db.ExecUserState(ctx, `DELETE FROM meta_person_portraits
 		WHERE person_id NOT IN (SELECT person_id FROM person_links)`)
 	return err
@@ -345,5 +355,75 @@ func (c *Catalog) ScopedPersonPortraits(ctx context.Context, scopes []Scope) ([]
 	slices.SortFunc(out, func(a, b NamedPortraits) int {
 		return compareLinkKeys(LinkKey{a.Name, a.Role}, LinkKey{b.Name, b.Role})
 	})
+	return out, nil
+}
+
+// PersonProfile is what one name in the caller's books is in a role: the
+// community person it links to, with everything stored of them.
+type PersonProfile struct {
+	Name     string // as the caller's books spell it
+	PersonID string
+	PersonFacts
+}
+
+// ScopedPersonProfile is the profile of the person name links to in role
+// (RoleAuthor or RoleNarrator), name matched by names.MatchKey as the links are.
+// Name is the spelling asked for when a book the caller can see credits it, else
+// the first of theirs with its key. ErrNotFound when the name links to nobody in
+// the role, and equally when no book scopes grant credits it in that role: a
+// caller can't tell a name only a book outside their access carries from one the
+// catalogue doesn't know. The facts may be empty (a person with neither).
+func (c *Catalog) ScopedPersonProfile(ctx context.Context, scopes []Scope, name, role string) (PersonProfile, error) {
+	if role != RoleAuthor && role != RoleNarrator {
+		return PersonProfile{}, ErrNotFound
+	}
+	// Not nameMatchKey: its memo is for the library's credits, never a request's text.
+	key := names.MatchKey(name)
+	if key == "" {
+		return PersonProfile{}, ErrNotFound
+	}
+	var out PersonProfile
+	err := c.db.WithReadTx(ctx, func(tx *sql.Tx) error {
+		p := &out.Portraits
+		err := tx.QueryRowContext(ctx, `SELECT l.person_id, m.flat, m.painted, m.engraved, m.description
+			FROM person_links l JOIN meta_person_portraits m ON m.person_id = l.person_id
+			WHERE l.name_key = ? AND l.role = ?`, key, role).
+			Scan(&out.PersonID, &p.Flat, &p.Painted, &p.Engraved, &out.Description)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		filter, args := scopesFilterSQL("library_id", "rel_path", scopes)
+		// The role is its credit's column (checked above), read as
+		// ScopedPersonPortraits' arm is: > '' for its covering index.
+		credits, err := queryRows(ctx, tx, func(r *sql.Rows, s *string) error { return r.Scan(s) },
+			`SELECT DISTINCT `+role+` FROM books WHERE `+role+` > '' AND `+bookLibraryIDs+` AND `+filter, args...)
+		if err != nil {
+			return err
+		}
+		for _, credit := range credits {
+			for _, n := range creditNames(credit) {
+				if nameMatchKey(n) != key {
+					continue
+				}
+				if n == name {
+					out.Name = n
+					return nil
+				}
+				if out.Name == "" || n < out.Name {
+					out.Name = n
+				}
+			}
+		}
+		if out.Name == "" {
+			return ErrNotFound
+		}
+		return nil
+	})
+	if err != nil {
+		return PersonProfile{}, err
+	}
 	return out, nil
 }

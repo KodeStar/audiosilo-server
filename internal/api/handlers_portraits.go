@@ -4,16 +4,20 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/kodestar/audiosilo-meta/pkg/model"
 
+	"github.com/kodestar/audiosilo-server/internal/catalog"
 	"github.com/kodestar/audiosilo-server/internal/meta"
 )
 
-// Person portraits (capability person_portraits, Preview): the fanart.tv
+// Person portraits (capability person_portraits, Preview) and profiles
+// (person_descriptions, Preview; handlePersonProfile): the fanart.tv
 // illustrations the community catalogue lists for the people in the caller's
 // books, which the player draws over an author's or narrator's monogram. Which
 // name is which person, and the portrait URLs, are internal/metapeople's (a
@@ -68,14 +72,14 @@ func versionsOf(p model.PersonPortraits) (v portraitVersions, ok bool) {
 	return v, ok
 }
 
-// peopleETagEpoch tells this process's GET /people/portraits ETags from an
-// earlier one's: the content generation they carry starts again at 0 at every
-// start, so without it a player's ETag from before a restart could name a
-// different answer after it and be answered 304.
+// peopleETagEpoch tells this process's GET /people/portraits and /people/profile
+// ETags from an earlier one's: the content generation they carry starts again at
+// 0 at every start, so without it a player's ETag from before a restart could
+// name a different answer after it and be answered 304.
 var peopleETagEpoch = strconv.FormatInt(time.Now().UnixNano(), 36)
 
-// peopleETag is GET /people/portraits' ETag at content generation gen for the
-// caller's list cache key: this process's, and the gzip answer's its own ("-gz",
+// peopleETag is GET /people/portraits' or /people/profile's ETag at content
+// generation gen for the caller's list cache key: this process's, and the gzip answer's its own ("-gz",
 // as readalongETag's), so a cache never pairs one coding's ETag with the
 // other's bytes. The three are hashed rather than spelled out, so the ETag
 // doesn't hand every signed-in caller the server-wide count of content writes.
@@ -94,34 +98,23 @@ func peopleETag(gen uint64, key [32]byte, gzip bool) string {
 // credit's role, to a community person with a portrait, by name and then role
 // (catalog.ScopedPersonPortraits). An ETag of
 // the content generation (this process's) and the caller's scopes makes a repeat
-// a 304 until a link, a portrait or a book changes (peopleETag). 404 while
-// metadata is off (the capability is false then).
+// a 304 until a link, a portrait, a description or a book changes (peopleETag).
+// A person with only a description isn't listed (GET /people/profile has them).
+// 404 while metadata is off (the capability is false then).
 func (a *API) handlePersonPortraits(w http.ResponseWriter, r *http.Request) {
 	if !a.metadataOn() {
 		writeError(w, http.StatusNotFound, "metadata lookup not enabled")
 		return
 	}
-	gen, cacheable := a.cat.ContentGeneration() // before any read (listcache.go)
-	scopes, ok := a.callerScopes(w, r, "could not load portraits")
-	if !ok {
+	const failed = "could not load portraits"
+	scopes, write := a.peopleRead(w, r, failed)
+	if write == nil {
 		return
-	}
-	write := func(v any) { writeJSON(w, http.StatusOK, v) }
-	if cacheable {
-		key := listCacheKey(r, scopes) // the ETag's and the list cache's, hashed once
-		cond := conditional{etag: peopleETag(gen, key, gzipAccepted(r)), cacheControl: "private, no-cache"}
-		if cond.notModified(w, r) {
-			return
-		}
-		cond.setHeaders(w)
-		if write = a.cachedListAt(w, r, gen, key); write == nil {
-			return
-		}
 	}
 	rows, err := a.cat.ScopedPersonPortraits(r.Context(), scopes)
 	if err != nil {
 		w.Header().Del("ETag") // a failure is no answer to revalidate
-		a.writeCatalogError(w, err, "person portraits failed", "could not load portraits")
+		a.writeCatalogError(w, err, "person portraits failed", failed)
 		return
 	}
 	out := make([]personPortraits, 0, len(rows))
@@ -131,6 +124,92 @@ func (a *API) handlePersonPortraits(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	write(map[string]any{"people": out})
+}
+
+// peopleRead starts a read of the caller's people: their scopes and the func that
+// writes its answer, through the list cache and under an ETag of its own
+// (peopleETag; private, no-cache). write is nil when the request has been answered
+// already: a 304, a cached answer, or the scopes' failure (with failed). A handler
+// that then answers an error drops the ETag first: it is no answer to revalidate.
+func (a *API) peopleRead(w http.ResponseWriter, r *http.Request, failed string) (scopes []catalog.Scope, write func(v any)) {
+	gen, cacheable := a.cat.ContentGeneration() // before any read (listcache.go)
+	scopes, ok := a.callerScopes(w, r, failed)
+	if !ok {
+		return nil, nil
+	}
+	if !cacheable {
+		return scopes, func(v any) { writeJSON(w, http.StatusOK, v) }
+	}
+	key := listCacheKey(r, scopes) // the ETag's and the list cache's, hashed once
+	cond := conditional{etag: peopleETag(gen, key, gzipAccepted(r)), cacheControl: "private, no-cache"}
+	if cond.notModified(w, r) {
+		return nil, nil
+	}
+	cond.setHeaders(w)
+	return scopes, a.cachedListAt(w, r, gen, key)
+}
+
+// personProfile is GET /people/profile's answer: one name in one role.
+type personProfile struct {
+	// PersonID is the community person's, for GET /meta/portrait; never an
+	// address of the caller's own content.
+	PersonID string `json:"person_id"`
+	// Name is the name as the caller's books spell it: the one asked for when
+	// they do, else theirs that matches it.
+	Name string `json:"name"`
+	Role string `json:"role"` // as asked: "author" or "narrator"
+	// Description is the community catalogue's, one paragraph of plain
+	// English text, omitted when it has none.
+	Description string `json:"description,omitempty"`
+	// Portraits is each style's content version, as in GET /people/portraits,
+	// omitted when the person has none.
+	Portraits portraitVersions `json:"portraits,omitzero"`
+}
+
+// handlePersonProfile serves GET /people/profile?name=&role=author|narrator
+// (capability person_descriptions, Preview): the community person one credited name
+// is in that role, with their description and portraits (personProfile). A route of
+// its own, so GET /people/portraits, which a player reads whole, carries no text.
+//
+// Responses: 404 while metadata is off; 400 without a name, or with a role other
+// than the two; 404 `no such person` when the name links to nobody in the role, when
+// no book the caller can see credits it in that role (the same answer, so it tells
+// nothing of the rest of the library), or when the person has neither a description
+// nor a portrait; else 200, cached and revalidated as GET /people/portraits is
+// (peopleRead).
+func (a *API) handlePersonProfile(w http.ResponseWriter, r *http.Request) {
+	if !a.metadataOn() {
+		writeError(w, http.StatusNotFound, "metadata lookup not enabled")
+		return
+	}
+	q := r.URL.Query()
+	name, role := strings.TrimSpace(q.Get("name")), q.Get("role")
+	if name == "" {
+		writeError(w, http.StatusBadRequest, "name is required")
+		return
+	}
+	if role != catalog.RoleAuthor && role != catalog.RoleNarrator {
+		writeError(w, http.StatusBadRequest, "role must be author or narrator")
+		return
+	}
+	const failed = "could not load the person"
+	scopes, write := a.peopleRead(w, r, failed)
+	if write == nil {
+		return
+	}
+	p, err := a.cat.ScopedPersonProfile(r.Context(), scopes, name, role)
+	if err != nil && !errors.Is(err, catalog.ErrNotFound) {
+		w.Header().Del("ETag") // a failure is no answer to revalidate
+		a.writeCatalogError(w, err, "person profile failed", failed)
+		return
+	}
+	versions, hasPortrait := versionsOf(p.Portraits)
+	if err != nil || (p.Description == "" && !hasPortrait) {
+		w.Header().Del("ETag")
+		writeError(w, http.StatusNotFound, "no such person")
+		return
+	}
+	write(personProfile{PersonID: p.PersonID, Name: p.Name, Role: role, Description: p.Description, Portraits: versions})
 }
 
 // handleMetaPortrait serves GET /meta/portrait?person=&style=&size=96|160|320|640[&v=]:

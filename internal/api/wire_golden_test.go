@@ -545,6 +545,13 @@ func wireCases(t *testing.T) []wireCase {
 			keys:  []string{"handlePersonPortraits"},
 			types: wireAt[personPortraits]("$.people[]"),
 		},
+		{name: "people-profile", route: "GET /api/v1/people/profile?name=<an author>&role=author (a description, and a portrait in every style)",
+			body: func(t *testing.T) string {
+				seedWirePortraits(t, m.testEnv)
+				return wireOK(t, m.testEnv, "GET", profilePath("Andy Weir", catalog.RoleAuthor), m.adminTok, "")
+			},
+			types: wireAt[personProfile]("$"),
+		},
 		{name: "upcoming", route: "GET /api/v1/me/upcoming", body: wireCall(u.testEnv, "GET", upcomingPath, adminSession(t, u.testEnv), ""),
 			types: wireAt[upcoming.Answer]("$"),
 		},
@@ -587,7 +594,7 @@ func wireCases(t *testing.T) []wireCase {
 }
 
 // seedWirePortraits links metaBook's author to a person with a portrait in every
-// style, as the person portraits job would.
+// style and a description, as the person portraits job would.
 func seedWirePortraits(t *testing.T, e *testEnv) {
 	t.Helper()
 	ctx := context.Background()
@@ -595,7 +602,7 @@ func seedWirePortraits(t *testing.T, e *testEnv) {
 	for _, style := range model.PortraitStyles() {
 		p.Set(style, "https://assets.fanart.tv/people/"+style+"/andy-weir.webp?v=0123abcd")
 	}
-	if err := e.cat.PutPersonPortraits(ctx, map[string]model.PersonPortraits{"andy-weir": p}, time.Now()); err != nil {
+	if err := e.cat.PutPeople(ctx, map[string]catalog.PersonFacts{"andy-weir": {Portraits: p, Description: "An American novelist."}}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	key := catalog.LinkKey{Name: names.MatchKey("Andy Weir"), Role: catalog.RoleAuthor}

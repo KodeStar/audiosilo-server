@@ -38,6 +38,7 @@
       "oidc": "boolean",
       "opds": "boolean",
       "other_recordings": "boolean",
+      "person_descriptions": "boolean",
       "person_portraits": "boolean",
       "podcast_discovery": "boolean",
       "podcast_fetch": "boolean",

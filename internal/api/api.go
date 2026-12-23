@@ -789,7 +789,10 @@ func (a *API) Handler() http.Handler {
 	// Person portraits (capability person_portraits): the names in the caller's
 	// books that link to a community person with a portrait, and a portrait as a
 	// thumbnail from this server (?token= works: the player draws it as an image).
+	// And one of those names' profile (capability person_descriptions): the
+	// person's description beside their portraits.
 	mux.Handle("GET /api/v1/people/portraits", a.requireAuth(compressJSON(a.handlePersonPortraits)))
+	mux.Handle("GET /api/v1/people/profile", a.requireAuth(compressJSON(a.handlePersonProfile)))
 	mux.Handle("GET /api/v1/meta/portrait", a.requireMediaAuth(http.HandlerFunc(a.handleMetaPortrait)))
 	// The reader (Bridge Phase 3b, capability ebooks): a book's ebook, header auth
 	// only (requireAuth: never ?token=, no URL token), and the reader's place in it.

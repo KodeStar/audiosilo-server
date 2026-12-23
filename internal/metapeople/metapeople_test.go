@@ -26,6 +26,11 @@ func flat(slug, v string) string {
 	return "https://assets.fanart.tv/people/flat/" + slug + ".webp?v=" + v
 }
 
+// portrayed is a person with one portrait, a flat one of slug at version v.
+func portrayed(slug, v string) meta.PersonFacts {
+	return meta.PersonFacts{Portraits: model.PersonPortraits{Flat: flat(slug, v)}}
+}
+
 func TestLinkMatchesExactNamesByRole(t *testing.T) {
 	t.Parallel()
 	people := map[string]*meta.WorkPeople{
@@ -84,7 +89,7 @@ func TestLinkMatchesExactNamesByRole(t *testing.T) {
 type fakeMeta struct {
 	mu      sync.Mutex
 	works   map[string]*meta.WorkPeople
-	persons map[string]model.PersonPortraits
+	persons map[string]meta.PersonFacts
 	fail    map[string]bool
 	asked   map[string]int
 }
@@ -119,15 +124,15 @@ func (f *fakeMeta) WorkPeople(_ context.Context, id string) (*meta.WorkPeople, e
 	return nil, meta.ErrNotFound
 }
 
-func (f *fakeMeta) Person(_ context.Context, id string) (model.PersonPortraits, error) {
+func (f *fakeMeta) Person(_ context.Context, id string) (meta.PersonFacts, error) {
 	f.count("p:" + id)
 	if f.fail[id] {
-		return model.PersonPortraits{}, errors.New("down")
+		return meta.PersonFacts{}, errors.New("down")
 	}
 	if p, ok := f.persons[id]; ok {
 		return p, nil
 	}
-	return model.PersonPortraits{}, meta.ErrNotFound
+	return meta.PersonFacts{}, meta.ErrNotFound
 }
 
 type env struct {
@@ -167,14 +172,14 @@ func newEnv(t *testing.T) *env {
 	e.md = &fakeMeta{
 		works: map[string]*meta.WorkPeople{"hail-mary": {Authors: []meta.MetaPersonRef{ref("andy-weir", "Andy Weir")},
 			Narrators: []meta.MetaPersonRef{ref("ray-porter", "Ray Porter")}}},
-		persons: map[string]model.PersonPortraits{"andy-weir": {Flat: flat("andy-weir", "0123abcd")}, "ray-porter": {}},
+		persons: map[string]meta.PersonFacts{"andy-weir": portrayed("andy-weir", "0123abcd"), "ray-porter": {}},
 	}
 	e.r = New(e.cat, e.md, Options{Now: func() time.Time { return e.now }, Log: slog.New(slog.DiscardHandler)})
 	return e
 }
 
-// listed is the names every scope sees with a portrait, by "name/role".
-func (e *env) listed(t *testing.T) map[string]catalog.NamedPortraits {
+// scopes is every library whole.
+func (e *env) scopes(t *testing.T) []catalog.Scope {
 	t.Helper()
 	libs, err := e.cat.ListLibraries(context.Background())
 	if err != nil {
@@ -184,7 +189,13 @@ func (e *env) listed(t *testing.T) map[string]catalog.NamedPortraits {
 	for _, l := range libs {
 		scopes = append(scopes, catalog.Scope{LibraryID: l.ID, AllowAll: true})
 	}
-	rows, err := e.cat.ScopedPersonPortraits(context.Background(), scopes)
+	return scopes
+}
+
+// listed is the names every scope sees with a portrait, by "name/role".
+func (e *env) listed(t *testing.T) map[string]catalog.NamedPortraits {
+	t.Helper()
+	rows, err := e.cat.ScopedPersonPortraits(context.Background(), e.scopes(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -242,7 +253,7 @@ func TestRunLinksAndKeepsPortraits(t *testing.T) {
 	}
 
 	// A new portrait moves it, and is listed.
-	e.md.persons["ray-porter"] = model.PersonPortraits{Flat: flat("ray-porter", "89abcdef")}
+	e.md.persons["ray-porter"] = portrayed("ray-porter", "89abcdef")
 	e.now = e.now.Add(8 * 24 * time.Hour)
 	if err := e.r.RunOnce(ctx); err != nil {
 		t.Fatal(err)
@@ -253,6 +264,42 @@ func TestRunLinksAndKeepsPortraits(t *testing.T) {
 	if got := e.listed(t); got["Ray Porter/narrator"].Flat == "" {
 		t.Fatalf("listed = %+v, want Ray Porter's new portrait", got)
 	}
+}
+
+// A person's description is kept with their portraits: a new or changed one moves
+// the content generation, the same one read again doesn't, and a person with only a
+// description outlives the run's prune without joining the portraits' list.
+func TestRunKeepsDescriptions(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := context.Background()
+	e.md.persons["ray-porter"] = meta.PersonFacts{Description: "An American narrator."}
+	run := func(wantDescription string, wantMoved bool) {
+		t.Helper()
+		gen, _ := e.cat.ContentGeneration()
+		if err := e.r.RunOnce(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if g, _ := e.cat.ContentGeneration(); (g != gen) != wantMoved {
+			t.Fatalf("the run moved the content generation: %v, want %v", g != gen, wantMoved)
+		}
+		p, err := e.cat.ScopedPersonProfile(ctx, e.scopes(t), "Ray Porter", catalog.RoleNarrator)
+		if err != nil || p.PersonID != "ray-porter" || p.Description != wantDescription {
+			t.Fatalf("profile = %+v, %v; want ray-porter, %q", p, err, wantDescription)
+		}
+		if got := e.listed(t); len(got) != 1 || got["Andy Weir/author"].Flat == "" {
+			t.Fatalf("listed = %+v, want Andy Weir's portrait alone", got)
+		}
+		e.now = e.now.Add(refreshAge)
+	}
+	run("An American narrator.", true)
+	run("An American narrator.", false)
+	e.md.persons["ray-porter"] = meta.PersonFacts{Description: "An American narrator and actor."}
+	run("An American narrator and actor.", true)
+	e.md.fail = map[string]bool{"ray-porter": true} // a failed read keeps it
+	run("An American narrator and actor.", false)
+	e.md.fail, e.md.persons["ray-porter"] = nil, meta.PersonFacts{}
+	run("", true)
 }
 
 // A first run's new people are written together: the content generation moves
@@ -270,7 +317,7 @@ func TestRunWritesPortraitsTogether(t *testing.T) {
 	for i := range 5 {
 		id, name := fmt.Sprintf("reader-%d", i), fmt.Sprintf("Reader %c", 'A'+i)
 		work.Narrators = append(work.Narrators, ref(id, name))
-		e.md.persons[id] = model.PersonPortraits{Flat: flat(id, "0123abcd")}
+		e.md.persons[id] = portrayed(id, "0123abcd")
 		path := "Andy Weir/" + name
 		if _, err := e.cat.UpsertBook(ctx, &catalog.Book{LibraryID: libs[0].ID, RelPath: path, Title: name,
 			Author: "Andy Weir", Narrator: name, AddedAt: "2020-01-01"}); err != nil {
@@ -300,7 +347,7 @@ func TestRunListsANameOnlyInItsRole(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	ctx := context.Background()
-	e.md.persons["ray-porter"] = model.PersonPortraits{Flat: flat("ray-porter", "89abcdef")}
+	e.md.persons["ray-porter"] = portrayed("ray-porter", "89abcdef")
 	libs, err := e.cat.ListLibraries(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -354,7 +401,7 @@ func TestRunKeepsStoredOnFailureAndPrunes(t *testing.T) {
 	if got := e.listed(t); len(got) != 0 {
 		t.Fatalf("listed = %+v, want none", got)
 	}
-	fetched, _ := e.cat.PortraitsFetched(ctx)
+	fetched, _ := e.cat.PeopleFetched(ctx)
 	if _, ok := fetched["andy-weir"]; ok {
 		t.Fatal("an unlinked person's portraits were kept")
 	}

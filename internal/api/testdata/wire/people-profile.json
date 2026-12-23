@@ -1,0 +1,14 @@
+{
+  "route": "GET /api/v1/people/profile?name=<an author>&role=author (a description, and a portrait in every style)",
+  "shape": {
+    "description": "string",
+    "name": "string",
+    "person_id": "string",
+    "portraits": {
+      "engraved": "string",
+      "flat": "string",
+      "painted": "string"
+    },
+    "role": "string"
+  }
+}

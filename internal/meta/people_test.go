@@ -3,11 +3,15 @@ package meta
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
+	"github.com/kodestar/audiosilo-meta/pkg/model"
 	"github.com/kodestar/audiosilo-meta/pkg/query/querytest"
 
 	"github.com/kodestar/audiosilo-server/internal/media"
@@ -53,10 +57,10 @@ func TestPersonPortraitsFromTheCopy(t *testing.T) {
 	}
 
 	got, err := s.Person(ctx, "andy-weir")
-	if err != nil || got.Flat != andyFlat || got.Painted != "" || got.Engraved != "" {
+	if err != nil || got.Portraits != (model.PersonPortraits{Flat: andyFlat}) {
 		t.Fatalf("Person = %+v, %v; want the flat URL alone", got, err)
 	}
-	if got, err := s.Person(ctx, "ray-porter"); err != nil || !got.Empty() {
+	if got, err := s.Person(ctx, "ray-porter"); err != nil || got != (PersonFacts{}) {
 		t.Fatalf("a person with no portrait = %+v, %v", got, err)
 	}
 	if _, err := s.Person(ctx, "no-such-person"); !errors.Is(err, ErrNotFound) {
@@ -68,8 +72,61 @@ func TestPersonPortraitsFromTheCopy(t *testing.T) {
 
 	old := NewService(remote.URL, nil)
 	old.SetMirror(newFakeMirrorAt(t, portraitArtifact(t, 14)), nil)
-	if got, err := old.Person(ctx, "andy-weir"); err != nil || !got.Empty() {
+	if got, err := old.Person(ctx, "andy-weir"); err != nil || !got.Portraits.Empty() {
 		t.Fatalf("Person on a schema 14 artifact = %+v, %v; want none", got, err)
+	}
+}
+
+// A person's description comes with their portraits, or alone, from the remote
+// service and from the local copy alike.
+func TestPersonDescription(t *testing.T) {
+	t.Parallel()
+	upstream := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/people/andy-weir":
+			fmt.Fprintf(w, `{"id":"andy-weir","name":"Andy Weir","description":"An American novelist.","portraits":{"flat":%q}}`, andyFlat)
+		case "/api/v1/people/ray-porter":
+			fmt.Fprint(w, `{"id":"ray-porter","name":"Ray Porter","description":" A narrator\u0000.\n "}`)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	srv := httptest.NewServer(upstream)
+	t.Cleanup(srv.Close)
+	down, hits := mirrortest.Remote(t)
+	copied := &fakeMirror{h: upstream}
+	copied.ready.Store(true)
+	mirrored := NewService(down.URL, nil)
+	mirrored.SetMirror(copied, nil)
+	for mode, s := range map[string]*Service{"remote": NewService(srv.URL, nil), "mirror": mirrored} {
+		for id, want := range map[string]PersonFacts{
+			"andy-weir":  {Portraits: model.PersonPortraits{Flat: andyFlat}, Description: "An American novelist."},
+			"ray-porter": {Description: "A narrator ."},
+		} {
+			if got, err := s.Person(context.Background(), id); err != nil || got != want {
+				t.Errorf("%s: Person(%s) = %+v, %v; want %+v", mode, id, got, err, want)
+			}
+		}
+	}
+	if n := hits.Load(); n != 0 {
+		t.Fatalf("mirror mode asked the remote service %d times", n)
+	}
+}
+
+func TestPersonDescriptionIsBounded(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string][2]string{
+		"line breaks":   {"One.\r\nTwo.", "One.  Two."},
+		"blank":         {" \n\t ", ""},
+		"at the bound":  {strings.Repeat("é", maxPersonDescription), strings.Repeat("é", maxPersonDescription)},
+		"past it":       {strings.Repeat("é", maxPersonDescription+1), strings.Repeat("é", maxPersonDescription)},
+		"four bytes":    {strings.Repeat("𝕏", 2*maxPersonDescription), strings.Repeat("𝕏", maxPersonDescription)},
+		"broken UTF-8":  {"a\xffb", "a\uFFFDb"},
+		"C1 characters": {"a\u0085b", "a b"},
+	} {
+		if got := personDescription(c[0]); got != c[1] {
+			t.Errorf("%s: %.40q (%d bytes), want %.40q", name, got, len(got), c[1])
+		}
 	}
 }
 

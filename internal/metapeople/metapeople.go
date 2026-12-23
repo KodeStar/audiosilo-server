@@ -1,8 +1,8 @@
 // Package metapeople is person portraits' background job: it works out which
 // community person each name in the books' Author and Narrator credits is, and
-// keeps the fanart.tv portraits the community catalogue lists for those people,
-// for GET /people/portraits and GET /meta/portrait. Everything it stores is
-// derived (catalog/personportraits.go) and rebuilt by the next run.
+// keeps the fanart.tv portraits and the description the community catalogue has
+// for those people, for GET /people/portraits, GET /people/profile and GET
+// /meta/portrait. Everything it stores is derived (catalog/personportraits.go) and rebuilt by the next run.
 //
 // A run, daily and after book changes (a scan, a match applied) at most hourly:
 //  1. each work the books are (catalog.workIDExpr: a recorded match, else the
@@ -16,10 +16,10 @@
 //     people answer to links to neither, and a name matched only as a narrator
 //     has no author link (nor the other way round), since a wrong face is worse
 //     than a monogram (person_links);
-//  4. each linked person's portraits are read (people/{id}?limit=1), again
-//     weekly (meta_person_portraits).
+//  4. each linked person's portraits and description are read
+//     (people/{id}?limit=1), again weekly (meta_person_portraits).
 //
-// Writes that change a link or a portrait move the content generation, so the
+// Writes that change a link, a portrait or a description move the content generation, so the
 // player's list (and its ETag) follows; a run that finds what it already held
 // leaves the caches warm. The community metadata is asked through a Pacer, so a
 // run never bursts at the remote service (in mirror mode the local copy answers
@@ -37,8 +37,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/kodestar/audiosilo-meta/pkg/model"
-
 	"github.com/kodestar/audiosilo-server/internal/catalog"
 	"github.com/kodestar/audiosilo-server/internal/meta"
 	"github.com/kodestar/audiosilo-server/internal/names"
@@ -48,7 +46,7 @@ import (
 // Metadata is what the job asks the community metadata service (*meta.Service).
 type Metadata interface {
 	WorkPeople(ctx context.Context, id string) (*meta.WorkPeople, error)
-	Person(ctx context.Context, id string) (model.PersonPortraits, error)
+	Person(ctx context.Context, id string) (meta.PersonFacts, error)
 }
 
 // Options configure a Runner.
@@ -69,7 +67,7 @@ const (
 	tick     = time.Hour
 	minGap   = time.Hour
 	interval = 24 * time.Hour
-	// refreshAge: a work's people and a person's portraits are read again after it.
+	// refreshAge: a work's people and a person's facts are read again after it.
 	refreshAge = 7 * 24 * time.Hour
 	// settleKicks / maxSettle: a kick's run waits for the kicks to stop (a scan
 	// kicks once per book), at most maxSettle.
@@ -205,10 +203,10 @@ func (r *Runner) RunOnce(ctx context.Context) error {
 	if changed {
 		r.opt.Log.Info("person portraits: names linked", "names", len(links))
 	}
-	if err := r.portraits(ctx, links); err != nil {
+	if err := r.people(ctx, links); err != nil {
 		return err
 	}
-	return r.cat.PruneUnlinkedPortraits(ctx)
+	return r.cat.PruneUnlinkedPeople(ctx)
 }
 
 // batch holds a read's rows until flushEvery of them are written at once by put
@@ -328,11 +326,11 @@ func decodePeople(s string) *meta.WorkPeople {
 	return &p
 }
 
-// portraits reads the portraits of each linked person not read within
-// refreshAge. A person the catalogue doesn't have keeps an empty row (for its
-// clock); a failed read keeps what was stored.
-func (r *Runner) portraits(ctx context.Context, links map[catalog.LinkKey]catalog.PersonLink) (err error) {
-	fetched, err := r.cat.PortraitsFetched(ctx)
+// people reads the portraits and description of each linked person not read
+// within refreshAge. A person the catalogue doesn't have, or has neither for,
+// keeps an empty row (for its clock); a failed read keeps what was stored.
+func (r *Runner) people(ctx context.Context, links map[catalog.LinkKey]catalog.PersonLink) (err error) {
+	fetched, err := r.cat.PeopleFetched(ctx)
 	if err != nil {
 		return err
 	}
@@ -341,7 +339,7 @@ func (r *Runner) portraits(ctx context.Context, links map[catalog.LinkKey]catalo
 		ids[l.PersonID] = true
 	}
 	streak := pool.NewFailureStreak(maxFailStreak)
-	put := newBatch(r.cat.PutPersonPortraits, r.opt.Now)
+	put := newBatch(r.cat.PutPeople, r.opt.Now)
 	defer func() { err = errors.Join(err, put.flushLeft(ctx)) }() // what was read is kept, a failed or cancelled run's too
 	for _, id := range slices.Sorted(maps.Keys(ids)) {
 		if at, ok := fetched[id]; ok && r.opt.Now().Sub(at) < refreshAge {
@@ -350,7 +348,7 @@ func (r *Runner) portraits(ctx context.Context, links map[catalog.LinkKey]catalo
 		p, err := r.md.Person(ctx, id)
 		switch {
 		case errors.Is(err, meta.ErrNotFound):
-			p = model.PersonPortraits{}
+			p = meta.PersonFacts{}
 		case err != nil:
 			if ctx.Err() != nil {
 				return ctx.Err()
@@ -362,7 +360,7 @@ func (r *Runner) portraits(ctx context.Context, links map[catalog.LinkKey]catalo
 			continue
 		}
 		streak.Succeeded()
-		if err := put.add(ctx, id, p); err != nil {
+		if err := put.add(ctx, id, catalog.PersonFacts(p)); err != nil {
 			return err
 		}
 	}
