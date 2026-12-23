@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { usePersonProfile, usePortraitIndex, type CreditedPerson } from '@/api/hooks';
-import { findPortraits } from '@/lib/portrait-model';
+import { findPortraits, portraitKey } from '@/lib/portrait-model';
 import { personAbout, type PersonAbout } from './books-model';
 
 /** How long the books wait for the header over them: past it they show, and it comes when it comes. */
@@ -24,7 +24,7 @@ export function usePersonAbout(person: CreditedPerson | undefined): {
   const known = person && findPortraits(index, person.name, person.role);
 
   // Whose profile took too long, so the next person's gets its own wait.
-  const who = person && `${person.role}\0${person.name}`;
+  const who = person && portraitKey(person.name, person.role);
   const [late, setLate] = useState<string>();
   useEffect(() => {
     if (!pending) return;

@@ -29,7 +29,7 @@ export function PersonHeader({
   const size = useIsPhone() ? 88 : 148;
   const text = description ? (
     // Descriptions are written in English, whatever the console's language.
-    <p lang="en" className="whitespace-pre-line [overflow-wrap:anywhere]">
+    <p lang="en" className="[overflow-wrap:anywhere]">
       {description}
     </p>
   ) : pending ? (

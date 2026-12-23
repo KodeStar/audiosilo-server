@@ -7,8 +7,9 @@ import type {
 } from '@/api/types';
 
 // Community portraits over the monograms of the Authors and Narrators screens
-// and the Books list's person header (capability person_portraits). The style order is fixed: the player's
-// default first (painted), and the console has no setting of its own.
+// and the Books list's person header (capability person_portraits). The style
+// order is fixed: the player's default first (painted), and the console has no
+// setting of its own.
 
 /** The order a person's portrait styles are tried in. */
 const PORTRAIT_ORDER: readonly PortraitStyle[] = ['painted', 'engraved', 'flat'];
@@ -21,7 +22,7 @@ export type PortraitIndex = ReadonlyMap<string, PersonPortraits>;
  * the people aggregates and /people/portraits split credits with names.Split),
  * and the role matters: a narrator's face never shows on a same-named author.
  */
-const portraitKey = (name: string, role: PersonField) => `${role}\0${name}`;
+export const portraitKey = (name: string, role: PersonField) => `${role}\0${name}`;
 
 export function indexPortraits(res: PersonPortraitsResponse): PortraitIndex {
   return new Map(res.people.map((p) => [portraitKey(p.name, p.role), p]));

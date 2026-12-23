@@ -5,7 +5,14 @@ import { setToken } from '@/api/token';
 import type { PersonProfile } from '@/api/types';
 import { mockFetch, type MockReply, type MockRoute } from '@/test/fetch-mock';
 import { serverInfo } from '@/test/fixtures';
-import { authors, books, facets, narrators } from '@/test/library-fixtures';
+import {
+  authors,
+  books,
+  facets,
+  narrators,
+  portraitImage,
+  portraitSrc,
+} from '@/test/library-fixtures';
 import { renderApp } from '@/test/render-app';
 import { signedInRoutes } from '@/test/routes';
 import { HOLD_LIST_MS } from './use-person-about';
@@ -17,7 +24,7 @@ const wells: PersonProfile = {
   person_id: 'p-wells',
   name: 'Martha Wells',
   role: 'author',
-  description: 'Martha Wells writes the <b>Murderbot</b> books.\n\nShe lives in Texas.',
+  description: 'Martha Wells writes the <b>Murderbot</b> books. She lives in Texas.',
   portraits: { painted: 'aaaa0001' },
 };
 const free: PersonProfile = {
@@ -27,7 +34,7 @@ const free: PersonProfile = {
   description: 'Kevin R. Free is an actor.',
 };
 const notFound: MockReply = { status: 404, body: { error: 'no such person' } };
-const PORTRAIT = `data:image/jpeg;base64,${btoa('img')}`;
+const PORTRAIT = portraitSrc('painted');
 
 const withCapabilities = (over: Partial<typeof serverInfo.capabilities>) => ({
   ...serverInfo,
@@ -46,10 +53,7 @@ function routes(profile: MockRoute, over: Record<string, MockRoute> = {}) {
       body: { people: [{ ...wells, description: undefined }] },
     },
     'GET /people/profile': profile,
-    'GET /meta/portrait': {
-      raw: new TextEncoder().encode('img'),
-      headers: { 'Content-Type': 'image/jpeg' },
-    },
+    'GET /meta/portrait': portraitImage,
     ...over,
   });
 }

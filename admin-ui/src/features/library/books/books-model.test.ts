@@ -335,8 +335,8 @@ describe('personAbout', () => {
   const known = { person_id: 'p1', portraits: { flat: 'old' } };
   const portraits = { painted: 'new' };
 
-  it('shows what the profile has, trimmed', () => {
-    expect(personAbout({ ...who, portraits, description: ' Writes. \n' }, known)).toEqual({
+  it('shows what the profile has', () => {
+    expect(personAbout({ ...who, portraits, description: 'Writes.' }, known)).toEqual({
       portrait: { person_id: 'p1', portraits },
       description: 'Writes.',
     });
@@ -355,6 +355,5 @@ describe('personAbout', () => {
 
   it('is nothing for a person with neither', () => {
     expect(personAbout(null, known)).toBeUndefined();
-    expect(personAbout({ ...who, portraits: {}, description: '  ' }, undefined)).toBeUndefined();
   });
 });

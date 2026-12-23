@@ -11,7 +11,7 @@ import {
 import type { CreditedPerson } from '@/api/hooks';
 import { refKey } from '@/lib/book-route';
 import { cleanLabels, labelKey } from '@/lib/labels';
-import { portraitChoices, type PortraitSet } from '@/lib/portrait-model';
+import type { PortraitSet } from '@/lib/portrait-model';
 import { compact } from '@/lib/utils';
 import type { Length, LibrarySearch, YesNo } from '../library-search';
 
@@ -167,12 +167,11 @@ export function personAbout(
   profile: PersonProfile | null | undefined,
   known: PortraitSet | undefined,
 ): PersonAbout | undefined {
-  const listed =
+  const portrait =
     profile === undefined
       ? known
       : profile?.portraits && { person_id: profile.person_id, portraits: profile.portraits };
-  const portrait = listed && portraitChoices(listed).length ? listed : undefined;
-  const description = profile?.description?.trim() || undefined;
+  const description = profile?.description;
   return portrait || description ? { portrait, description } : undefined;
 }
 

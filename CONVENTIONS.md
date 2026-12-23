@@ -1170,7 +1170,10 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   the session header, into a data: URL (the console puts no token in a URL and its CSP has no `blob:`), the
   smallest size at least the circle times `devicePixelRatio`, abandoned on unmount; a failed style moves to the
   next, and when none loads but one failed only for now (offline, a 5xx or 429, not a 4xx) the look is an error,
-  asked again on the next mount or focus, never kept as "no portrait" for its hour.
+  asked again on the next mount or focus, never kept as "no portrait" for its hour. The Books list filtered to
+  exactly one author or narrator opens with that person's portrait, name, role and description (`PersonHeader`,
+  `usePersonAbout`: `/people/profile`, asked only while `person_descriptions` is on; the books wait for it at most
+  `HOLD_LIST_MS`, a second; no header for a person with neither).
 - **Unknown ASIN report (LibraForge C3, `internal/coverage`, `catalog/coverage.go`, `meta/report.go`, `0068`)**:
   an opt-in daily job sends the metadata service the Audible ASINs of this server's books the community
   database doesn't know, so its lane can import them. **Setting** `metadata.report_unknown` (default false,
