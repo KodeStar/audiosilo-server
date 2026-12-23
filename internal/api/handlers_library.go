@@ -949,9 +949,10 @@ func (a *API) handleChapters(w http.ResponseWriter, r *http.Request) {
 		"codec":           book.Codec,
 		"direct_playable": a.directPlayable(book),
 	}
-	// Additive: present only when the chapters are a community list fitted onto
-	// the audio ("community") or the ones the Bridge found in the narration
-	// ("generated"), so the player can say where they came from.
+	// Additive: present only when the chapters have a source to name
+	// (catalog.Book.ChaptersSource: "community", "generated", "edited", or an
+	// episode's "id3_chap", "podcast_chapters", "show_notes"), so the player can
+	// say where they came from.
 	if book.ChaptersSource != "" {
 		out["chapters_source"] = book.ChaptersSource
 	}

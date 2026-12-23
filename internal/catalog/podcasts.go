@@ -103,8 +103,6 @@ type PodcastEpisodePage struct {
 }
 
 // PodcastFile is a presence observation from one directory listing, never a probe.
-// Chapters is the episode's chapter attachment, its From one of
-// PodcastChapterSource's (the library reads no other).
 type PodcastFile struct {
 	Size     int64
 	MTime    int64
@@ -113,15 +111,16 @@ type PodcastFile struct {
 }
 
 // Where the Bridge found an episode's chapters: its chapters.json's "from",
-// stored as is in books.chapters_source and answered as chapters_source
-// (bridge#186; CONVENTIONS.md Podcasts).
+// stored as is in books.chapters_source beside the ChaptersFrom* of books
+// (communitychapters.go) and answered as chapters_source (bridge#186;
+// CONVENTIONS.md Podcasts).
 const (
-	// PodcastChaptersID3 is the file's own ID3 CHAP frames.
-	PodcastChaptersID3 = "id3_chap"
-	// PodcastChaptersFeed is the feed's <podcast:chapters> JSON.
-	PodcastChaptersFeed = "podcast_chapters"
-	// PodcastChaptersShowNotes is the timestamps in the episode's show notes.
-	PodcastChaptersShowNotes = "show_notes"
+	// ChaptersFromID3Chap is the episode file's own ID3 CHAP frames.
+	ChaptersFromID3Chap = "id3_chap"
+	// ChaptersFromPodcastChapters is the feed's <podcast:chapters> JSON.
+	ChaptersFromPodcastChapters = "podcast_chapters"
+	// ChaptersFromShowNotes is the timestamps in the episode's show notes.
+	ChaptersFromShowNotes = "show_notes"
 )
 
 // PodcastChapterSource reports whether from is a source an episode's chapter
@@ -129,7 +128,7 @@ const (
 // the episode keeps its one whole-file chapter.
 func PodcastChapterSource(from string) bool {
 	switch from {
-	case PodcastChaptersID3, PodcastChaptersFeed, PodcastChaptersShowNotes:
+	case ChaptersFromID3Chap, ChaptersFromPodcastChapters, ChaptersFromShowNotes:
 		return true
 	}
 	return false
