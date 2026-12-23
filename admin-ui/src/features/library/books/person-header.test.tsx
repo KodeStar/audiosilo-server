@@ -197,6 +197,24 @@ describe('the books under a person header', () => {
     expect(header('Martha Wells')).toBeInTheDocument();
   });
 
+  it('stay while a profile that failed is asked for again', async () => {
+    const again = later();
+    let asked = 0;
+    mockFetch(
+      routes(() => (++asked === 1 ? { status: 500, body: { error: 'boom' } } : again.route())),
+    );
+    const { queryClient } = renderApp(WELLS);
+    await waitFor(() => expect(list()).toBeInTheDocument());
+    const shown = list();
+    // A focus, or a book edit anywhere, asks again.
+    act(() => void queryClient.invalidateQueries({ queryKey: keys.books }));
+    await waitFor(() => expect(asked).toBe(2));
+    expect(list()).toBe(shown);
+    await act(async () => again.answer({ body: wells }));
+    await waitFor(() => expect(header('Martha Wells')).toBeInTheDocument());
+    expect(list()).toBe(shown);
+  });
+
   it('show anyway once it takes too long', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const profile = later();

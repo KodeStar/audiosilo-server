@@ -986,8 +986,10 @@ export interface CreditedPerson {
 /**
  * A credited person's description and portraits, while the server offers them
  * (capability person_descriptions): `profile` is null when the community has
- * neither, undefined while not known (`pending`, or the look failed). Fresh for
- * an hour and asked again after a book edit, like the portraits; a failure is
+ * neither, undefined while not known (`pending`, or the look failed). `pending`
+ * is the wait for the first answer alone: a look that failed is asked again on a
+ * focus or after a book edit, and what already shows doesn't wait for that. Fresh
+ * for an hour and asked again after a book edit, like the portraits; a failure is
  * not retried in place, as nothing on the page depends on it. A profile already
  * held is not used once the capability goes false.
  */
@@ -1013,7 +1015,8 @@ export function usePersonProfile(person: CreditedPerson | undefined): {
   return {
     on,
     profile: on && person ? q.data : undefined,
-    pending: !!person && (on ? q.isPending : server.isPending),
+    // Not isPending: a failed look asked again is pending a second time.
+    pending: !!person && !(on ? q.isFetched : server.isFetched),
   };
 }
 
