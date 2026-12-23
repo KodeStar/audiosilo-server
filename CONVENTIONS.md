@@ -1146,8 +1146,9 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   (`catalog.ScopedPersonProfile`), a route of its own so the list, which a player reads whole, carries no text.
   The name is matched by `names.MatchKey` and answered as the caller's books spell it; 400 without a name or with
   another role; one `no such person` 404, with no ETag, when the name links to nobody in the role, when no book the
-  caller can see credits it in that role (so it never tells a hidden name from an unknown one), or when the person
-  has neither. Cached and revalidated as the list is (`peopleRead`). In mirror mode a description comes from the
+  caller can see credits it in that role (so it never tells a hidden name from an unknown one, nor by the time it
+  takes: the caller's credits are read before the link), or when the person has neither. Cached and revalidated
+  as the list is (`peopleRead`). In mirror mode a description comes from the
   pinned audiosilo-meta's `pkg/query`, so one whose `people/{id}` leaves it out gives none. **`GET
   /meta/portrait?person=&style=&size=96|160|320|640[&v=]`** (media auth: `?token=` works; `v` is the player's
   cache key, not read): serves only the URL `meta_person_portraits` holds for a *linked* person and that style,

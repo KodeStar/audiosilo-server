@@ -302,8 +302,9 @@ func scopedCredits(ctx context.Context, tx *sql.Tx, scopes []Scope, role string)
 		return nil, ErrNotFound
 	}
 	filter, args := scopesFilterSQL("library_id", "rel_path", scopes)
-	// The > '' term (no empty credit names anyone) lets it read the column's
-	// covering index (idx_books_author; idx_books_narrator, a partial one).
+	// The > '' term (no empty credit names anyone) lets it search the column's
+	// index (idx_books_author; idx_books_narrator, a partial one), which covers a
+	// whole-library grant; a grant of paths reads each row's rel_path too.
 	return queryRows(ctx, tx, func(r *sql.Rows, credit *string) error { return r.Scan(credit) },
 		`SELECT DISTINCT `+role+` FROM books WHERE `+role+` > '' AND `+bookLibraryIDs+` AND `+filter, args...)
 }
@@ -382,6 +383,11 @@ type PersonProfile struct {
 // caller can't tell a name only a book outside their access carries from one the
 // catalogue doesn't know. So too for a person with neither a portrait nor a
 // description.
+//
+// The caller's credits are read before the link is, and the link only for a name
+// they hold: looked up first, a hidden name's link would cost the credits' read
+// (milliseconds in a large library) that an unknown name is spared, and so give
+// it away by the time its 404 takes.
 func (c *Catalog) ScopedPersonProfile(ctx context.Context, scopes []Scope, name, role string) (PersonProfile, error) {
 	// Not nameMatchKey: its memo is for the library's credits, never a request's text.
 	key := names.MatchKey(name)
@@ -390,45 +396,45 @@ func (c *Catalog) ScopedPersonProfile(ctx context.Context, scopes []Scope, name,
 	}
 	var out PersonProfile
 	err := c.db.WithReadTx(ctx, func(tx *sql.Tx) error {
-		p := &out.Portraits
-		err := tx.QueryRowContext(ctx, `SELECT l.person_id, m.flat, m.painted, m.engraved, m.description
-			FROM person_links l JOIN meta_person_portraits m ON m.person_id = l.person_id
-			WHERE l.name_key = ? AND l.role = ?`, key, role).
-			Scan(&out.PersonID, &p.Flat, &p.Painted, &p.Engraved, &out.Description)
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrNotFound
-		}
-		if err != nil {
-			return err
-		}
-		if p.Empty() && out.Description == "" {
-			return ErrNotFound // whoever sees them, so the credits needn't be read
-		}
 		credits, err := scopedCredits(ctx, tx, scopes, role)
 		if err != nil {
 			return err
 		}
-		for _, credit := range credits {
-			for _, n := range creditNames(credit) {
-				if nameMatchKey(n) != key {
-					continue
-				}
-				if n == name {
-					out.Name = n
-					return nil
-				}
-				if out.Name == "" || n < out.Name {
-					out.Name = n
-				}
-			}
-		}
-		if out.Name == "" {
+		if out.Name = creditedSpelling(credits, name, key); out.Name == "" {
 			return ErrNotFound
 		}
-		return nil
+		p := &out.Portraits
+		err = tx.QueryRowContext(ctx, `SELECT l.person_id, m.flat, m.painted, m.engraved, m.description
+			FROM person_links l JOIN meta_person_portraits m ON m.person_id = l.person_id
+			WHERE l.name_key = ? AND l.role = ?`, key, role).
+			Scan(&out.PersonID, &p.Flat, &p.Painted, &p.Engraved, &out.Description)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && p.Empty() && out.Description == "") {
+			return ErrNotFound
+		}
+		return err
 	})
 	if err != nil {
 		return PersonProfile{}, err
 	}
 	return out, nil
+}
+
+// creditedSpelling is the name in credits whose nameMatchKey is key: name itself
+// when one of them spells it so, else the first by order, "" when none has it.
+func creditedSpelling(credits []string, name, key string) string {
+	found := ""
+	for _, credit := range credits {
+		for _, n := range creditNames(credit) {
+			if nameMatchKey(n) != key {
+				continue
+			}
+			if n == name {
+				return n
+			}
+			if found == "" || n < found {
+				found = n
+			}
+		}
+	}
+	return found
 }
