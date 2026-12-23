@@ -32,8 +32,8 @@ func flatOnly(url string) catalog.PersonFacts {
 // Weir/Project Hail Mary" (Andy Weir, read by Ray Porter), "Hidden/Secret"
 // (Secret Person) and "Ray Porter/Memoir" (by another Ray Porter, an author, read
 // by nobody), each name linked in its role to its person with a flat portrait
-// (Andy Weir's painted too, and a description; Ray Porter as a narrator alone), and a user granted
-// the Andy Weir folder alone.
+// (Andy Weir's painted too, and a description; Ray Porter as a narrator alone),
+// and a user granted the Andy Weir folder alone.
 // fetches counts the portrait fetches (served locally as a small JPEG).
 type portraitEnv struct {
 	*testEnv

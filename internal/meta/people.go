@@ -95,8 +95,8 @@ const maxPersonDescription = 4000
 // a portrait of its own style (PortraitVersion), none for a person the catalogue
 // lists none for, or an artifact older than schema 15; the description, text the
 // server did not write, cleaned onto one line (the catalogue's are one paragraph)
-// and bounded (textclean.Line, maxPersonDescription). ErrNotFound for an unknown person. A Pacer in ctx
-// paces it.
+// and bounded (textclean.Line, maxPersonDescription). ErrNotFound for an unknown
+// person. A Pacer in ctx paces it.
 func (s *Service) Person(ctx context.Context, id string) (PersonFacts, error) {
 	id = strings.TrimSpace(id)
 	if id == "" {

@@ -22,9 +22,10 @@
 //
 // Writes that change a link, a portrait or a description move the content
 // generation, so the player's list (and its ETag) follows; a run that finds what
-// it already held leaves the caches warm. The community metadata is asked through a Pacer, so a
-// run never bursts at the remote service (in mirror mode the local copy answers
-// and the pacer takes no slot). Metadata off makes no call at all.
+// it already held leaves the caches warm. The community metadata is asked
+// through a Pacer, so a run never bursts at the remote service (in mirror mode
+// the local copy answers and the pacer takes no slot). Metadata off makes no call
+// at all.
 package metapeople
 
 import (

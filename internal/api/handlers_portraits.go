@@ -97,9 +97,9 @@ func peopleETag(gen uint64, key [32]byte, gzip bool) string {
 // person_id, portraits: {flat?, painted?, engraved?}}]}, the names in the Author
 // and Narrator credits of the books the caller can see that link, in that
 // credit's role, to a community person with a portrait, by name and then role
-// (catalog.ScopedPersonPortraits). An ETag of
-// the content generation (this process's) and the caller's scopes makes a repeat
-// a 304 until a link, a portrait, a description or a book changes (peopleETag).
+// (catalog.ScopedPersonPortraits). An ETag of the content generation (this
+// process's) and the caller's scopes makes a repeat a 304 until a link, a
+// portrait, a description or a book changes (peopleETag).
 // A person with only a description isn't listed (GET /people/profile has them).
 // 404 while metadata is off (the capability is false then).
 func (a *API) handlePersonPortraits(w http.ResponseWriter, r *http.Request) {
