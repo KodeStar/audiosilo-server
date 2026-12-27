@@ -460,8 +460,9 @@ func (c *Catalog) SyncListening(ctx context.Context, b SyncBatch) (*SyncAnswer, 
 			// Files read a little shorter move a place by no more than the length
 			// is off. One moved further is in a file whose name holds other audio
 			// now (an intro added, every file after it renumbered): its place would
-			// be a whole file away.
-			if drifted && (math.Abs(p.from-ev.FromPos) > slack || math.Abs(p.to-ev.ToPos) > slack) {
+			// be a whole file away. An unsized file's clamp moves nothing.
+			if drifted && (math.Abs(reached(p.from, fromUnsized, ev.FromFilePos)-ev.FromPos) > slack ||
+				math.Abs(reached(p.to, toUnsized, ev.ToFilePos)-ev.ToPos) > slack) {
 				reject(reasonDurationMismatch)
 				continue
 			}
@@ -482,9 +483,9 @@ func (c *Catalog) SyncListening(ctx context.Context, b SyncBatch) (*SyncAnswer, 
 			if toUnsized != nil {
 				from := p.from
 				if fromUnsized == toUnsized {
-					from = fromUnsized.Offset + *ev.FromFilePos
+					from = reached(p.from, fromUnsized, ev.FromFilePos)
 				}
-				p.played = toUnsized.Offset + *ev.ToFilePos - from
+				p.played = reached(p.to, toUnsized, ev.ToFilePos) - from
 			}
 		}
 		seen[ev.ID] = true
@@ -628,6 +629,15 @@ func remapEnd(book *SyncBook, whole float64, file *string, pos *float64) (place 
 		return math.Min(f.Offset+*pos, end), &book.Files[i]
 	}
 	return whole, nil
+}
+
+// reached is where a remapped end (remapEnd's place and unsized) got to: the
+// place, or in an unsized file the seconds pos in it, which the clamp hides.
+func reached(place float64, unsized *SyncFile, pos *float64) float64 {
+	if unsized == nil {
+		return place
+	}
+	return unsized.Offset + *pos
 }
 
 // syncRun is one batch's transaction.

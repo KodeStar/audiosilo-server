@@ -630,6 +630,65 @@ func TestSyncFingerprintRenumberedFiles(t *testing.T) {
 	}
 }
 
+// Past 10 s an end in a file the index holds at length 0 is judged by the place
+// it was at, not by its clamp to the next file's start (server#720): the file
+// did not move, however many seconds were played in it.
+func TestSyncFingerprintUnsizedFile(t *testing.T) {
+	t.Parallel()
+	const n, unsized, fileLen, drift = 200, 100, 300.0, 0.1
+	name := func(i int) string { return fmt.Sprintf("Author/Book/%03d.mp3", i) }
+	// indexed (re)indexes the book with each sized file length long, and returns
+	// the unsized file's start and the book's length.
+	indexed := func(t *testing.T, f *syncFixture, length float64) (start, total float64) {
+		t.Helper()
+		files := make([]SyncFile, n)
+		for i := range files {
+			files[i] = SyncFile{Path: name(i + 1), Duration: length}
+		}
+		files[unsized-1].Duration = 0
+		f.upsertSized(t, (n-1)*length, files...)
+		return (unsized - 1) * length, (n - 1) * length
+	}
+	for _, tc := range []struct {
+		name             string
+		fromFile, toFile int
+		from, to         float64 // the seconds in them
+		listened         float64
+	}{
+		{"both ends", unsized, unsized, 100, 200, 100},
+		{"the end", unsized - 1, unsized, 250, 200, 250 - drift},
+		{"the start", unsized, unsized + 1, 200, 60, 60},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newSyncFixture(t)
+			start, length := indexed(t, f, fileLen)
+			// at is a file place on the download's timeline.
+			at := func(file int, pos float64) float64 {
+				if file < unsized {
+					return start - fileLen + pos
+				}
+				return start + pos // the unsized file, and the one after it, start here
+			}
+			ev := f.inFile("resume", length, base(0),
+				name(tc.fromFile), tc.from, at(tc.fromFile, tc.from), name(tc.toFile), tc.to, at(tc.toFile, tc.to))
+			ev.StartedAt = f.clock.Add(-10 * time.Minute).Format(time.RFC3339Nano)
+			now, _ := indexed(t, f, fileLen-drift)
+			wantResult(t, f.syncOne(t, "phone", ev), statusApplied, "")
+			want := now
+			if tc.toFile > unsized {
+				want += tc.to
+			}
+			if p := f.progress(t); p == nil || !near(p.Position, want) {
+				t.Fatalf("place %+v, want %v", p, want)
+			}
+			if got := f.listenedSum(t); !near(got, tc.listened) {
+				t.Fatalf("listened %v, want %v", got, tc.listened)
+			}
+		})
+	}
+}
+
 // upsertSized (re)indexes the fixture's book at length total with these files
 // (path and length, in order), for places in a file of length 0.
 func (f *syncFixture) upsertSized(t *testing.T, total float64, files ...SyncFile) {
