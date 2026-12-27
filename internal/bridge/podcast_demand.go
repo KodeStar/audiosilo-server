@@ -158,7 +158,7 @@ var fetchMessages = map[string]string{
 	"gone":                 "The episode is no longer available.",
 	"too_large":            "The episode exceeds the size limit.",
 	"episode_not_found":    "Episode not found.",
-	"enclosure_missing":    "The episode has no available enclosure.",
+	"enclosure_missing":    "The feed no longer has this episode's audio.",
 	"invalid_audio":        "The enclosure is not supported audio.",
 	"probe_unavailable":    "The audio probe is unavailable.",
 	"unsupported_encoding": "The enclosure uses an unsupported encoding.",
