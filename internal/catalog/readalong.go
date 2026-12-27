@@ -27,10 +27,22 @@ const (
 	ReasonAudioChanged = "audio_changed"
 )
 
-// readalongDurationSlack is how far a file's length may differ from the one
-// the map was made with before the map is stale: ffprobe's lengths of one file
-// agree far closer than this, and a trimmed second is far beyond it.
-const readalongDurationSlack = 0.05
+// How far the audio's lengths may differ from the ones a map was made with (the
+// index's then) before the map is stale. One unchanged MP3 is read shorter
+// since FFmpeg 8 (metadata's ffRules): its length leaves out the LAME header's
+// encoder delay and padding, up to about 2500 samples (0.05 s at 44.1 kHz,
+// 0.11 s at 22.05 kHz; server#775).
+const (
+	// readalongDurationSlack is for one file: past what the padding explains
+	// at 11.025 kHz and up, and far under a trimmed second.
+	readalongDurationSlack = 0.25
+	// readalongDriftSlack is for the book, its files' differences added up. A
+	// map's times are whole-book seconds on the lengths it was made with and
+	// the player plays them on the index's, so each file's difference moves
+	// every sentence after it: past this, well under a spoken sentence, a book
+	// of many files highlights the wrong one too often to be called ready.
+	readalongDriftSlack = 2.0
+)
 
 // Readalong is a book's read-along map on the wire (Book.readalong: GET
 // /libraries/{id}/item and the console's book page only, never a list row;
@@ -47,8 +59,8 @@ type Readalong struct {
 // sha256 is ebookSHA256 and whose audio files (book-relative, BookAudioFiles)
 // are files: stale (ebook_changed) when the map was made from another ebook,
 // stale (audio_changed) when its audio files aren't the book's (another count,
-// another set of paths, or a length off by more than readalongDurationSlack),
-// else ready. nil for no map. The caller leaves a book with no ebook out
+// another set of paths, or lengths off by more than readalongDurationSlack in a
+// file or readalongDriftSlack over the book), else ready. nil for no map. The caller leaves a book with no ebook out
 // before asking (no block at all).
 func ReadalongState(head *metadata.ReadalongHead, ebookSHA256 string, files []metadata.ReadalongFile) *Readalong {
 	if head == nil {
@@ -65,7 +77,8 @@ func ReadalongState(head *metadata.ReadalongHead, ebookSHA256 string, files []me
 }
 
 // sameAudio reports whether a map's audio files are a book's: as many, the
-// same paths as a set (each once), each length within readalongDurationSlack.
+// same paths as a set (each once), each length within readalongDurationSlack
+// and the differences together within readalongDriftSlack.
 func sameAudio(mapped, book []metadata.ReadalongFile) bool {
 	if len(mapped) != len(book) {
 		return false
@@ -77,15 +90,18 @@ func sameAudio(mapped, book []metadata.ReadalongFile) bool {
 	if len(lengths) != len(book) {
 		return false
 	}
+	drift := 0.0
 	for _, f := range mapped {
 		// Each matched path leaves the set, so a map naming one twice misses.
 		d, ok := lengths[f.Path]
-		if !ok || !(math.Abs(d-f.Duration) <= readalongDurationSlack) {
+		off := math.Abs(d - f.Duration)
+		if !ok || !(off <= readalongDurationSlack) {
 			return false
 		}
+		drift += off
 		delete(lengths, f.Path)
 	}
-	return true
+	return drift <= readalongDriftSlack
 }
 
 // BookAudioFiles is a book's audio files as a read-along map names them: each

@@ -2,6 +2,8 @@ package catalog
 
 import (
 	"encoding/json"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -21,7 +23,7 @@ func testHead(files ...metadata.ReadalongFile) *metadata.ReadalongHead {
 }
 
 // TestReadalongState: ready only for the ebook the map was made from and the
-// same audio (count, paths as a set, each length within 0.05 s); the ebook is
+// same audio (count, paths as a set, each length within 0.25 s); the ebook is
 // checked first.
 func TestReadalongState(t *testing.T) {
 	t.Parallel()
@@ -39,9 +41,9 @@ func TestReadalongState(t *testing.T) {
 		{"same", shaA, []metadata.ReadalongFile{f("01.mp3", 100), f("02.mp3", 200)}, ready},
 		{"another order", shaA, []metadata.ReadalongFile{f("02.mp3", 200), f("01.mp3", 100)}, ready},
 		{"the digest in capitals", strings.ToUpper(shaA), []metadata.ReadalongFile{f("01.mp3", 100), f("02.mp3", 200)}, ready},
-		{"within the slack", shaA, []metadata.ReadalongFile{f("01.mp3", 100.05), f("02.mp3", 199.96)}, ready},
-		{"a length off", shaA, []metadata.ReadalongFile{f("01.mp3", 99), f("02.mp3", 200)}, audio},
-		{"just past the slack", shaA, []metadata.ReadalongFile{f("01.mp3", 100.051), f("02.mp3", 200)}, audio},
+		{"within the slack", shaA, []metadata.ReadalongFile{f("01.mp3", 100.25), f("02.mp3", 199.75)}, ready},
+		{"a second trimmed", shaA, []metadata.ReadalongFile{f("01.mp3", 99), f("02.mp3", 200)}, audio},
+		{"just past the slack", shaA, []metadata.ReadalongFile{f("01.mp3", 100.251), f("02.mp3", 200)}, audio},
 		{"a file gone", shaA, []metadata.ReadalongFile{f("01.mp3", 100)}, audio},
 		{"a file added", shaA, []metadata.ReadalongFile{f("01.mp3", 100), f("02.mp3", 200), f("03.mp3", 1)}, audio},
 		{"a file renamed", shaA, []metadata.ReadalongFile{f("01.mp3", 100), f("2.mp3", 200)}, audio},
@@ -62,6 +64,42 @@ func TestReadalongState(t *testing.T) {
 	}
 	if ReadalongState(nil, shaA, nil) != nil {
 		t.Error("no map: want no state")
+	}
+}
+
+// TestReadalongStateAcrossProbes (server#775): a map made on the lengths FFmpeg 7
+// reads of a book's MP3s stays ready on the ones FFmpeg 8 reads of the same
+// files, without the encoder's delay and padding; a second trimmed from one of
+// them, or differences that add up to more than 2 s over a book of many files
+// (its map's times are whole-book seconds), are other audio.
+func TestReadalongStateAcrossProbes(t *testing.T) {
+	t.Parallel()
+	book := func(lengths ...float64) []metadata.ReadalongFile {
+		out := make([]metadata.ReadalongFile, len(lengths))
+		for i, d := range lengths {
+			out[i] = metadata.ReadalongFile{Path: fmt.Sprintf("%03d.mp3", i+1), Duration: d}
+		}
+		return out
+	}
+	same := func(n int, d float64) []metadata.ReadalongFile { return book(slices.Repeat([]float64{d}, n)...) }
+	// The Call of the Wild's three files (22.05 kHz, LAME 3.98): what ffprobe
+	// 7.1 reads, rounded as a map holds it, and 8.1 and 9.1.
+	wild := book(1507.03, 1361.293, 2066.051)
+	cases := []struct {
+		name         string
+		mapped, book []metadata.ReadalongFile
+		want         string
+	}{
+		{"FFmpeg 7's lengths, then 8's", wild, book(1506.977732, 1361.180952, 2065.966077), ReadalongReady},
+		{"FFmpeg 8's lengths, then 7's", book(1506.978, 1361.181, 2065.966), book(1507.030204, 1361.293061, 2066.050612), ReadalongReady},
+		{"a second trimmed as well", wild, book(1506.977732, 1360.180952, 2065.966077), ReadalongStale},
+		{"many short files, 2 s in all", same(16, 60.125), same(16, 60), ReadalongReady},
+		{"many short files, past 2 s", same(17, 60.125), same(17, 60), ReadalongStale},
+	}
+	for _, tc := range cases {
+		if st := ReadalongState(testHead(tc.mapped...), shaA, tc.book); st.State != tc.want {
+			t.Errorf("%s: %+v, want %s", tc.name, st, tc.want)
+		}
 	}
 }
 
