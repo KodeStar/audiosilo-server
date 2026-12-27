@@ -2771,8 +2771,9 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   shorter than 7 (no encoder delay or padding: about 0.044 s at 44.1 kHz, 0.05 to 0.12 s at 22.05 kHz and
   below), so an index made again (2.7.0 re-reads every MP3 book once, `duration_rev`) may differ that much
   (server#775). The differences are added up as a map's times are whole-book seconds, so each file's moves
-  the sentences after it; the 0.05 s a file keep a map of a book of many files, whose padding alone passes
-  2 s. A map is not a generated part (`Book.generated` stays the same).
+  the sentences after it; the 0.05 s a file keep a map of a book of many files at 44.1 kHz, whose
+  padding alone passes 2 s (at 22.05 kHz and below it can pass both limits from about 25 files on: stale, as
+  before). A map is not a generated part (`Book.generated` stays the same).
   bridge.json's `description.generated_at` is read as `AttachmentProvenance.DescriptionAt` (the rest of
   that object is the Bridge's; an object of another shape costs only that time, never the file). The discovery walk lists each `.audiosilo` folder
   ONCE (never walks into it; no audio lives there), and a book's signature (`books.attachments_sig`:

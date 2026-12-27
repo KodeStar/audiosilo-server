@@ -69,8 +69,9 @@ func TestReadalongState(t *testing.T) {
 
 // TestReadalongStateAcrossProbes (server#775): a map made on the lengths FFmpeg 7
 // reads of a book's MP3s stays ready on the ones FFmpeg 8 reads of the same
-// files, without the encoder's delay and padding, however many files the book
-// has; a trimmed second, or differences past the book's slack, are other audio.
+// files, without the encoder's delay and padding, at 44.1 kHz however many files
+// the book has; a trimmed second, or differences past the book's slack, are
+// other audio.
 func TestReadalongStateAcrossProbes(t *testing.T) {
 	t.Parallel()
 	book := func(lengths ...float64) []metadata.ReadalongFile {
