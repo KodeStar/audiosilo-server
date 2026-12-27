@@ -578,10 +578,10 @@ func TestSyncFingerprintManyFiles(t *testing.T) {
 			}
 			wantResult(t, res, statusApplied, "")
 			want := now[len(now)-1].Offset + 150
-			if p := f.progress(t); p == nil || math.Abs(p.Position-want) > 1e-6 {
+			if p := f.progress(t); p == nil || !near(p.Position, want) {
 				t.Fatalf("place %+v, want %v", p, want)
 			}
-			if got := f.listenedSum(t); math.Abs(got-100) > 1e-6 {
+			if got := f.listenedSum(t); !near(got, 100) {
 				t.Fatalf("listened %v, want 100", got)
 			}
 		})
