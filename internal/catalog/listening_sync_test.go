@@ -588,6 +588,48 @@ func TestSyncFingerprintManyFiles(t *testing.T) {
 	}
 }
 
+// A book of many files whose length is off by more than 10 s but within its
+// files' allowance is refused where a file's name holds other audio now: with
+// an intro added and every file after it renumbered, the place is a whole file
+// away from the one the device sent. Either end is enough, and within 10 s the
+// file place is trusted as before (an older file order, fe#188).
+func TestSyncFingerprintRenumberedFiles(t *testing.T) {
+	t.Parallel()
+	const n, fileLen = 400, 300.0
+	name := func(i int) string { return fmt.Sprintf("Author/Book/%03d.mp3", i) }
+	for _, tc := range []struct {
+		name     string
+		intro    float64
+		from, to int // the files the span starts and ends in, as downloaded
+		applied  bool
+	}{
+		{"40 s intro", 40, 200, 200, false},
+		{"40 s intro, only the end moved", 40, 1, 2, false},
+		{"8 s intro", 8, 200, 200, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newSyncFixture(t)
+			files := []SyncFile{{Path: name(1), Duration: tc.intro}}
+			for i := 1; i <= n; i++ {
+				files = append(files, SyncFile{Path: name(i + 1), Duration: fileLen})
+			}
+			f.upsertSized(t, n*fileLen+tc.intro, files...)
+			at := func(file int, pos float64) float64 { return float64(file-1)*fileLen + pos }
+			res := f.syncOne(t, "phone", f.inFile("resume", n*fileLen, base(0),
+				name(tc.from), 5, at(tc.from, 5), name(tc.to), 200, at(tc.to, 200)))
+			if tc.applied {
+				wantResult(t, res, statusApplied, "")
+				return
+			}
+			wantResult(t, res, statusRejected, reasonDurationMismatch)
+			if p := f.progress(t); p != nil || f.listenedSum(t) != 0 {
+				t.Fatalf("a refused listen stored: %+v", p)
+			}
+		})
+	}
+}
+
 // upsertSized (re)indexes the fixture's book at length total with these files
 // (path and length, in order), for places in a file of length 0.
 func (f *syncFixture) upsertSized(t *testing.T, total float64, files ...SyncFile) {

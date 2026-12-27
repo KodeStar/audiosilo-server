@@ -93,7 +93,7 @@ const (
 	maxSpan = 24 * time.Hour
 	// fingerprintTolerance: a device's book length further than this from the
 	// indexed book's is another edition (duration_mismatch); a book of many
-	// files allows more (fingerprintSlack).
+	// files allows more (fingerprintSlack), where its places agree too.
 	fingerprintTolerance = 10.0
 	// resumeBehindSlack: a resume or continue span ending this far before the
 	// stored place is not applied (resume_behind).
@@ -442,15 +442,29 @@ func (c *Catalog) SyncListening(ctx context.Context, b SyncBatch) (*SyncAnswer, 
 			reject(reasonTooOld)
 			continue
 		}
-		if book := target.Book; target.Exact && book != nil && ev.Duration > 0 && book.Duration > 0 &&
-			math.Abs(ev.Duration-book.Duration) > fingerprintSlack(book) {
-			reject(reasonDurationMismatch)
-			continue
+		// drifted: the length is off by more than fingerprintTolerance, within the
+		// slack a book of many files has (its places are checked too, below).
+		slack, drifted := 0.0, false
+		if book := target.Book; target.Exact && book != nil && ev.Duration > 0 && book.Duration > 0 {
+			off := math.Abs(ev.Duration - book.Duration)
+			slack, drifted = fingerprintSlack(book), off > fingerprintTolerance
+			if off > slack {
+				reject(reasonDurationMismatch)
+				continue
+			}
 		}
 		if ev.Kind == EventListen {
 			var fromUnsized, toUnsized *SyncFile
 			p.from, fromUnsized = remapEnd(target.Book, ev.FromPos, ev.FromFile, ev.FromFilePos)
 			p.to, toUnsized = remapEnd(target.Book, ev.ToPos, ev.ToFile, ev.ToFilePos)
+			// Files read a little shorter move a place by no more than the length
+			// is off. One moved further is in a file whose name holds other audio
+			// now (an intro added, every file after it renumbered): its place would
+			// be a whole file away.
+			if drifted && (math.Abs(p.from-ev.FromPos) > slack || math.Abs(p.to-ev.ToPos) > slack) {
+				reject(reasonDurationMismatch)
+				continue
+			}
 			// An Audible place past the book's end: far past it, the title is
 			// matched to another book; just past it, it is the end.
 			if book := target.Book; b.FurthestOnly && book != nil && book.Duration > 0 && p.to > book.Duration {
