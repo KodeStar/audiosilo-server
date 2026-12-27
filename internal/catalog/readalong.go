@@ -29,19 +29,22 @@ const (
 
 // How far the audio's lengths may differ from the ones a map was made with (the
 // index's then) before the map is stale. One unchanged MP3 is read shorter
-// since FFmpeg 8 (metadata's ffRules): its length leaves out the LAME header's
-// encoder delay and padding, up to about 2500 samples (0.05 s at 44.1 kHz,
-// 0.11 s at 22.05 kHz; server#775).
+// since FFmpeg 8 (metadata's ffRules), whose length leaves out the LAME header's
+// encoder delay and padding: about 0.044 s at 44.1 kHz, 0.05 to 0.12 s at
+// 22.05 kHz and below (server#775).
 const (
-	// readalongDurationSlack is for one file: past what the padding explains
-	// at 11.025 kHz and up, and far under a trimmed second.
-	readalongDurationSlack = 0.25
-	// readalongDriftSlack is for the book, its files' differences added up. A
-	// map's times are whole-book seconds on the lengths it was made with and
+	// readalongFileSlack is for one file: past what the padding explains, and
+	// far under a trimmed second.
+	readalongFileSlack = 0.25
+	// A map's times are whole-book seconds on the lengths it was made with and
 	// the player plays them on the index's, so each file's difference moves
-	// every sentence after it: past this, well under a spoken sentence, a book
-	// of many files highlights the wrong one too often to be called ready.
-	readalongDriftSlack = 2.0
+	// every sentence after it. The files' differences added up may be
+	// readalongBookSlack, or readalongBookSlackPerFile for each file where that
+	// is more: in a book of many files the padding alone passes the first, and
+	// a highlight that runs a little late beats no read-along until an admin
+	// makes it again.
+	readalongBookSlack        = 2.0
+	readalongBookSlackPerFile = 0.05
 )
 
 // Readalong is a book's read-along map on the wire (Book.readalong: GET
@@ -59,9 +62,9 @@ type Readalong struct {
 // sha256 is ebookSHA256 and whose audio files (book-relative, BookAudioFiles)
 // are files: stale (ebook_changed) when the map was made from another ebook,
 // stale (audio_changed) when its audio files aren't the book's (another count,
-// another set of paths, or lengths off by more than readalongDurationSlack in a
-// file or readalongDriftSlack over the book), else ready. nil for no map. The caller leaves a book with no ebook out
-// before asking (no block at all).
+// another set of paths, or lengths too far off: sameAudio), else ready. nil for
+// no map. The caller leaves a book with no ebook out before asking (no block at
+// all).
 func ReadalongState(head *metadata.ReadalongHead, ebookSHA256 string, files []metadata.ReadalongFile) *Readalong {
 	if head == nil {
 		return nil
@@ -77,8 +80,8 @@ func ReadalongState(head *metadata.ReadalongHead, ebookSHA256 string, files []me
 }
 
 // sameAudio reports whether a map's audio files are a book's: as many, the
-// same paths as a set (each once), each length within readalongDurationSlack
-// and the differences together within readalongDriftSlack.
+// same paths as a set (each once), each length within readalongFileSlack
+// and the differences together within the book's slack.
 func sameAudio(mapped, book []metadata.ReadalongFile) bool {
 	if len(mapped) != len(book) {
 		return false
@@ -90,18 +93,21 @@ func sameAudio(mapped, book []metadata.ReadalongFile) bool {
 	if len(lengths) != len(book) {
 		return false
 	}
-	drift := 0.0
+	// The per-file part is added up as the differences are, not multiplied, so
+	// rounding never puts files that are each within it past it together.
+	drift, perFile := 0.0, 0.0
 	for _, f := range mapped {
 		// Each matched path leaves the set, so a map naming one twice misses.
 		d, ok := lengths[f.Path]
 		off := math.Abs(d - f.Duration)
-		if !ok || !(off <= readalongDurationSlack) {
+		if !ok || !(off <= readalongFileSlack) {
 			return false
 		}
 		drift += off
+		perFile += readalongBookSlackPerFile
 		delete(lengths, f.Path)
 	}
-	return drift <= readalongDriftSlack
+	return drift <= max(readalongBookSlack, perFile)
 }
 
 // BookAudioFiles is a book's audio files as a read-along map names them: each

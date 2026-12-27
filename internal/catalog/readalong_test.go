@@ -69,9 +69,9 @@ func TestReadalongState(t *testing.T) {
 
 // TestReadalongStateAcrossProbes (server#775): a map made on the lengths FFmpeg 7
 // reads of a book's MP3s stays ready on the ones FFmpeg 8 reads of the same
-// files, without the encoder's delay and padding; a second trimmed from one of
-// them, or differences that add up to more than 2 s over a book of many files
-// (its map's times are whole-book seconds), are other audio.
+// files, without the encoder's delay and padding, however many files the book
+// has; a second trimmed from one of them, or differences that add up to more
+// than 2 s and more than 0.05 s a file, are other audio.
 func TestReadalongStateAcrossProbes(t *testing.T) {
 	t.Parallel()
 	book := func(lengths ...float64) []metadata.ReadalongFile {
@@ -85,6 +85,8 @@ func TestReadalongStateAcrossProbes(t *testing.T) {
 	// The Call of the Wild's three files (22.05 kHz, LAME 3.98): what ffprobe
 	// 7.1 reads, rounded as a map holds it, and 8.1 and 9.1.
 	wild := book(1507.03, 1361.293, 2066.051)
+	trimmed := same(100, 60)
+	trimmed[41].Duration = 59
 	cases := []struct {
 		name         string
 		mapped, book []metadata.ReadalongFile
@@ -93,8 +95,13 @@ func TestReadalongStateAcrossProbes(t *testing.T) {
 		{"FFmpeg 7's lengths, then 8's", wild, book(1506.977732, 1361.180952, 2065.966077), ReadalongReady},
 		{"FFmpeg 8's lengths, then 7's", book(1506.978, 1361.181, 2065.966), book(1507.030204, 1361.293061, 2066.050612), ReadalongReady},
 		{"a second trimmed as well", wild, book(1506.977732, 1360.180952, 2065.966077), ReadalongStale},
-		{"many short files, 2 s in all", same(16, 60.125), same(16, 60), ReadalongReady},
-		{"many short files, past 2 s", same(17, 60.125), same(17, 60), ReadalongStale},
+		{"100 files, 44.1 kHz padding in each", same(100, 60.044), same(100, 60), ReadalongReady},
+		{"100 files, a second trimmed from one", same(100, 60), trimmed, ReadalongStale},
+		{"200 files, 0.05 s in each to the last bit", same(200, 0.05), same(200, 0), ReadalongReady},
+		{"100 files, past 0.05 s a file", same(100, 60.0625), same(100, 60), ReadalongStale},
+		{"a few files, 2 s in all", same(8, 60.25), same(8, 60), ReadalongReady},
+		{"a few files, past 2 s", same(9, 60.25), same(9, 60), ReadalongStale},
+		{"differences both ways are added up", book(slices.Repeat([]float64{60.25, 59.75}, 5)...), same(10, 60), ReadalongStale},
 	}
 	for _, tc := range cases {
 		if st := ReadalongState(testHead(tc.mapped...), shaA, tc.book); st.State != tc.want {
