@@ -3,6 +3,7 @@ package catalog
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"math"
 	"strconv"
 	"sync/atomic"
@@ -518,6 +519,72 @@ func TestSyncFingerprintAndFilePlaces(t *testing.T) {
 	if err := f.c.db.QueryRowContext(f.ctx, `SELECT from_pos FROM listening_events WHERE event_id = ?`, ev.ID).Scan(&stored); err != nil ||
 		stored != 300 {
 		t.Fatalf("fallback from_pos %v, %v", stored, err)
+	}
+}
+
+// server#776: a download keeps the lengths its files had when it was made, and
+// FFmpeg 8 reads an unchanged MP3 a little shorter, so once a book of many files
+// is read again its download's length is off by that much a file. Its listens
+// are the same recording's: they apply, at the file place they were made at.
+// Another recording's length, and a book of few files' past 10 s, are refused.
+func TestSyncFingerprintManyFiles(t *testing.T) {
+	t.Parallel()
+	const fileLen = 300.0
+	// indexed (re)indexes the book as n files of length each, and returns its
+	// files and its length, as a player reads them (its queue's audio length).
+	indexed := func(t *testing.T, f *syncFixture, n int, length float64) ([]SyncFile, float64) {
+		t.Helper()
+		files := make([]SyncFile, n)
+		total := 0.0
+		for i := range files {
+			files[i] = SyncFile{Path: fmt.Sprintf("Author/Book/%03d.mp3", i+1), Offset: total, Duration: length}
+			total += length
+		}
+		f.upsertSized(t, total, files...)
+		return files, total
+	}
+	for _, tc := range []struct {
+		name    string
+		files   int
+		drift   float64 // how much shorter each file reads now
+		off     float64 // how much longer still the device's book is
+		applied bool
+	}{
+		{"LibriVox, read shorter", 200, 0.1, 0, true},
+		{"44.1 kHz, read shorter", 400, 0.044, 0, true},
+		{"read longer (an older ffprobe)", 200, -0.1, 0, true},
+		{"many files, another recording", 200, 0, 26, false},
+		{"many files, a shorter recording", 200, 0, -26, false},
+		{"few files keep 10 s", 80, 0, 9, true},
+		{"few files, past 10 s", 80, 0, 11, false},
+		{"one file, past 10 s", 1, 11, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newSyncFixture(t)
+			// Downloaded, then listened to offline: 100 s inside the last file.
+			kept, length := indexed(t, f, tc.files, fileLen)
+			last := kept[len(kept)-1]
+			ev := f.inFile("resume", length+tc.off, base(0), last.Path, 50, last.Offset+50, last.Path, 150, last.Offset+150)
+			// The server reads the files again before the device is back online.
+			now, _ := indexed(t, f, tc.files, fileLen-tc.drift)
+			res := f.syncOne(t, "phone", ev)
+			if !tc.applied {
+				wantResult(t, res, statusRejected, reasonDurationMismatch)
+				if p := f.progress(t); p != nil || f.listenedSum(t) != 0 {
+					t.Fatalf("a refused listen stored: %+v", p)
+				}
+				return
+			}
+			wantResult(t, res, statusApplied, "")
+			want := now[len(now)-1].Offset + 150
+			if p := f.progress(t); p == nil || math.Abs(p.Position-want) > 1e-6 {
+				t.Fatalf("place %+v, want %v", p, want)
+			}
+			if got := f.listenedSum(t); math.Abs(got-100) > 1e-6 {
+				t.Fatalf("listened %v, want 100", got)
+			}
+		})
 	}
 }
 
