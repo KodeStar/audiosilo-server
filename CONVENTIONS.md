@@ -2766,14 +2766,13 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   compares the head with the book now: the ebook's sha256 first (`ebook_changed`), then its audio
   files (`catalog.BookAudioFiles`: book-relative paths, a single-file book its base name; another
   count, another set, a file's length off by more than 0.25 s, or the files' differences added up over
-  2 s and over 0.05 s a file: `audio_changed`), else ready. The lengths in a map are the index's when it
+  2 s and over 0.125 s a file: `audio_changed`), else ready. The lengths in a map are the index's when it
   was made (the Bridge asks for them, never its own ffprobe's), and FFmpeg 8 reads an unchanged MP3
   shorter than 7 (no encoder delay or padding: about 0.044 s at 44.1 kHz, 0.05 to 0.12 s at 22.05 kHz and
   below), so an index made again (2.7.0 re-reads every MP3 book once, `duration_rev`) may differ that much
   (server#775). The differences are added up as a map's times are whole-book seconds, so each file's moves
-  the sentences after it; the 0.05 s a file keep a map of a book of many files at 44.1 kHz, whose
-  padding alone passes 2 s (at 22.05 kHz and below it can pass both limits from about 25 files on: stale, as
-  before). A map is not a generated part (`Book.generated` stays the same).
+  the sentences after it; the 0.125 s a file, the most the padding explains, keep a map of a book of many
+  files, whose padding alone passes 2 s (at 22.05 kHz, LibriVox's usual rate, from about 25 files on). A map is not a generated part (`Book.generated` stays the same).
   bridge.json's `description.generated_at` is read as `AttachmentProvenance.DescriptionAt` (the rest of
   that object is the Bridge's; an object of another shape costs only that time, never the file). The discovery walk lists each `.audiosilo` folder
   ONCE (never walks into it; no audio lives there), and a book's signature (`books.attachments_sig`:

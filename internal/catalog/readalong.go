@@ -38,13 +38,13 @@ const (
 	readalongFileSlack = 0.25
 	// A map's times are whole-book seconds, so each file's difference moves
 	// every sentence after it: added up they may be readalongBookSlack, or
-	// readalongBookSlackPerFile for each file where that is more. The padding
-	// of many files at 44.1 kHz alone passes the first, and a highlight a
-	// little late beats no read-along until an admin makes it again. At
-	// 22.05 kHz and below it can pass both from about 25 files on: stale, as
-	// under the 0.05 s a file allowed before.
+	// readalongBookSlackPerFile for each file where that is more: the padding
+	// of many files alone passes the first (from about 25 files on at
+	// 22.05 kHz, LibriVox's usual rate), and the second is the most the padding
+	// explains. A highlight that runs late beats no read-along until an admin
+	// makes it again.
 	readalongBookSlack        = 2.0
-	readalongBookSlackPerFile = 0.05
+	readalongBookSlackPerFile = 0.125
 )
 
 // Readalong is a book's read-along map on the wire (Book.readalong: GET
