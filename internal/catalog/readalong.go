@@ -31,7 +31,7 @@ const (
 // index's then) before the map is stale. One unchanged MP3 is read shorter
 // since FFmpeg 8 (metadata's ffRules), whose length leaves out the LAME header's
 // encoder delay and padding: about 0.044 s at 44.1 kHz, 0.05 to 0.12 s at
-// 22.05 kHz and below (server#775).
+// 22.05 kHz, up to 0.23 s at 8 to 12 kHz (server#775).
 const (
 	// readalongFileSlack is for one file: past what the padding explains, and
 	// far under a trimmed second.
@@ -40,9 +40,9 @@ const (
 	// every sentence after it: added up they may be readalongBookSlack, or
 	// readalongBookSlackPerFile for each file where that is more: the padding
 	// of many files alone passes the first (from about 25 files on at
-	// 22.05 kHz, LibriVox's usual rate), and the second is the most the padding
-	// explains. A highlight that runs late beats no read-along until an admin
-	// makes it again.
+	// 22.05 kHz, LibriVox's usual rate), and the second is the most it explains
+	// from there up (below 16 kHz many files can still pass both). A highlight
+	// that runs late beats no read-along until an admin makes it again.
 	readalongBookSlack        = 2.0
 	readalongBookSlackPerFile = 0.125
 )
