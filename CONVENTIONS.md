@@ -5965,7 +5965,10 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   a Duration, or clock_offset, added to every time, a furthest-only batch's only to its `SenderDated` events, each
   event logged with the shift it took; a corrected time past now pulled back with its span, keeping
   its length), `too_old` (older than
-  90 days), the fingerprint (only for the exact book path, 10 s), the file remap (fe#188: a `*_file` of the book
+  90 days), the fingerprint (only for the exact book path; 10 s, or 0.125 s a file where that is more,
+  `fingerprintSlack`: a download keeps the lengths its files had, and FFmpeg 8 reads an unchanged MP3 a little shorter,
+  server#776; past 10 s a listen whose remapped end (in an unsized file, before its clamp: `reached`) is further than that
+  from the whole-book seconds sent is refused too, its file renumbered), the file remap (fe#188: a `*_file` of the book
   is its offset now + the seconds in it, clamped to its length; one the index holds at length 0 (unsized by the
   probe) clamped to the next file's start, the last file to the book's length (a book of no known length, or a
   clamp to 0 at the book's start, which reads as not started: not clamped), never a finish, a span ending in it counting the seconds it reached in that file as listening,

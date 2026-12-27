@@ -3793,7 +3793,7 @@
   "bridge.podcastCode.gone": "Die Episode ist nicht mehr verfügbar.",
   "bridge.podcastCode.too_large": "Die Episode überschreitet die Größenbegrenzung.",
   "bridge.podcastCode.episode_not_found": "Episode nicht gefunden.",
-  "bridge.podcastCode.enclosure_missing": "Die Episode hat keine verfügbare Audiodatei.",
+  "bridge.podcastCode.enclosure_missing": "Der Feed enthält das Audio dieser Episode nicht mehr.",
   "bridge.podcastCode.invalid_audio": "Die Audiodatei ist kein unterstütztes Audio.",
   "bridge.podcastCode.probe_unavailable": "Die Audioprüfung ist nicht verfügbar.",
   "bridge.podcastCode.unsupported_encoding": "Die Audiodatei verwendet eine nicht unterstützte Kodierung.",

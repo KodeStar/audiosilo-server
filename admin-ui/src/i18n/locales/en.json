@@ -3793,7 +3793,7 @@
   "bridge.podcastCode.gone": "The episode is no longer available.",
   "bridge.podcastCode.too_large": "The episode exceeds the size limit.",
   "bridge.podcastCode.episode_not_found": "Episode not found.",
-  "bridge.podcastCode.enclosure_missing": "The episode has no available enclosure.",
+  "bridge.podcastCode.enclosure_missing": "The feed no longer has this episode's audio.",
   "bridge.podcastCode.invalid_audio": "The enclosure is not supported audio.",
   "bridge.podcastCode.probe_unavailable": "The audio probe is unavailable.",
   "bridge.podcastCode.unsupported_encoding": "The enclosure uses an unsupported encoding.",

@@ -92,7 +92,8 @@ const (
 	// maxSpan is the longest one listen span may be.
 	maxSpan = 24 * time.Hour
 	// fingerprintTolerance: a device's book length further than this from the
-	// indexed book's is another edition (duration_mismatch).
+	// indexed book's is another edition (duration_mismatch); a book of many
+	// files allows more (fingerprintSlack), where its places agree too.
 	fingerprintTolerance = 10.0
 	// resumeBehindSlack: a resume or continue span ending this far before the
 	// stored place is not applied (resume_behind).
@@ -441,15 +442,30 @@ func (c *Catalog) SyncListening(ctx context.Context, b SyncBatch) (*SyncAnswer, 
 			reject(reasonTooOld)
 			continue
 		}
-		if book := target.Book; target.Exact && book != nil && ev.Duration > 0 && book.Duration > 0 &&
-			math.Abs(ev.Duration-book.Duration) > fingerprintTolerance {
-			reject(reasonDurationMismatch)
-			continue
+		// drifted: the length is off by more than fingerprintTolerance, within the
+		// slack a book of many files has (its places are checked too, below).
+		slack, drifted := 0.0, false
+		if book := target.Book; target.Exact && book != nil && ev.Duration > 0 && book.Duration > 0 {
+			off := math.Abs(ev.Duration - book.Duration)
+			slack, drifted = fingerprintSlack(book), off > fingerprintTolerance
+			if off > slack {
+				reject(reasonDurationMismatch)
+				continue
+			}
 		}
 		if ev.Kind == EventListen {
 			var fromUnsized, toUnsized *SyncFile
 			p.from, fromUnsized = remapEnd(target.Book, ev.FromPos, ev.FromFile, ev.FromFilePos)
 			p.to, toUnsized = remapEnd(target.Book, ev.ToPos, ev.ToFile, ev.ToFilePos)
+			// Files read a little shorter move a place by no more than the length
+			// is off. One moved further is in a file whose name holds other audio
+			// now (an intro added, every file after it renumbered): its place would
+			// be a whole file away. An unsized file's clamp moves nothing.
+			if drifted && (math.Abs(reached(p.from, fromUnsized, ev.FromFilePos)-ev.FromPos) > slack ||
+				math.Abs(reached(p.to, toUnsized, ev.ToFilePos)-ev.ToPos) > slack) {
+				reject(reasonDurationMismatch)
+				continue
+			}
 			// An Audible place past the book's end: far past it, the title is
 			// matched to another book; just past it, it is the end.
 			if book := target.Book; b.FurthestOnly && book != nil && book.Duration > 0 && p.to > book.Duration {
@@ -467,9 +483,9 @@ func (c *Catalog) SyncListening(ctx context.Context, b SyncBatch) (*SyncAnswer, 
 			if toUnsized != nil {
 				from := p.from
 				if fromUnsized == toUnsized {
-					from = fromUnsized.Offset + *ev.FromFilePos
+					from = reached(p.from, fromUnsized, ev.FromFilePos)
 				}
-				p.played = toUnsized.Offset + *ev.ToFilePos - from
+				p.played = reached(p.to, toUnsized, ev.ToFilePos) - from
 			}
 		}
 		seen[ev.ID] = true
@@ -518,6 +534,16 @@ func (c *Catalog) SyncListening(ctx context.Context, b SyncBatch) (*SyncAnswer, 
 		}
 	}
 	return answer, nil
+}
+
+// fingerprintSlack is how far a device's length of book may be from the indexed
+// one: fingerprintTolerance, or lengthSlackPerFile for each file where that is
+// more (over 80 files). A download keeps the lengths its files had when it was
+// made, so once another ffprobe has read them again a book of many files is off
+// by more than 10 s with the same audio, and everything heard offline was
+// refused (server#776).
+func fingerprintSlack(book *SyncBook) float64 {
+	return max(fingerprintTolerance, lengthSlackPerFile*float64(len(book.Files)))
 }
 
 // prepareSyncEvent checks an event's fields (a known kind) and parses its
@@ -603,6 +629,15 @@ func remapEnd(book *SyncBook, whole float64, file *string, pos *float64) (place 
 		return math.Min(f.Offset+*pos, end), &book.Files[i]
 	}
 	return whole, nil
+}
+
+// reached is where a remapped end (remapEnd's place and unsized) got to: the
+// place, or in an unsized file the seconds pos in it, which the clamp hides.
+func reached(place float64, unsized *SyncFile, pos *float64) float64 {
+	if unsized == nil {
+		return place
+	}
+	return unsized.Offset + *pos
 }
 
 // syncRun is one batch's transaction.

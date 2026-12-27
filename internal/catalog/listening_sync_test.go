@@ -3,6 +3,7 @@ package catalog
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"math"
 	"strconv"
 	"sync/atomic"
@@ -518,6 +519,173 @@ func TestSyncFingerprintAndFilePlaces(t *testing.T) {
 	if err := f.c.db.QueryRowContext(f.ctx, `SELECT from_pos FROM listening_events WHERE event_id = ?`, ev.ID).Scan(&stored); err != nil ||
 		stored != 300 {
 		t.Fatalf("fallback from_pos %v, %v", stored, err)
+	}
+}
+
+// server#776: a download keeps the lengths its files had when it was made, and
+// FFmpeg 8 reads an unchanged MP3 a little shorter, so once a book of many files
+// is read again its download's length is off by that much a file. Its listens
+// are the same recording's: they apply, at the file place they were made at.
+// Another recording's length, and a book of few files' past 10 s, are refused.
+func TestSyncFingerprintManyFiles(t *testing.T) {
+	t.Parallel()
+	const fileLen = 300.0
+	// indexed (re)indexes the book as n files of length each, and returns its
+	// files and its length, as a player reads them (its queue's audio length).
+	indexed := func(t *testing.T, f *syncFixture, n int, length float64) ([]SyncFile, float64) {
+		t.Helper()
+		files := make([]SyncFile, n)
+		total := 0.0
+		for i := range files {
+			files[i] = SyncFile{Path: fmt.Sprintf("Author/Book/%03d.mp3", i+1), Offset: total, Duration: length}
+			total += length
+		}
+		f.upsertSized(t, total, files...)
+		return files, total
+	}
+	for _, tc := range []struct {
+		name    string
+		files   int
+		drift   float64 // how much shorter each file reads now
+		off     float64 // how much longer still the device's book is
+		applied bool
+	}{
+		{"LibriVox, read shorter", 200, 0.1, 0, true},
+		{"44.1 kHz, read shorter", 400, 0.044, 0, true},
+		{"read longer (an older ffprobe)", 200, -0.1, 0, true},
+		{"many files, another recording", 200, 0, 26, false},
+		{"many files, a shorter recording", 200, 0, -26, false},
+		{"few files keep 10 s", 80, 0, 9, true},
+		{"few files, past 10 s", 80, 0, 11, false},
+		{"one file, past 10 s", 1, 11, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newSyncFixture(t)
+			// Downloaded, then listened to offline: 100 s inside the last file.
+			kept, length := indexed(t, f, tc.files, fileLen)
+			last := kept[len(kept)-1]
+			ev := f.inFile("resume", length+tc.off, base(0), last.Path, 50, last.Offset+50, last.Path, 150, last.Offset+150)
+			// The server reads the files again before the device is back online.
+			now, _ := indexed(t, f, tc.files, fileLen-tc.drift)
+			res := f.syncOne(t, "phone", ev)
+			if !tc.applied {
+				wantResult(t, res, statusRejected, reasonDurationMismatch)
+				if p := f.progress(t); p != nil || f.listenedSum(t) != 0 {
+					t.Fatalf("a refused listen stored: %+v", p)
+				}
+				return
+			}
+			wantResult(t, res, statusApplied, "")
+			want := now[len(now)-1].Offset + 150
+			if p := f.progress(t); p == nil || !near(p.Position, want) {
+				t.Fatalf("place %+v, want %v", p, want)
+			}
+			if got := f.listenedSum(t); !near(got, 100) {
+				t.Fatalf("listened %v, want 100", got)
+			}
+		})
+	}
+}
+
+// A book of many files whose length is off by more than 10 s but within its
+// files' allowance is refused where a file's name holds other audio now: with
+// an intro added and every file after it renumbered, the place is a whole file
+// away from the one the device sent. Either end is enough, and within 10 s the
+// file place is trusted as before (an older file order, fe#188).
+func TestSyncFingerprintRenumberedFiles(t *testing.T) {
+	t.Parallel()
+	const n, fileLen = 400, 300.0
+	name := func(i int) string { return fmt.Sprintf("Author/Book/%03d.mp3", i) }
+	for _, tc := range []struct {
+		name     string
+		intro    float64
+		from, to int // the files the span starts and ends in, as downloaded
+		applied  bool
+	}{
+		{"40 s intro", 40, 200, 200, false},
+		{"40 s intro, only the end moved", 40, 1, 2, false},
+		{"8 s intro", 8, 200, 200, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newSyncFixture(t)
+			files := []SyncFile{{Path: name(1), Duration: tc.intro}}
+			for i := 1; i <= n; i++ {
+				files = append(files, SyncFile{Path: name(i + 1), Duration: fileLen})
+			}
+			f.upsertSized(t, n*fileLen+tc.intro, files...)
+			at := func(file int, pos float64) float64 { return float64(file-1)*fileLen + pos }
+			res := f.syncOne(t, "phone", f.inFile("resume", n*fileLen, base(0),
+				name(tc.from), 5, at(tc.from, 5), name(tc.to), 200, at(tc.to, 200)))
+			if tc.applied {
+				wantResult(t, res, statusApplied, "")
+				return
+			}
+			wantResult(t, res, statusRejected, reasonDurationMismatch)
+			if p := f.progress(t); p != nil || f.listenedSum(t) != 0 {
+				t.Fatalf("a refused listen stored: %+v", p)
+			}
+		})
+	}
+}
+
+// Past 10 s an end in a file the index holds at length 0 is judged by the place
+// it was at, not by its clamp to the next file's start (server#720): the file
+// did not move, however many seconds were played in it.
+func TestSyncFingerprintUnsizedFile(t *testing.T) {
+	t.Parallel()
+	const n, unsized, fileLen, drift = 200, 100, 300.0, 0.1
+	name := func(i int) string { return fmt.Sprintf("Author/Book/%03d.mp3", i) }
+	// indexed (re)indexes the book with each sized file length long, and returns
+	// the unsized file's start and the book's length.
+	indexed := func(t *testing.T, f *syncFixture, length float64) (start, total float64) {
+		t.Helper()
+		files := make([]SyncFile, n)
+		for i := range files {
+			files[i] = SyncFile{Path: name(i + 1), Duration: length}
+		}
+		files[unsized-1].Duration = 0
+		f.upsertSized(t, (n-1)*length, files...)
+		return (unsized - 1) * length, (n - 1) * length
+	}
+	for _, tc := range []struct {
+		name             string
+		fromFile, toFile int
+		from, to         float64 // the seconds in them
+		listened         float64
+	}{
+		{"both ends", unsized, unsized, 100, 200, 100},
+		{"the end", unsized - 1, unsized, 250, 200, 250 - drift},
+		{"the start", unsized, unsized + 1, 200, 60, 60},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newSyncFixture(t)
+			start, length := indexed(t, f, fileLen)
+			// at is a file place on the download's timeline.
+			at := func(file int, pos float64) float64 {
+				if file < unsized {
+					return start - fileLen + pos
+				}
+				return start + pos // the unsized file, and the one after it, start here
+			}
+			ev := f.inFile("resume", length, base(0),
+				name(tc.fromFile), tc.from, at(tc.fromFile, tc.from), name(tc.toFile), tc.to, at(tc.toFile, tc.to))
+			ev.StartedAt = f.clock.Add(-10 * time.Minute).Format(time.RFC3339Nano)
+			now, _ := indexed(t, f, fileLen-drift)
+			wantResult(t, f.syncOne(t, "phone", ev), statusApplied, "")
+			want := now
+			if tc.toFile > unsized {
+				want += tc.to
+			}
+			if p := f.progress(t); p == nil || !near(p.Position, want) {
+				t.Fatalf("place %+v, want %v", p, want)
+			}
+			if got := f.listenedSum(t); !near(got, tc.listened) {
+				t.Fatalf("listened %v, want %v", got, tc.listened)
+			}
+		})
 	}
 }
 

@@ -4013,7 +4013,7 @@
   "bridge.podcastCode.gone": "L'épisode n'est plus disponible.",
   "bridge.podcastCode.too_large": "L'épisode dépasse la taille maximale.",
   "bridge.podcastCode.episode_not_found": "Épisode introuvable.",
-  "bridge.podcastCode.enclosure_missing": "L'épisode n'a aucun fichier audio disponible.",
+  "bridge.podcastCode.enclosure_missing": "Le flux ne contient plus l'audio de cet épisode.",
   "bridge.podcastCode.invalid_audio": "Le fichier joint n'est pas un audio pris en charge.",
   "bridge.podcastCode.probe_unavailable": "L'analyse audio n'est pas disponible.",
   "bridge.podcastCode.unsupported_encoding": "Le fichier joint utilise un encodage non pris en charge.",

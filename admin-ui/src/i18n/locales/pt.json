@@ -4013,7 +4013,7 @@
   "bridge.podcastCode.gone": "O episódio já não está disponível.",
   "bridge.podcastCode.too_large": "O episódio excede o limite de tamanho.",
   "bridge.podcastCode.episode_not_found": "Episódio não encontrado.",
-  "bridge.podcastCode.enclosure_missing": "O episódio não tem nenhum ficheiro de áudio disponível.",
+  "bridge.podcastCode.enclosure_missing": "O feed já não tem o áudio deste episódio.",
   "bridge.podcastCode.invalid_audio": "O anexo não é um áudio suportado.",
   "bridge.podcastCode.probe_unavailable": "A análise de áudio não está disponível.",
   "bridge.podcastCode.unsupported_encoding": "O anexo usa uma codificação não suportada.",
