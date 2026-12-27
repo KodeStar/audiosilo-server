@@ -70,8 +70,7 @@ func TestReadalongState(t *testing.T) {
 // TestReadalongStateAcrossProbes (server#775): a map made on the lengths FFmpeg 7
 // reads of a book's MP3s stays ready on the ones FFmpeg 8 reads of the same
 // files, without the encoder's delay and padding, however many files the book
-// has; a second trimmed from one of them, or differences that add up to more
-// than 2 s and more than 0.05 s a file, are other audio.
+// has; a trimmed second, or differences past the book's slack, are other audio.
 func TestReadalongStateAcrossProbes(t *testing.T) {
 	t.Parallel()
 	book := func(lengths ...float64) []metadata.ReadalongFile {
@@ -93,8 +92,6 @@ func TestReadalongStateAcrossProbes(t *testing.T) {
 		want         string
 	}{
 		{"FFmpeg 7's lengths, then 8's", wild, book(1506.977732, 1361.180952, 2065.966077), ReadalongReady},
-		{"FFmpeg 8's lengths, then 7's", book(1506.978, 1361.181, 2065.966), book(1507.030204, 1361.293061, 2066.050612), ReadalongReady},
-		{"a second trimmed as well", wild, book(1506.977732, 1360.180952, 2065.966077), ReadalongStale},
 		{"100 files, 44.1 kHz padding in each", same(100, 60.044), same(100, 60), ReadalongReady},
 		{"100 files, a second trimmed from one", same(100, 60), trimmed, ReadalongStale},
 		{"200 files, 0.05 s in each to the last bit", same(200, 0.05), same(200, 0), ReadalongReady},

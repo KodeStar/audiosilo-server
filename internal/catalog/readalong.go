@@ -36,13 +36,11 @@ const (
 	// readalongFileSlack is for one file: past what the padding explains, and
 	// far under a trimmed second.
 	readalongFileSlack = 0.25
-	// A map's times are whole-book seconds on the lengths it was made with and
-	// the player plays them on the index's, so each file's difference moves
-	// every sentence after it. The files' differences added up may be
-	// readalongBookSlack, or readalongBookSlackPerFile for each file where that
-	// is more: in a book of many files the padding alone passes the first, and
-	// a highlight that runs a little late beats no read-along until an admin
-	// makes it again.
+	// A map's times are whole-book seconds, so each file's difference moves
+	// every sentence after it: added up they may be readalongBookSlack, or
+	// readalongBookSlackPerFile for each file where that is more. Many files'
+	// padding alone passes the first, and a highlight a little late beats no
+	// read-along until an admin makes it again.
 	readalongBookSlack        = 2.0
 	readalongBookSlackPerFile = 0.05
 )
