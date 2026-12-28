@@ -537,13 +537,12 @@ func (c *Catalog) SyncListening(ctx context.Context, b SyncBatch) (*SyncAnswer, 
 }
 
 // fingerprintSlack is how far a device's length of book may be from the indexed
-// one: fingerprintTolerance, or lengthSlackPerFile for each file where that is
-// more (over 80 files). A download keeps the lengths its files had when it was
-// made, so once another ffprobe has read them again a book of many files is off
-// by more than 10 s with the same audio, and everything heard offline was
-// refused (server#776).
+// one: lengthSlack over fingerprintTolerance (more than it past 80 files). A
+// download keeps the lengths its files had when it was made, so once another
+// ffprobe has read them again a book of many files is off by more than 10 s with
+// the same audio, and everything heard offline was refused (server#776).
 func fingerprintSlack(book *SyncBook) float64 {
-	return max(fingerprintTolerance, lengthSlackPerFile*float64(len(book.Files)))
+	return lengthSlack(fingerprintTolerance, len(book.Files))
 }
 
 // prepareSyncEvent checks an event's fields (a known kind) and parses its
