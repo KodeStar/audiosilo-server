@@ -1030,7 +1030,10 @@ func (c *Catalog) outOfReach(ctx context.Context, tx *sql.Tx, rows []rekeyRow, r
 // of the book rather than the book: its length is closer to the part's than to
 // the book's, more than timelineSlack from the book's, and as near the part's
 // as two readings of its files are (lengthSlack: another ffprobe may have read
-// them again since, server#779). A part that starts the book doesn't count.
+// them again since, server#779). A part that starts the book doesn't count, nor
+// does a disc as long as the book (within timelineSlack: the rest of the book
+// is next to nothing, or its files have no known length), whose places are the
+// book's either way.
 // A part is the track, or the folder inside the book holding it (a disc of a
 // joined book, its own book before the join: a player then saved the disc's
 // place on its track, which the join, carrying only the disc folder's rows,
@@ -1056,7 +1059,7 @@ func fileRelative(ctx context.Context, tx *sql.Tx, libraryID int64, file, book s
 	}
 	type part struct {
 		length float64
-		files  int
+		files  int // those of known length: another adds nothing to it
 	}
 	parts := []part{{fileLen, 1}}
 	if rest := strings.TrimPrefix(file, book+"/"); rest != file {
@@ -1067,13 +1070,13 @@ func fileRelative(ctx context.Context, tx *sql.Tx, libraryID int64, file, book s
 			)
 			lo, hi := belowRange(book + "/" + rest[:i])
 			if err := tx.QueryRowContext(ctx,
-				`SELECT COALESCE(SUM(duration), 0), COUNT(*),
+				`SELECT COALESCE(SUM(duration), 0), COUNT(*) FILTER (WHERE duration > 0),
 				        COALESCE((SELECT rel_path >= ?2 AND rel_path < ?3 FROM book_files WHERE book_id = ?1 ORDER BY seq, id LIMIT 1), 0)
 				   FROM book_files WHERE book_id = ?1 AND rel_path >= ?2 AND rel_path < ?3`,
 				bookID, lo, hi).Scan(&disc.length, &disc.files, &discFirst); err != nil {
 				return false, err
 			}
-			if !discFirst {
+			if !discFirst && math.Abs(bookLen-disc.length) > timelineSlack {
 				parts = append(parts, disc)
 			}
 		}

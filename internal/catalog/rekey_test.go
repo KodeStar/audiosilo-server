@@ -750,6 +750,61 @@ func TestRekeyKeepsALongDiscsPlaceReadShorter(t *testing.T) {
 	}
 }
 
+// TestRekeyUnknownLengthsAreNoDiscs: a later disc's files of unknown length
+// (0) never make a place on the book's timeline read as the disc's own: they
+// widen nothing, so a place saved with no length moves off a disc whose known
+// length is a few seconds, and a disc that is all of the book's known length is
+// no part of its own, whichever way the two sums round (a place saved before
+// its files were read shorter is as far from one as from the other).
+func TestRekeyUnknownLengthsAreNoDiscs(t *testing.T) {
+	t.Parallel()
+	f := newRekeyFixture(t)
+	place := func(book string, length float64) {
+		t.Helper()
+		f.exec(t, `INSERT INTO progress(user_id, library_id, rel_path, position, duration, updated_at) VALUES(?, ?, ?, 500, ?, ?)`,
+			f.ann, f.lib, book+"/CD 2/03.mp3", length, rkUpdated1)
+	}
+	// add indexes a book of disc 1's one file and disc 2's, with the scanner's
+	// length (its files' added up in order).
+	add := func(book string, first float64, disc2 []float64) {
+		t.Helper()
+		b := &Book{LibraryID: f.lib, RelPath: book, IsFolder: true, Title: book, Duration: first,
+			Files: []BookFile{{RelPath: book + "/CD 1/01.mp3", Duration: first}}}
+		for i, d := range disc2 {
+			b.Files = append(b.Files, BookFile{RelPath: fmt.Sprintf("%s/CD 2/%02d.mp3", book, i+1), Seq: i + 1, Duration: d})
+			b.Duration += d
+		}
+		upsert(t, f.c, b)
+	}
+
+	mostly := make([]float64, 40)
+	mostly[0] = 4.5
+	add("Unsized", 100, mostly)
+	place("Unsized", 0)
+	books := []string{"Unsized"}
+	for i := range 20 {
+		book, saved, lengths := fmt.Sprintf("Whole %d", i), 0.0, make([]float64, 60)
+		for n := range lengths {
+			d := 180 + float64((n*37+i*13)%97)/7
+			saved += d
+			lengths[n] = d - 0.044
+		}
+		add(book, 0, lengths)
+		place(book, saved)
+		books = append(books, book)
+	}
+
+	rep, err := f.c.RekeyLibrary(f.ctx, f.lib)
+	if err != nil || len(rep.Failed) != 0 || len(rep.Skipped) != 0 || rep.Rows != len(books) {
+		t.Errorf("re-key: %+v %v, want all %d places moved", rep, err, len(books))
+	}
+	for _, book := range books {
+		if p, _ := f.c.GetProgress(f.ctx, f.ann, Ref{LibraryID: f.lib, Path: book}); p == nil || p.Position != 500 {
+			t.Errorf("%s: place on the book = %+v, want 500", book, p)
+		}
+	}
+}
+
 // TestRekeyFolderMatchIsByteExact: a folder inside a book is matched byte for
 // byte, case included (SQLite's LIKE ignores ASCII case): on a disk that keeps
 // "cd 1" and "CD 1" apart, rows at a "cd 1" no indexed file lies under stay
