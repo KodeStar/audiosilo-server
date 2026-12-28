@@ -104,9 +104,7 @@ func sameAudio(mapped, book []metadata.ReadalongFile) bool {
 	if len(lengths) != len(book) {
 		return false
 	}
-	// The per-file part is added up as the differences are, not multiplied, so
-	// rounding never puts files that are each within it past it together.
-	drift, perFile := 0.0, 0.0
+	drift := 0.0
 	for _, f := range mapped {
 		// Each matched path leaves the set, so a map naming one twice misses.
 		d, ok := lengths[f.Path]
@@ -115,10 +113,9 @@ func sameAudio(mapped, book []metadata.ReadalongFile) bool {
 			return false
 		}
 		drift += off
-		perFile += lengthSlackPerFile
 		delete(lengths, f.Path)
 	}
-	return drift <= max(readalongBookSlack, perFile)
+	return drift <= lengthSlack(readalongBookSlack, len(mapped))
 }
 
 // BookAudioFiles is a book's audio files as a read-along map names them: each

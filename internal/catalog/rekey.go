@@ -1027,11 +1027,10 @@ func (c *Catalog) outOfReach(ctx context.Context, tx *sql.Tx, rows []rekeyRow, r
 
 // fileRelative is the timeline guard: whether a progress row in rows, on a
 // track of book (file: its spelling in the index), reads as a place in a part
-// of the book rather than the book: its length is the part's (within
-// timelineSlack, or what the part's files may add when another ffprobe has read
-// them again since: lengthSlack, server#779) and not the book's (within
-// timelineSlack, or closer to it than to the part's), for a part that doesn't
-// start the book.
+// of the book rather than the book: its length is closer to the part's than to
+// the book's, more than timelineSlack from the book's, and as near the part's
+// as two readings of its files are (lengthSlack: another ffprobe may have read
+// them again since, server#779). A part that starts the book doesn't count.
 // A part is the track, or the folder inside the book holding it (a disc of a
 // joined book, its own book before the join: a player then saved the disc's
 // place on its track, which the join, carrying only the disc folder's rows,
@@ -1089,7 +1088,8 @@ func fileRelative(ctx context.Context, tx *sql.Tx, libraryID int64, file, book s
 			continue
 		}
 		for _, p := range parts {
-			if off := math.Abs(d - p.length); p.length > 0 && off < fromBook && off <= lengthSlack(timelineSlack, p.files) {
+			off := math.Abs(d - p.length)
+			if p.length > 0 && off < fromBook && off <= lengthSlack(timelineSlack, p.files) {
 				return true, nil
 			}
 		}
