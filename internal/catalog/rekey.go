@@ -74,7 +74,8 @@ const (
 )
 
 // timelineSlack is how close (seconds) a progress row's length must be to a
-// track's to read as that track's (the timeline guard).
+// track's to read as that track's (the timeline guard); to a disc's of many
+// files, lengthSlack's.
 const timelineSlack = 2.0
 
 // rekeyTable is one table of carryListeningState as the re-key reads it: which
@@ -1027,7 +1028,10 @@ func (c *Catalog) outOfReach(ctx context.Context, tx *sql.Tx, rows []rekeyRow, r
 // fileRelative is the timeline guard: whether a progress row in rows, on a
 // track of book (file: its spelling in the index), reads as a place in a part
 // of the book rather than the book: its length is the part's (within
-// timelineSlack) and not the book's, for a part that doesn't start the book.
+// timelineSlack, or what the part's files may add when another ffprobe has read
+// them again since: lengthSlack, server#779) and not the book's (within
+// timelineSlack, or closer to it than to the part's), for a part that doesn't
+// start the book.
 // A part is the track, or the folder inside the book holding it (a disc of a
 // joined book, its own book before the join: a player then saved the disc's
 // place on its track, which the join, carrying only the disc folder's rows,
@@ -1051,23 +1055,27 @@ func fileRelative(ctx context.Context, tx *sql.Tx, libraryID int64, file, book s
 	if err != nil || first {
 		return false, err
 	}
-	parts := []float64{fileLen}
+	type part struct {
+		length float64
+		files  int
+	}
+	parts := []part{{fileLen, 1}}
 	if rest := strings.TrimPrefix(file, book+"/"); rest != file {
 		if i := strings.IndexByte(rest, '/'); i > 0 {
 			var (
-				discLen   float64
+				disc      part
 				discFirst bool
 			)
 			lo, hi := belowRange(book + "/" + rest[:i])
 			if err := tx.QueryRowContext(ctx,
-				`SELECT COALESCE(SUM(duration), 0),
+				`SELECT COALESCE(SUM(duration), 0), COUNT(*),
 				        COALESCE((SELECT rel_path >= ?2 AND rel_path < ?3 FROM book_files WHERE book_id = ?1 ORDER BY seq, id LIMIT 1), 0)
 				   FROM book_files WHERE book_id = ?1 AND rel_path >= ?2 AND rel_path < ?3`,
-				bookID, lo, hi).Scan(&discLen, &discFirst); err != nil {
+				bookID, lo, hi).Scan(&disc.length, &disc.files, &discFirst); err != nil {
 				return false, err
 			}
 			if !discFirst {
-				parts = append(parts, discLen)
+				parts = append(parts, disc)
 			}
 		}
 	}
@@ -1076,11 +1084,12 @@ func fileRelative(ctx context.Context, tx *sql.Tx, libraryID int64, file, book s
 			continue
 		}
 		d, ok := r.cols["duration"].(float64) // REAL NOT NULL: always a float
-		if !ok || math.Abs(d-bookLen) <= timelineSlack {
+		fromBook := math.Abs(d - bookLen)
+		if !ok || fromBook <= timelineSlack {
 			continue
 		}
-		for _, n := range parts {
-			if n > 0 && math.Abs(d-n) <= timelineSlack {
+		for _, p := range parts {
+			if off := math.Abs(d - p.length); p.length > 0 && off < fromBook && off <= lengthSlack(timelineSlack, p.files) {
 				return true, nil
 			}
 		}

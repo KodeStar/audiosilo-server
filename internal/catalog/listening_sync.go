@@ -543,7 +543,7 @@ func (c *Catalog) SyncListening(ctx context.Context, b SyncBatch) (*SyncAnswer, 
 // by more than 10 s with the same audio, and everything heard offline was
 // refused (server#776).
 func fingerprintSlack(book *SyncBook) float64 {
-	return max(fingerprintTolerance, lengthSlackPerFile*float64(len(book.Files)))
+	return lengthSlack(fingerprintTolerance, len(book.Files))
 }
 
 // prepareSyncEvent checks an event's fields (a known kind) and parses its

@@ -688,6 +688,68 @@ func TestRekeyRespellsWhatStays(t *testing.T) {
 	}
 }
 
+// TestRekeyKeepsALongDiscsPlaceReadShorter: a later disc's own place on its
+// track stays there once another ffprobe has read the disc's many files a
+// little shorter (server#779: FFmpeg 8 and later leave out an MP3's padding,
+// about 0.044 s a file at 44.1 kHz), while a place on the book's timeline,
+// saved at the book's longer length, still moves, and so does one whose length
+// is further from the disc's than its files explain.
+func TestRekeyKeepsALongDiscsPlaceReadShorter(t *testing.T) {
+	t.Parallel()
+	const (
+		long  = "Long"
+		each  = 60 // files a disc
+		track = 180.0
+		pad   = 0.044
+		disc2 = long + "/CD 2"
+	)
+	book := func(lib int64, length float64) *Book {
+		b := &Book{LibraryID: lib, RelPath: long, IsFolder: true, Title: "Long"}
+		for d := 1; d <= 2; d++ {
+			for n := 1; n <= each; n++ {
+				b.Files = append(b.Files, BookFile{RelPath: fmt.Sprintf("%s/CD %d/%02d.mp3", long, d, n), Seq: len(b.Files), Duration: length})
+				b.Duration += length
+			}
+		}
+		return b
+	}
+	f := newRekeyFixture(t)
+	upsert(t, f.c, book(f.lib, track))
+	place := func(user int64, file string, pos, length float64) {
+		t.Helper()
+		f.exec(t, `INSERT INTO progress(user_id, library_id, rel_path, position, duration, updated_at) VALUES(?, ?, ?, ?, ?, ?)`,
+			user, f.lib, disc2+file, pos, length, rkUpdated1)
+	}
+	place(f.bob, "/02.mp3", 200, each*track)
+	rekey := func(when string) RekeyReport {
+		t.Helper()
+		rep, err := f.c.RekeyLibrary(f.ctx, f.lib)
+		if err != nil || len(rep.Failed) != 0 {
+			t.Fatalf("%s: %+v %v", when, rep, err)
+		}
+		if len(rep.Skipped) != 1 || rep.Skipped[0].Path != disc2+"/02.mp3" || rep.Skipped[0].Why != RekeyGuardTimeline {
+			t.Errorf("%s: skipped = %+v, want disc 2's second track by the timeline guard", when, rep.Skipped)
+		}
+		if n := f.rowCount(t, "progress", f.lib, disc2+"/02.mp3"); n != 1 {
+			t.Errorf("%s: %d rows on disc 2's second track, want bob's place kept there", when, n)
+		}
+		return rep
+	}
+	rekey("as first read")
+
+	upsert(t, f.c, book(f.lib, track-pad))
+	place(f.ann, "/03.mp3", each*track+400, 2*each*track)
+	place(f.eve, "/04.mp3", 400, each*track+10)
+	if rep := rekey("read shorter"); rep.Rows != 2 {
+		t.Errorf("read shorter: %d rows moved, want ann's and eve's", rep.Rows)
+	}
+	for user, want := range map[int64]float64{f.ann: each*track + 400, f.eve: 400} {
+		if p, _ := f.c.GetProgress(f.ctx, user, Ref{LibraryID: f.lib, Path: long}); p == nil || p.Position != want {
+			t.Errorf("user %d on the book = %+v, want %v", user, p, want)
+		}
+	}
+}
+
 // TestRekeyFolderMatchIsByteExact: a folder inside a book is matched byte for
 // byte, case included (SQLite's LIKE ignores ASCII case): on a disk that keeps
 // "cd 1" and "CD 1" apart, rows at a "cd 1" no indexed file lies under stay

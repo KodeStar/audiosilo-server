@@ -29,11 +29,18 @@ const (
 
 // lengthSlackPerFile is how much each file may add to how far two readings of
 // one book's length are apart, for a book of many files: a read-along map's
-// (sameAudio) and a device's (fingerprintSlack). One unchanged MP3 is read
+// (sameAudio), a device's (fingerprintSlack) and a saved place's
+// (fileRelative, a disc's length). One unchanged MP3 is read
 // shorter since FFmpeg 8 (metadata's ffRules), whose length leaves out the LAME
 // header's encoder delay and padding: about 0.044 s at 44.1 kHz, 0.05 to 0.12 s
 // at 22.05 kHz, up to 0.23 s at 8 to 12 kHz (server#775, server#776).
 const lengthSlackPerFile = 0.125
+
+// lengthSlack is how far two readings of files files' length together may be
+// apart: floor, or lengthSlackPerFile for each file where that is more.
+func lengthSlack(floor float64, files int) float64 {
+	return max(floor, lengthSlackPerFile*float64(files))
+}
 
 // How far the audio's lengths may differ from the ones a map was made with (the
 // index's then) before the map is stale.

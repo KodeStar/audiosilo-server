@@ -2463,7 +2463,8 @@ every session. CLAUDE.md keeps a one-line index of these topics.
   collection's owner; `timeline`, `file` only, over the rows that move: a
   progress row whose length is a later part's and not the book's: a track's, a tripwire, or a later
   disc's of a joined book, a disc's own place an old player saved on its track before the join, which
-  carried only the disc folder's rows), each moved row whole into `path_rekeys`
+  carried only the disc folder's rows; a disc's length may be off by 2 s or 0.125 s a file, whichever is more,
+  `lengthSlack`, as FFmpeg 8 reads an unchanged MP3 a little shorter, server#779), each moved row whole into `path_rekeys`
   (`row_json`, cascades with the user and library, never on the wire), then `carryState` (the move's
   rules: `mergeNewest`, a list entry or favourite once, the newer rating or reader's place). The timeline
   guard or a failure leaves the path whole (a failure for the next start's retry, a guard's for the
