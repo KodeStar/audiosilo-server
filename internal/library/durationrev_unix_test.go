@@ -6,12 +6,12 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"syscall"
 	"testing"
 	"time"
 
 	"github.com/kodestar/audiosilo-server/internal/catalog"
 	"github.com/kodestar/audiosilo-server/internal/store/storetest"
+	"golang.org/x/sys/unix"
 )
 
 // A book of an older length revision kept as stored for a part that reads the
@@ -26,7 +26,7 @@ func TestStaleBookKeptForAFIFORecordsTheRevision(t *testing.T) {
 	root := t.TempDir()
 	copyFixture(t, filepath.Join("..", "metadata", "testdata", "probe", "lame-vbr-noxing.mp3"), filepath.Join(root, "Author", "Book", "01.mp3"))
 	fifo := filepath.Join(root, "Author", "Book", "02.mp3")
-	if err := syscall.Mkfifo(fifo, 0o644); err != nil {
+	if err := unix.Mkfifo(fifo, 0o644); err != nil {
 		t.Skipf("no FIFO here: %v", err)
 	}
 	writer, err := os.OpenFile(fifo, os.O_RDWR, 0) // a writer that never writes

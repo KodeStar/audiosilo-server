@@ -7,12 +7,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"syscall"
 	"testing"
 	"time"
 
 	"github.com/kodestar/audiosilo-server/internal/catalog"
 	"github.com/kodestar/audiosilo-server/internal/store/storetest"
+	"golang.org/x/sys/unix"
 )
 
 // A part swapped for a FIFO keeps the book's length (server#360): the live
@@ -68,7 +68,7 @@ func TestFIFOPartKeepsTheBookLength(t *testing.T) {
 	if err := os.Remove(part2); err != nil {
 		t.Fatal(err)
 	}
-	if err := syscall.Mkfifo(part2, 0o644); err != nil {
+	if err := unix.Mkfifo(part2, 0o644); err != nil {
 		t.Skipf("no FIFO here: %v", err)
 	}
 	writer, err := os.OpenFile(part2, os.O_RDWR, 0) // a writer, so an open that waited for one would return and its read wait

@@ -6,9 +6,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
-	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // A FIFO named as audio with no writer is a 404 at once: its open never waits
@@ -18,7 +19,7 @@ import (
 func TestServeFileTurnsAwayAFIFO(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "part.mp3")
-	if err := syscall.Mkfifo(path, 0o644); err != nil {
+	if err := unix.Mkfifo(path, 0o644); err != nil {
 		t.Skipf("no FIFO here: %v", err)
 	}
 	rec := httptest.NewRecorder()
