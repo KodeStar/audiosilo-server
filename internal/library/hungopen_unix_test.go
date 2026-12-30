@@ -6,12 +6,12 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"syscall"
 	"testing"
 	"time"
 
 	"github.com/kodestar/audiosilo-server/internal/catalog"
 	"github.com/kodestar/audiosilo-server/internal/store/storetest"
+	"golang.org/x/sys/unix"
 )
 
 // A single-file book that is a FIFO holds no scan (server#360's repro): with
@@ -32,7 +32,7 @@ func TestFIFOBookDoesNotHoldTheScan(t *testing.T) {
 			if err := os.MkdirAll(filepath.Dir(fifo), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			if err := syscall.Mkfifo(fifo, 0o644); err != nil {
+			if err := unix.Mkfifo(fifo, 0o644); err != nil {
 				t.Skipf("no FIFO here: %v", err)
 			}
 			if writer {

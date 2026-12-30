@@ -7,9 +7,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // A FIFO named as audio is never waited for nor read (server#360): with no
@@ -21,7 +22,7 @@ func TestFIFOIsNotRead(t *testing.T) {
 	t.Parallel()
 	for _, writer := range []bool{false, true} {
 		path := filepath.Join(t.TempDir(), "book.mp3")
-		if err := syscall.Mkfifo(path, 0o644); err != nil {
+		if err := unix.Mkfifo(path, 0o644); err != nil {
 			t.Skipf("no FIFO here: %v", err)
 		}
 		if writer {

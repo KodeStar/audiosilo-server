@@ -6,12 +6,12 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"syscall"
 	"testing"
 	"time"
 
 	"github.com/kodestar/audiosilo-server/internal/catalog"
 	"github.com/kodestar/audiosilo-server/internal/store/storetest"
+	"golang.org/x/sys/unix"
 )
 
 // A FIFO among a book's parts is a known bad file, not a read cut short
@@ -29,7 +29,7 @@ func TestFIFOPartLetsOtherChangesThrough(t *testing.T) {
 	silence(t, root, book+"/01.mp3", 1, "album=Real Title", "artist=Real Author")
 	silence(t, root, book+"/03.mp3", 1, "album=Real Title", "artist=Real Author")
 	fifo := filepath.Join(root, filepath.FromSlash(book+"/02.mp3"))
-	if err := syscall.Mkfifo(fifo, 0o644); err != nil {
+	if err := unix.Mkfifo(fifo, 0o644); err != nil {
 		t.Skipf("no FIFO here: %v", err)
 	}
 	writer, err := os.OpenFile(fifo, os.O_RDWR, 0) // a writer that never writes

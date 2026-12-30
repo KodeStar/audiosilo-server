@@ -6,9 +6,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // A FIFO where an ebook was (swapped in since the scan) is no ebook, answered at
@@ -17,7 +18,7 @@ import (
 func TestOpenEbookFIFO(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	if err := syscall.Mkfifo(filepath.Join(root, "Book.epub"), 0o644); err != nil {
+	if err := unix.Mkfifo(filepath.Join(root, "Book.epub"), 0o644); err != nil {
 		t.Skipf("no FIFO here: %v", err)
 	}
 	done := make(chan error, 1)
